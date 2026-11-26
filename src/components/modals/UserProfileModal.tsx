@@ -20,7 +20,13 @@ import {
   Pencil,
   User,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import {
+  useEvidenceStore,
+  useGoalsStore,
+  useInboxStore,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import { AvatarPickerModal } from './AvatarPickerModal';
 import { generateNotionistAvatar } from '../../utils/avatarGenerator';
 
@@ -32,21 +38,39 @@ export const UserProfileModal: React.FC = () => {
     userAvatar,
     setUserAvatar,
     updateUserProfile,
-    notifications,
-    conversations,
-    tasks,
-    approvals,
-    evidenceFiles,
     setActiveModule,
-    setActiveSettingsTab,
-    markAllNotificationsRead,
     logout,
     setIsAuthModalOpen,
     setAuthModalMode,
     theme,
     setTheme,
     addToast,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    isUserProfileOpen: s.isUserProfileOpen,
+    setIsUserProfileOpen: s.setIsUserProfileOpen,
+    currentUser: s.currentUser,
+    userAvatar: s.userAvatar,
+    setUserAvatar: s.setUserAvatar,
+    updateUserProfile: s.updateUserProfile,
+    setActiveModule: s.setActiveModule,
+    logout: s.logout,
+    setIsAuthModalOpen: s.setIsAuthModalOpen,
+    setAuthModalMode: s.setAuthModalMode,
+    theme: s.theme,
+    setTheme: s.setTheme,
+    addToast: s.addToast,
+  }));
+  const { notifications, approvals, markAllNotificationsRead } = useInboxStore((s) => ({
+    notifications: s.notifications,
+    approvals: s.approvals,
+    markAllNotificationsRead: s.markAllNotificationsRead,
+  }));
+  const { conversations, tasks } = useGoalsStore((s) => ({
+    conversations: s.conversations,
+    tasks: s.tasks,
+  }));
+  const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
+  const setActiveSettingsTab = useSettingsStore((s) => s.setActiveSettingsTab);
 
   const [activeTab, setActiveTab] = useState<'profile' | 'credentials' | 'notifications'>('profile');
   const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);

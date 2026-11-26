@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { localProjectApi, FsDirectoryEntry } from '../../services/apiClient';
-import { usePlatform } from '../../context/PlatformContext';
+import { useGoalsStore } from '../../stores';
 import { ErrorCard } from '../common/StateViews';
 import { isWindowsPlatform } from '../../utils/workbenchHelpers';
 
@@ -28,7 +28,7 @@ export const LocalFolderModal: React.FC<LocalFolderModalProps> = ({
 }) => {
   const isWin = isWindowsPlatform();
   const resolvedInitialPath = initialPath ?? (isWin ? 'H:\\项目' : '/Users/alex/Projects');
-  const { openLocalProject } = usePlatform();
+  const openLocalProject = useGoalsStore((s) => s.openLocalProject);
   const [currentPath, setCurrentPath] = useState(resolvedInitialPath);
   const [pathInput, setPathInput] = useState(resolvedInitialPath);
   const [parentPath, setParentPath] = useState<string | null>(null);

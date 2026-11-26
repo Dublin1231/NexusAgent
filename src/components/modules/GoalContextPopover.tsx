@@ -21,7 +21,14 @@ import {
   ShieldAlert,
   FileDiff,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import {
+  useBudgetStore,
+  useEvidenceStore,
+  useGoalsStore,
+  useRunsStore,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import {
   Conversation,
   CustomerReplyDraftData,
@@ -80,20 +87,26 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
   onOpenSubAgents,
   onOpenChanges,
 }) => {
-  const {
-    currentProject,
-    tasks,
-    evidenceFiles,
-    runs,
-    workflows,
-    executors,
-    modelProviders,
-    activeProviderId,
-    selectedModel,
-    dailyUsedRmb,
-    navigateTo,
-    addToast,
-  } = usePlatform();
+  const { currentProject, tasks } = useGoalsStore((s) => ({
+    currentProject: s.currentProject,
+    tasks: s.tasks,
+  }));
+  const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
+  const { runs, workflows } = useRunsStore((s) => ({
+    runs: s.runs,
+    workflows: s.workflows,
+  }));
+  const { executors, modelProviders, activeProviderId, selectedModel } = useSettingsStore((s) => ({
+    executors: s.executors,
+    modelProviders: s.modelProviders,
+    activeProviderId: s.activeProviderId,
+    selectedModel: s.selectedModel,
+  }));
+  const dailyUsedRmb = useBudgetStore((s) => s.dailyUsedRmb);
+  const { navigateTo, addToast } = useUiStore((s) => ({
+    navigateTo: s.navigateTo,
+    addToast: s.addToast,
+  }));
 
   const [open, setOpen] = useState(false);
   const [progressExpanded, setProgressExpanded] = useState(true);

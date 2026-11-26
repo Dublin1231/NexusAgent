@@ -40,7 +40,15 @@ import {
   X,
   PanelRight,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import {
+  useBudgetStore,
+  useEvidenceStore,
+  useGoalsStore,
+  useInboxStore,
+  useRunsStore,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { MarkdownView } from '../common/MarkdownView';
 import { MiddleEllipsisText } from '../common/MiddleEllipsisText';
@@ -118,32 +126,66 @@ export const ChatModule: React.FC = () => {
     setActiveConversationId,
     isStartPage,
     setIsStartPage,
-    startNewChat,
     switchGoalToCollab,
     respondToSplitSuggestion,
     recordCustomerReplyEvidence,
     discardCustomerReplyDraft,
-    selectedModel,
-    setSelectedModel,
-    isBudgetPaused,
-    devSpecsVisible,
     sendMessage,
     confirmRouterDispatch,
     createNewConversation,
-    agents,
     tasks,
-    approvals,
-    evidenceFiles,
-    runs,
-    workflows,
+    createTaskFromInput,
+  } = useGoalsStore((s) => ({
+    projects: s.projects,
+    currentProject: s.currentProject,
+    updateProjectBranch: s.updateProjectBranch,
+    conversations: s.conversations,
+    activeConversationId: s.activeConversationId,
+    setActiveConversationId: s.setActiveConversationId,
+    isStartPage: s.isStartPage,
+    setIsStartPage: s.setIsStartPage,
+    switchGoalToCollab: s.switchGoalToCollab,
+    respondToSplitSuggestion: s.respondToSplitSuggestion,
+    recordCustomerReplyEvidence: s.recordCustomerReplyEvidence,
+    discardCustomerReplyDraft: s.discardCustomerReplyDraft,
+    sendMessage: s.sendMessage,
+    confirmRouterDispatch: s.confirmRouterDispatch,
+    createNewConversation: s.createNewConversation,
+    tasks: s.tasks,
+    createTaskFromInput: s.createTaskFromInput,
+  }));
+  const {
+    selectedModel,
+    setSelectedModel,
+    devSpecsVisible,
+    agents,
     executors,
     modelProviders,
     activeProviderId,
-    dailyUsedRmb,
-    createTaskFromInput,
-    navigateToEntity,
-    addToast,
-  } = usePlatform();
+  } = useSettingsStore((s) => ({
+    selectedModel: s.selectedModel,
+    setSelectedModel: s.setSelectedModel,
+    devSpecsVisible: s.devSpecsVisible,
+    agents: s.agents,
+    executors: s.executors,
+    modelProviders: s.modelProviders,
+    activeProviderId: s.activeProviderId,
+  }));
+  const { isBudgetPaused, dailyUsedRmb } = useBudgetStore((s) => ({
+    isBudgetPaused: s.isBudgetPaused,
+    dailyUsedRmb: s.dailyUsedRmb,
+  }));
+  const approvals = useInboxStore((s) => s.approvals);
+  const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
+  const { runs, workflows } = useRunsStore((s) => ({
+    runs: s.runs,
+    workflows: s.workflows,
+  }));
+  const { startNewChat, navigateToEntity, addToast } = useUiStore((s) => ({
+    startNewChat: s.startNewChat,
+    navigateToEntity: s.navigateToEntity,
+    addToast: s.addToast,
+  }));
 
   // 默认进入统一目标/线程模式（未选目标时展示起始页）；历史总管与多智能体频道仅在 ?dev=1 调试模式开放
   const [spaceMode, setSpaceMode] = useState<'router' | 'single' | 'multi'>('single');

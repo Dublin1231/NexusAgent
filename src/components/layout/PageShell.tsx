@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { ProjectTopBar, SystemStateViewport } from './ProjectTopBar';
-import { usePlatform } from '../../context/PlatformContext';
+import { useUiStore } from '../../stores';
 
 export interface PageShellProps {
   title?: string;
@@ -41,7 +41,7 @@ export const PageShell: React.FC<PageShellProps> = ({
   rightPanelTitle = '详情',
   children,
 }) => {
-  const { systemStateMode } = usePlatform();
+  const systemStateMode = useUiStore((s) => s.systemStateMode);
   const [internalDesktopSidebarOpen, setInternalDesktopSidebarOpen] = useState(true);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 

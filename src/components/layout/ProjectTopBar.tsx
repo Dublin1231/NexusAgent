@@ -14,7 +14,15 @@ import {
   X,
   ArrowUpRight,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import {
+  useBudgetStore,
+  useEvidenceStore,
+  useGoalsStore,
+  useInboxStore,
+  useRunsStore,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import { ModuleId, SystemStateMode } from '../../types/platform';
 import { CustomSelect } from '../common/CustomSelect';
 import { buildInboxSummary, selectPendingDecisionItems } from '../../utils/soloCompanyHelpers';
@@ -52,26 +60,47 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
   onToggleRightPanel,
 }) => {
   const {
-    activeModule,
     approvals,
     handleApprovalAction,
-    runs,
-    tasks,
-    workflows,
-    evidenceFiles,
     notifications,
     markAllNotificationsRead,
     handleNotificationClick,
+  } = useInboxStore((s) => ({
+    approvals: s.approvals,
+    handleApprovalAction: s.handleApprovalAction,
+    notifications: s.notifications,
+    markAllNotificationsRead: s.markAllNotificationsRead,
+    handleNotificationClick: s.handleNotificationClick,
+  }));
+  const { runs, workflows } = useRunsStore((s) => ({
+    runs: s.runs,
+    workflows: s.workflows,
+  }));
+  const tasks = useGoalsStore((s) => s.tasks);
+  const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
+  const { devSpecsVisible, isRealDataMode } = useSettingsStore((s) => ({
+    devSpecsVisible: s.devSpecsVisible,
+    isRealDataMode: s.isRealDataMode,
+  }));
+  const { dailyUsedRmb, dailyBudgetRmb } = useBudgetStore((s) => ({
+    dailyUsedRmb: s.dailyUsedRmb,
+    dailyBudgetRmb: s.dailyBudgetRmb,
+  }));
+  const {
+    activeModule,
     navigateToEntity,
     setActiveModule,
     systemStateMode,
     setSystemStateMode,
-    devSpecsVisible,
-    dailyUsedRmb,
-    dailyBudgetRmb,
-    isRealDataMode,
     addToast,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    activeModule: s.activeModule,
+    navigateToEntity: s.navigateToEntity,
+    setActiveModule: s.setActiveModule,
+    systemStateMode: s.systemStateMode,
+    setSystemStateMode: s.setSystemStateMode,
+    addToast: s.addToast,
+  }));
 
   const [decisionPopoverOpen, setDecisionPopoverOpen] = useState(false);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
@@ -447,7 +476,11 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
 };
 
 export const SystemStateViewport: React.FC<{ onReset?: () => void }> = () => {
-  const { systemStateMode, setSystemStateMode, addToast } = usePlatform();
+  const { systemStateMode, setSystemStateMode, addToast } = useUiStore((s) => ({
+    systemStateMode: s.systemStateMode,
+    setSystemStateMode: s.setSystemStateMode,
+    addToast: s.addToast,
+  }));
 
   if (systemStateMode === 'normal' || systemStateMode === 'service_unavailable') {
     return null;

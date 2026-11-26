@@ -46,7 +46,7 @@ import {
   getGoalPendingApprovals,
   getSuggestedPromptsForProject,
 } from '../../utils/workbenchHelpers';
-import { usePlatform } from '../../context/PlatformContext';
+import { useBudgetStore, useGoalsStore, useInboxStore, useSettingsStore, useUiStore } from '../../stores';
 import { ProjectPickerPopover } from '../modals/ProjectPickerPopover';
 import { MiddleEllipsisText } from '../common/MiddleEllipsisText';
 import { AgentIcon } from '../common/AgentIcon';
@@ -816,8 +816,12 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
     modelProviders,
     activeProviderId,
     setActiveProviderId,
-    navigateToEntity,
-  } = usePlatform();
+  } = useSettingsStore((s) => ({
+    modelProviders: s.modelProviders,
+    activeProviderId: s.activeProviderId,
+    setActiveProviderId: s.setActiveProviderId,
+  }));
+  const navigateToEntity = useUiStore((s) => s.navigateToEntity);
 
   const [showProviderMenu, setShowProviderMenu] = useState(false);
   const [showAccessMenu, setShowAccessMenu] = useState(false);
@@ -1210,9 +1214,16 @@ export const CodexStartPage: React.FC<CodexStartPageProps> = ({
     goalDivisionMode,
     setGoalDivisionMode,
     submitStartPagePrompt,
-    isBudgetPaused,
-    addToast,
-  } = usePlatform();
+  } = useGoalsStore((s) => ({
+    currentProject: s.currentProject,
+    localMode: s.localMode,
+    setLocalMode: s.setLocalMode,
+    goalDivisionMode: s.goalDivisionMode,
+    setGoalDivisionMode: s.setGoalDivisionMode,
+    submitStartPagePrompt: s.submitStartPagePrompt,
+  }));
+  const isBudgetPaused = useBudgetStore((s) => s.isBudgetPaused);
+  const addToast = useUiStore((s) => s.addToast);
 
   const [draft, setDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -1513,14 +1524,22 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
 }) => {
   const {
     tasks,
-    approvals,
-    handleApprovalAction,
     resolveBlockerTask,
     confirmRouterDispatch,
-    navigateToEntity,
-    dailyUsedRmb,
-    dailyBudgetRmb,
-  } = usePlatform();
+  } = useGoalsStore((s) => ({
+    tasks: s.tasks,
+    resolveBlockerTask: s.resolveBlockerTask,
+    confirmRouterDispatch: s.confirmRouterDispatch,
+  }));
+  const { approvals, handleApprovalAction } = useInboxStore((s) => ({
+    approvals: s.approvals,
+    handleApprovalAction: s.handleApprovalAction,
+  }));
+  const navigateToEntity = useUiStore((s) => s.navigateToEntity);
+  const { dailyUsedRmb, dailyBudgetRmb } = useBudgetStore((s) => ({
+    dailyUsedRmb: s.dailyUsedRmb,
+    dailyBudgetRmb: s.dailyBudgetRmb,
+  }));
 
   const [changesPreviewOpen, setChangesPreviewOpen] = useState(false);
 

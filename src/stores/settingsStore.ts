@@ -1,0 +1,452 @@
+import type React from 'react';
+import type {
+  AgentConfig,
+  AgentTabId,
+  CustomModelVendor,
+  ExecutorConfig,
+  ModelOrchestrationConfig,
+  ModelProviderConfig,
+  ModelProviderId,
+  SettingsTabId,
+  ToastItem,
+} from '../types/platform';
+import {
+  createInitialModelProviders,
+  createRealModelProviders,
+  INITIAL_EXECUTORS,
+} from '../data/agentCatalog';
+import { INITIAL_AGENTS } from '../data/initialData';
+import { settingsApi } from '../services/api/settingsApi';
+import type { RealApiError } from '../services/api/http';
+import { createStore, type Store } from './createStore';
+
+export const INITIAL_MODEL_PROVIDERS: ModelProviderConfig[] = createInitialModelProviders();
+export const REAL_MODEL_PROVIDERS: ModelProviderConfig[] = createRealModelProviders();
+
+const INITIAL_MODEL_ORCHESTRATION: ModelOrchestrationConfig = {
+  orchestrationSource: 'mid',
+  orchestrationCustomModel: '',
+  autoFallbackToPrimary: true,
+  tiers: {
+    high: { providerId: 'codex', model: 'gpt-5.3-codex' },
+    mid: { providerId: 'claude-code', model: 'claude-sonnet-4' },
+    low: { providerId: 'custom-api', model: 'qwen3-coder-plus' },
+  },
+  advisor: {
+    enabled: false,
+    providerId: 'claude-code',
+    model: 'claude-sonnet-4',
+  },
+};
+
+export interface SettingsStoreDeps {
+  isRealMode: boolean;
+  addToast: (title: string, description?: string, type?: ToastItem['type']) => void;
+  refreshRealSnapshot: () => Promise<void>;
+}
+
+export interface SettingsStoreState {
+  modelProviders: ModelProviderConfig[];
+  activeProviderId: ModelProviderId;
+  selectedModel: string;
+  executors: ExecutorConfig[];
+  modelOrchestration: ModelOrchestrationConfig;
+  agents: AgentConfig[];
+  activeAgentId: string;
+  activeAgentTab: AgentTabId;
+  agentSubView: 'detail' | 'table';
+  activeSettingsTab: SettingsTabId;
+  devSpecsVisible: boolean;
+  isRealDataMode: boolean;
+
+  setActiveProviderId: (id: ModelProviderId) => void;
+  setSelectedModel: (model: string) => void;
+  updateModelProvider: (
+    id: ModelProviderId,
+    updater: (prev: ModelProviderConfig) => ModelProviderConfig
+  ) => void;
+  removeModelProvider: (id: ModelProviderId) => void;
+  addModelProvider: (id: ModelProviderId) => void;
+  createModelVendor: (input: {
+    name: string;
+    protocol: CustomModelVendor['protocol'];
+    baseUrl: string;
+    models: string[];
+    requiresKey: boolean;
+    apiKey?: string;
+  }) => Promise<CustomModelVendor | null>;
+  deleteModelVendor: (id: string) => Promise<boolean>;
+  addExecutor: (
+    input: Omit<ExecutorConfig, 'id' | 'version' | 'createdAt' | 'updatedAt'>
+  ) => Promise<ExecutorConfig | null>;
+  updateExecutor: (id: string, patch: Partial<Omit<ExecutorConfig, 'id'>>) => Promise<boolean>;
+  deleteExecutor: (id: string) => Promise<boolean>;
+  setModelOrchestration: React.Dispatch<React.SetStateAction<ModelOrchestrationConfig>>;
+
+  setActiveAgentId: (id: string) => void;
+  setActiveAgentTab: (tab: AgentTabId) => void;
+  setAgentSubView: (v: 'detail' | 'table') => void;
+  createAgent: (data: {
+    name: string;
+    displayName?: string;
+    description?: string;
+    runtime: string;
+    model: string;
+    responseMode?: '流式输出' | '全量批处理' | '严格结构化';
+    fastMode?: boolean;
+    avatar?: string;
+  }) => AgentConfig;
+  updateAgent: (agentId: string, updater: (prev: AgentConfig) => AgentConfig) => void;
+  runAgentEvaluation: (agentId: string, evalId?: string) => void;
+  publishAgentVersion: (agentId: string) => void;
+
+  setActiveSettingsTab: (tab: SettingsTabId) => void;
+  setDevSpecsVisible: (v: boolean) => void;
+  applySettingsSnapshot: (providers: ModelProviderConfig[], executors: ExecutorConfig[]) => void;
+}
+
+function readDevSpecsVisible(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.location.search.includes('dev=1');
+  } catch {
+    return false;
+  }
+}
+
+export function createSettingsStore(
+  isRealMode: boolean,
+  getDeps: () => SettingsStoreDeps
+): Store<SettingsStoreState> {
+  const store = createStore<SettingsStoreState>({
+    modelProviders: isRealMode ? REAL_MODEL_PROVIDERS : INITIAL_MODEL_PROVIDERS,
+    activeProviderId: 'codex',
+    selectedModel: 'gpt-5.3-codex',
+    executors: isRealMode ? [] : INITIAL_EXECUTORS,
+    modelOrchestration: INITIAL_MODEL_ORCHESTRATION,
+    agents: INITIAL_AGENTS,
+    activeAgentId: 'agent-arch',
+    activeAgentTab: 'overview',
+    agentSubView: 'detail',
+    activeSettingsTab: 'preferences',
+    devSpecsVisible: readDevSpecsVisible(),
+    isRealDataMode: isRealMode,
+
+    setActiveProviderId: (id) => {
+      store.setState((prev) => {
+        const found = prev.modelProviders.find((p) => p.id === id);
+        return {
+          ...prev,
+          activeProviderId: id,
+          selectedModel: found && found.models.length > 0 ? found.models[0] : prev.selectedModel,
+        };
+      });
+    },
+    setSelectedModel: (model) => store.setState({ selectedModel: model }),
+
+    updateModelProvider: (id, updater) => {
+      const deps = getDeps();
+      if (deps.isRealMode) {
+        deps.addToast('模型来源状态未接入后端', 'real 模式只支持自定义厂商的读写，订阅登录态未接入', 'warning');
+        return;
+      }
+      store.setState((prev) => ({
+        ...prev,
+        modelProviders: prev.modelProviders.map((p) => (p.id === id ? updater(p) : p)),
+      }));
+    },
+
+    removeModelProvider: (id) => {
+      const deps = getDeps();
+      if (deps.isRealMode) {
+        deps.addToast('模型来源状态未接入后端', '订阅来源的登录/登出尚未接入后端', 'warning');
+        return;
+      }
+      store.setState((prev) => {
+        const next = prev.modelProviders.map((p) =>
+          p.id === id ? { ...p, configured: false, enabled: false, loggedIn: false } : p
+        );
+        const fallback = next.find((p) => p.configured && p.enabled);
+        let nextActiveProviderId = prev.activeProviderId;
+        let nextSelectedModel = prev.selectedModel;
+        if (prev.activeProviderId === id && fallback) {
+          nextActiveProviderId = fallback.id;
+          if (fallback.models[0]) nextSelectedModel = fallback.models[0];
+        }
+        return {
+          ...prev,
+          modelProviders: next,
+          activeProviderId: nextActiveProviderId,
+          selectedModel: nextSelectedModel,
+        };
+      });
+    },
+
+    addModelProvider: (id) => {
+      const deps = getDeps();
+      if (deps.isRealMode) {
+        deps.addToast('模型来源启停未接入后端', 'real 模式不会在本地伪造启用状态', 'warning');
+        return;
+      }
+      store.setState((prev) => ({
+        ...prev,
+        modelProviders: prev.modelProviders.map((p) =>
+          p.id === id ? { ...p, configured: true, enabled: true } : p
+        ),
+      }));
+    },
+
+    createModelVendor: async (input) => {
+      const deps = getDeps();
+      if (deps.isRealMode) {
+        try {
+          const vendor = await settingsApi.createModelProvider(input);
+          await deps.refreshRealSnapshot();
+          deps.addToast('已添加自定义 API', vendor.name);
+          return vendor;
+        } catch (err) {
+          const e = err as RealApiError;
+          deps.addToast('添加自定义 API 未成功', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+          return null;
+        }
+      }
+      const vendor: CustomModelVendor = {
+        id: `vendor-${Date.now()}`,
+        name: input.name,
+        protocol: input.protocol,
+        baseUrl: input.baseUrl,
+        models: input.models,
+        requiresKey: input.requiresKey,
+        hasKey: Boolean(input.apiKey),
+        apiKeyLast4: input.apiKey ? input.apiKey.slice(-4) : undefined,
+        preset: false,
+      };
+      store.setState((prev) => ({
+        ...prev,
+        modelProviders: prev.modelProviders.map((p) => {
+          if (p.id !== 'custom-api') return p;
+          const gatewayVendors = [...(p.gatewayVendors ?? []), vendor];
+          return {
+            ...p,
+            gatewayVendors,
+            models: gatewayVendors.flatMap((item) => item.models.map((model) => `${item.name}/${model}`)),
+          };
+        }),
+      }));
+      deps.addToast('已添加自定义 API', vendor.name);
+      return vendor;
+    },
+
+    deleteModelVendor: async (id) => {
+      const deps = getDeps();
+      if (deps.isRealMode) {
+        try {
+          await settingsApi.deleteModelProvider(id);
+          await deps.refreshRealSnapshot();
+          deps.addToast('已删除厂商', '模型已从编排页移除', 'warning');
+          return true;
+        } catch (err) {
+          const e = err as RealApiError;
+          deps.addToast('删除厂商未成功', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+          return false;
+        }
+      }
+      store.setState((prev) => ({
+        ...prev,
+        modelProviders: prev.modelProviders.map((p) => {
+          if (p.id !== 'custom-api') return p;
+          const gatewayVendors = (p.gatewayVendors ?? []).filter((item) => item.id !== id);
+          return {
+            ...p,
+            gatewayVendors,
+            models: gatewayVendors.flatMap((item) => item.models.map((model) => `${item.name}/${model}`)),
+          };
+        }),
+      }));
+      deps.addToast('已删除厂商', '模型已从编排页移除', 'warning');
+      return true;
+    },
+
+    addExecutor: async (input) => {
+      const deps = getDeps();
+      if (deps.isRealMode) {
+        try {
+          const created = await settingsApi.createExecutor(input);
+          await deps.refreshRealSnapshot();
+          deps.addToast('已创建执行者', created.name);
+          return created;
+        } catch (err) {
+          const e = err as RealApiError;
+          deps.addToast('创建执行者未成功', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+          return null;
+        }
+      }
+      const created: ExecutorConfig = {
+        id: `exec-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        ...input,
+      };
+      store.setState((prev) => ({ ...prev, executors: [...prev.executors, created] }));
+      return created;
+    },
+
+    updateExecutor: async (id, patch) => {
+      const deps = getDeps();
+      if (deps.isRealMode) {
+        const current = store.getState().executors.find((e) => e.id === id);
+        if (!current) {
+          deps.addToast('执行者不存在', '请刷新后重试', 'danger');
+          return false;
+        }
+        try {
+          await settingsApi.updateExecutor(id, patch, current.version ?? 1);
+          await deps.refreshRealSnapshot();
+          deps.addToast('执行者已更新', current.name);
+          return true;
+        } catch (err) {
+          const e = err as RealApiError;
+          deps.addToast('更新执行者未成功', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+          await deps.refreshRealSnapshot();
+          return false;
+        }
+      }
+      store.setState((prev) => ({
+        ...prev,
+        executors: prev.executors.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+      }));
+      return true;
+    },
+
+    deleteExecutor: async (id) => {
+      const deps = getDeps();
+      if (deps.isRealMode) {
+        deps.addToast('删除执行者未接入后端', '当前后端没有执行者删除接口，未在本地伪造删除', 'warning');
+        return false;
+      }
+      store.setState((prev) => ({
+        ...prev,
+        executors: prev.executors.filter((e) => e.id !== id),
+      }));
+      return true;
+    },
+
+    setModelOrchestration: (updater) => {
+      store.setState((prev) => ({
+        ...prev,
+        modelOrchestration:
+          typeof updater === 'function' ? updater(prev.modelOrchestration) : updater,
+      }));
+    },
+
+    setActiveAgentId: (id) => store.setState({ activeAgentId: id }),
+    setActiveAgentTab: (tab) => store.setState({ activeAgentTab: tab }),
+    setAgentSubView: (v) => store.setState({ agentSubView: v }),
+
+    createAgent: (data) => {
+      const id = `agent-${Date.now()}`;
+      const newAgent: AgentConfig = {
+        ...INITIAL_AGENTS[0],
+        id,
+        name: data.displayName || data.name || '新定制研发智能体',
+        displayName: data.displayName,
+        roleType: '自定义角色',
+        iconType: 'support',
+        avatar: data.avatar || INITIAL_AGENTS[0]?.avatar,
+        status: '就绪',
+        runtime: data.runtime || 'Codex',
+        responseMode: data.responseMode || '流式输出',
+        fastMode: data.fastMode,
+        description:
+          data.description ||
+          `基于 ${data.model} 的定制业务研发智能体，支持上下文感知与沙箱执行。`,
+        owner: '当前用户',
+        currentVersion: 'v1.0',
+        draftVersion: 'v1.0',
+        unpublishedChanges: 0,
+        updatedAt: '2026-10-10 14:35',
+        modelConfig: {
+          ...INITIAL_AGENTS[0].modelConfig,
+          primaryModel: data.model,
+          reasoningEffort: data.fastMode ? '低延时' : '深度思考',
+        },
+      };
+      store.setState((prev) => ({
+        ...prev,
+        agents: [...prev.agents, newAgent],
+        activeAgentId: id,
+      }));
+      getDeps().addToast('智能体角色已创建', `已配置 ${newAgent.name} (${data.name})，已加入当前 Space #all 频道`);
+      return newAgent;
+    },
+
+    updateAgent: (agentId, updater) => {
+      store.setState((prev) => ({
+        ...prev,
+        agents: prev.agents.map((a) => (a.id === agentId ? updater(a) : a)),
+      }));
+    },
+
+    runAgentEvaluation: (agentId, evalId) => {
+      store.setState((prev) => ({
+        ...prev,
+        agents: prev.agents.map((a) => {
+          if (a.id !== agentId) return a;
+          return {
+            ...a,
+            passRate: '100%',
+            evaluations: a.evaluations.map((ev) =>
+              !evalId || ev.id === evalId
+                ? { ...ev, status: '通过', lastRunAt: '2026-10-10 14:35', score: '100%' }
+                : ev
+            ),
+          };
+        }),
+      }));
+      getDeps().addToast(
+        evalId ? '评测用例执行完毕' : '全量自动化基准评测通过',
+        '智能体当前版本规范遵守度达到 100%'
+      );
+    },
+
+    publishAgentVersion: (agentId) => {
+      store.setState((prev) => ({
+        ...prev,
+        agents: prev.agents.map((a) => {
+          if (a.id !== agentId) return a;
+          return {
+            ...a,
+            currentVersion: a.draftVersion,
+            unpublishedChanges: 0,
+            updatedAt: '刚刚',
+            versions: a.versions.map((v, idx) =>
+              idx === 0 ? { ...v, status: '已发布', updatedAt: '2026-10-10 14:36' } : v
+            ),
+          };
+        }),
+      }));
+      getDeps().addToast('智能体版本发布成功', '最新变更已推送到各协同模块');
+    },
+
+    setActiveSettingsTab: (tab) => store.setState({ activeSettingsTab: tab }),
+    setDevSpecsVisible: (v) => store.setState({ devSpecsVisible: v }),
+
+    applySettingsSnapshot: (providers, executors) => {
+      store.setState((prev) => {
+        let nextActiveProviderId = prev.activeProviderId;
+        let nextSelectedModel = prev.selectedModel;
+        if (providers.length > 0 && !providers.some((p) => p.id === prev.activeProviderId)) {
+          const fallback = providers.find((p) => p.configured && p.enabled) ?? providers[0];
+          nextActiveProviderId = fallback.id;
+          if (fallback.models[0]) nextSelectedModel = fallback.models[0];
+        }
+        return {
+          ...prev,
+          modelProviders: providers,
+          executors,
+          activeProviderId: nextActiveProviderId,
+          selectedModel: nextSelectedModel,
+        };
+      });
+    },
+  });
+
+  return store;
+}

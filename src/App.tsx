@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import { PlatformProvider, usePlatform } from './context/PlatformContext';
+import { PlatformProvider } from './context/PlatformContext';
+import { useSettingsStore, useUiStore } from './stores';
 import { GlobalNavRail } from './components/layout/GlobalNavRail';
 import { ChatModule } from './components/modules/ChatModule';
 import {
@@ -45,7 +46,13 @@ const ModuleSuspenseFallback: React.FC = () => (
 );
 
 const WorkbenchShell: React.FC = () => {
-  const { activeModule, density, currentUser, devSpecsVisible, theme } = usePlatform();
+  const { activeModule, density, currentUser, theme } = useUiStore((s) => ({
+    activeModule: s.activeModule,
+    density: s.density,
+    currentUser: s.currentUser,
+    theme: s.theme,
+  }));
+  const devSpecsVisible = useSettingsStore((s) => s.devSpecsVisible);
   const prefersReducedMotion = useReducedMotion();
 
   useEffect(() => {

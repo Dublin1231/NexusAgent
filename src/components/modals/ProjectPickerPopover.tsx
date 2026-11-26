@@ -10,7 +10,7 @@ import {
   ChevronRight,
   Loader2,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useGoalsStore } from '../../stores';
 import { middleTruncatePath } from '../../utils/workbenchHelpers';
 import { localProjectApi } from '../../services/apiClient';
 import { LocalFolderModal } from './LocalFolderModal';
@@ -24,7 +24,12 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
   variant = 'pill',
   className = '',
 }) => {
-  const { projects, currentProject, setActiveProjectId, openLocalProject } = usePlatform();
+  const { projects, currentProject, setActiveProjectId, openLocalProject } = useGoalsStore((s) => ({
+    projects: s.projects,
+    currentProject: s.currentProject,
+    setActiveProjectId: s.setActiveProjectId,
+    openLocalProject: s.openLocalProject,
+  }));
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [addMenuOpen, setAddMenuOpen] = useState(false);

@@ -19,7 +19,14 @@ import {
   PanelRight,
   Zap,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import {
+  useBudgetStore,
+  useEvidenceStore,
+  useGoalsStore,
+  useRunsStore,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { EmptyState } from '../common/StateViews';
 import { CustomSelect } from '../common/CustomSelect';
@@ -62,8 +69,6 @@ type TasksShellTab = TabbedRightPanelTabItem & {
 export const TasksModule: React.FC = () => {
   const {
     tasks,
-    evidenceFiles,
-    runs,
     conversations,
     activeTaskId,
     setActiveTaskId,
@@ -71,14 +76,29 @@ export const TasksModule: React.FC = () => {
     resolveBlockerTask,
     advanceTaskStatus,
     autoSimulateAllTasks,
-    navigateToEntity,
-    navigationFocus,
-    clearNavigationFocus,
-    devSpecsVisible,
-    isBudgetPaused,
-    executors,
-    addToast,
-  } = usePlatform();
+  } = useGoalsStore((s) => ({
+    tasks: s.tasks,
+    conversations: s.conversations,
+    activeTaskId: s.activeTaskId,
+    setActiveTaskId: s.setActiveTaskId,
+    createTaskFromInput: s.createTaskFromInput,
+    resolveBlockerTask: s.resolveBlockerTask,
+    advanceTaskStatus: s.advanceTaskStatus,
+    autoSimulateAllTasks: s.autoSimulateAllTasks,
+  }));
+  const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
+  const runs = useRunsStore((s) => s.runs);
+  const { devSpecsVisible, executors } = useSettingsStore((s) => ({
+    devSpecsVisible: s.devSpecsVisible,
+    executors: s.executors,
+  }));
+  const isBudgetPaused = useBudgetStore((s) => s.isBudgetPaused);
+  const { navigateToEntity, navigationFocus, clearNavigationFocus, addToast } = useUiStore((s) => ({
+    navigateToEntity: s.navigateToEntity,
+    navigationFocus: s.navigationFocus,
+    clearNavigationFocus: s.clearNavigationFocus,
+    addToast: s.addToast,
+  }));
 
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
 
