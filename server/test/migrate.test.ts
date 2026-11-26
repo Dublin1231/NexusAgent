@@ -118,7 +118,7 @@ for (const driver of drivers) {
     for (const col of ['kind', 'ref_type', 'ref_id', 'payload_json']) {
       assert.ok(colNames('goal_messages').includes(col), `goal_messages 缺少 ${col}`);
     }
-    for (const col of ['pinned', 'archived', 'last_activity_at', 'approval_mode']) {
+    for (const col of ['pinned', 'archived_at', 'last_activity_at', 'approval_mode']) {
       assert.ok(colNames('goals').includes(col), `goals 缺少 ${col}`);
     }
     for (const col of [
@@ -135,21 +135,64 @@ for (const driver of drivers) {
     ]) {
       assert.ok(colNames('runs').includes(col), `runs 缺少 ${col}`);
     }
-    for (const col of ['run_id', 'pending_call_id', 'action_kind', 'command_text', 'impact_json']) {
+    for (const col of ['run_id', 'pending_call_id', 'action_kind', 'command_text', 'impacts_json']) {
       assert.ok(colNames('approvals').includes(col), `approvals 缺少 ${col}`);
     }
     for (const col of ['block_kind', 'block_detail']) {
       assert.ok(colNames('tasks').includes(col), `tasks 缺少 ${col}`);
     }
-    for (const col of ['run_id', 'goal_id', 'executor_id', 'vendor_id', 'model', 'input_tokens', 'cached_input_tokens', 'output_tokens', 'source', 'price_known', 'local_day']) {
+    for (const col of [
+      'run_id',
+      'goal_id',
+      'executor_id',
+      'provider_id',
+      'vendor_id',
+      'model',
+      'input_tokens',
+      'cached_input_tokens',
+      'output_tokens',
+      'source',
+      'price_known',
+      'local_date',
+    ]) {
       assert.ok(colNames('usage_records').includes(col), `usage_records 缺少 ${col}`);
     }
-    for (const col of ['is_git', 'archived', 'last_opened_at', 'head_branch', 'head_commit', 'dirty']) {
+    for (const col of ['is_git', 'archived_at', 'branch', 'commit_ref', 'last_opened_at', 'dirty']) {
       assert.ok(colNames('projects').includes(col), `projects 缺少 ${col}`);
     }
     for (const col of ['archived_at', 'file_path']) {
       assert.ok(colNames('evidence').includes(col), `evidence 缺少 ${col}`);
     }
+
+    // 断言已统一复用旧列，6 个同义列均不存在
+    assert.ok(!colNames('goals').includes('archived'), 'goals 不应存在同义列 archived');
+    assert.ok(!colNames('projects').includes('archived'), 'projects 不应存在同义列 archived');
+    assert.ok(!colNames('projects').includes('head_branch'), 'projects 不应存在同义列 head_branch');
+    assert.ok(!colNames('projects').includes('head_commit'), 'projects 不应存在同义列 head_commit');
+    assert.ok(!colNames('approvals').includes('impact_json'), 'approvals 不应存在同义列 impact_json');
+    assert.ok(!colNames('usage_records').includes('local_day'), 'usage_records 不应存在同义列 local_day');
+
+    // usage_records.source 约束：允许 gateway / estimate / agent_event，拒绝非法值与 NULL
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO usage_records (id, provider_id, vendor_id, model, input_tokens, output_tokens, total_tokens, cost_rmb, source, local_date, recorded_at)
+       VALUES ('u-ev', 'claude-code', NULL, 'claude-sonnet-4', 10, 5, 15, 0, 'agent_event', '2026-11-26', ?)`
+    ).run(now);
+    assert.equal(db.prepare("SELECT source FROM usage_records WHERE id = 'u-ev'").get<any>()?.source, 'agent_event');
+    assert.throws(() =>
+      db
+        .prepare(
+          `INSERT INTO usage_records (id, source, local_date, recorded_at) VALUES ('u-bad', 'foo', '2026-11-26', ?)`
+        )
+        .run(now)
+    );
+    assert.throws(() =>
+      db
+        .prepare(
+          `INSERT INTO usage_records (id, source, local_date, recorded_at) VALUES ('u-null', NULL, '2026-11-26', ?)`
+        )
+        .run(now)
+    );
 
     // 重复执行幂等
     const second = runMigrations(db);
@@ -158,7 +201,7 @@ for (const driver of drivers) {
     db.close();
   });
 
-  test(`[${driver}] 004 已有库带样本数据升级到 009：数据不丢、evidence 旧行类型与索引/触发器完整`, () => {
+  test(`[${driver}] 004 已有库带样本数据升级到 009：数据不丢、usage_records/evidence 旧行与索引/触发器完整`, () => {
     const dir = makeTempDir('nexus-mig-upgrade-');
     try {
       const file = path.join(dir, 'upgrade.db');
@@ -195,7 +238,11 @@ for (const driver of drivers) {
       ).run(now, now);
       db.prepare(
         `INSERT INTO usage_records (id, run_id, project_id, provider_id, model, input_tokens, output_tokens, total_tokens, cost_rmb, source, local_date, recorded_at)
-         VALUES ('u1', 'r1', 'p1', 'claude', 'sonnet', 100, 50, 150, 0.12, 'gateway', '2026-11-26', ?)`
+         VALUES ('u1', 'r1', 'p1', 'custom-api', 'sonnet', 100, 50, 150, 0.12, 'gateway', '2026-11-26', ?)`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO usage_records (id, run_id, project_id, provider_id, model, input_tokens, output_tokens, total_tokens, cost_rmb, source, local_date, recorded_at)
+         VALUES ('u2', NULL, 'p1', 'codex', 'gpt-5.3-codex', 200, 80, 280, NULL, 'estimate', '2026-11-25', ?)`
       ).run(now);
 
       const oldTypes = ['设计稿', '代码Diff', '测试日志', '运行报告', '截屏存证', '客户回复'] as const;
@@ -228,20 +275,124 @@ for (const driver of drivers) {
       assert.deepEqual(dbUpgraded.prepare('PRAGMA foreign_key_check').all(), []);
 
       // 断言已有表样本数据完整且新列默认值正确
-      const goal = dbUpgraded.prepare('SELECT id, pinned, archived, approval_mode FROM goals WHERE id = ?').get<any>('g1');
+      const goal = dbUpgraded.prepare('SELECT id, pinned, archived_at, approval_mode FROM goals WHERE id = ?').get<any>('g1');
       assert.equal(Number(goal.pinned), 1);
-      assert.equal(Number(goal.archived), 0);
+      assert.equal(goal.archived_at, null);
       assert.equal(goal.approval_mode, 'on_request');
 
       const gm = dbUpgraded.prepare('SELECT kind, payload_json FROM goal_messages WHERE id = ?').get<any>('gm1');
       assert.equal(gm.kind, 'text');
       assert.equal(gm.payload_json, '{}');
 
-      const usage = dbUpgraded.prepare('SELECT model, input_tokens, price_known, local_date FROM usage_records WHERE id = ?').get<any>('u1');
-      assert.equal(usage.model, 'sonnet');
-      assert.equal(Number(usage.input_tokens), 100);
-      assert.equal(Number(usage.price_known), 1);
-      assert.equal(usage.local_date, '2026-11-26');
+      // 断言 007 重建 usage_records 后原有行一条不少、各列值不变、索引齐全，且支持 agent_event / 拒绝非法值
+      const usageRows = dbUpgraded
+        .prepare(
+          `SELECT id, run_id, goal_id, project_id, executor_id, provider_id, vendor_id, model,
+                  input_tokens, cached_input_tokens, output_tokens, total_tokens, cost_rmb,
+                  source, price_known, local_date, recorded_at
+           FROM usage_records ORDER BY id`
+        )
+        .all<any>();
+      assert.equal(usageRows.length, 2);
+      assert.deepEqual(
+        {
+          id: usageRows[0].id,
+          run_id: usageRows[0].run_id,
+          goal_id: usageRows[0].goal_id,
+          project_id: usageRows[0].project_id,
+          executor_id: usageRows[0].executor_id,
+          provider_id: usageRows[0].provider_id,
+          vendor_id: usageRows[0].vendor_id,
+          model: usageRows[0].model,
+          input_tokens: Number(usageRows[0].input_tokens),
+          cached_input_tokens: usageRows[0].cached_input_tokens,
+          output_tokens: Number(usageRows[0].output_tokens),
+          total_tokens: Number(usageRows[0].total_tokens),
+          cost_rmb: Number(usageRows[0].cost_rmb),
+          source: usageRows[0].source,
+          price_known: Number(usageRows[0].price_known),
+          local_date: usageRows[0].local_date,
+          recorded_at: usageRows[0].recorded_at,
+        },
+        {
+          id: 'u1',
+          run_id: 'r1',
+          goal_id: null,
+          project_id: 'p1',
+          executor_id: null,
+          provider_id: 'custom-api',
+          vendor_id: null,
+          model: 'sonnet',
+          input_tokens: 100,
+          cached_input_tokens: null,
+          output_tokens: 50,
+          total_tokens: 150,
+          cost_rmb: 0.12,
+          source: 'gateway',
+          price_known: 1,
+          local_date: '2026-11-26',
+          recorded_at: now,
+        }
+      );
+      assert.deepEqual(
+        {
+          id: usageRows[1].id,
+          run_id: usageRows[1].run_id,
+          goal_id: usageRows[1].goal_id,
+          project_id: usageRows[1].project_id,
+          executor_id: usageRows[1].executor_id,
+          provider_id: usageRows[1].provider_id,
+          vendor_id: usageRows[1].vendor_id,
+          model: usageRows[1].model,
+          input_tokens: Number(usageRows[1].input_tokens),
+          cached_input_tokens: usageRows[1].cached_input_tokens,
+          output_tokens: Number(usageRows[1].output_tokens),
+          total_tokens: Number(usageRows[1].total_tokens),
+          cost_rmb: usageRows[1].cost_rmb,
+          source: usageRows[1].source,
+          price_known: Number(usageRows[1].price_known),
+          local_date: usageRows[1].local_date,
+          recorded_at: usageRows[1].recorded_at,
+        },
+        {
+          id: 'u2',
+          run_id: null,
+          goal_id: null,
+          project_id: 'p1',
+          executor_id: null,
+          provider_id: 'codex',
+          vendor_id: null,
+          model: 'gpt-5.3-codex',
+          input_tokens: 200,
+          cached_input_tokens: null,
+          output_tokens: 80,
+          total_tokens: 280,
+          cost_rmb: null,
+          source: 'estimate',
+          price_known: 1,
+          local_date: '2026-11-25',
+          recorded_at: now,
+        }
+      );
+
+      const usageIndexes = dbUpgraded
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'usage_records' AND sql IS NOT NULL ORDER BY name")
+        .all<{ name: string }>()
+        .map((r) => r.name);
+      assert.deepEqual(usageIndexes, ['ix_usage_local_date', 'ix_usage_run']);
+
+      dbUpgraded
+        .prepare(
+          `INSERT INTO usage_records (id, run_id, project_id, provider_id, vendor_id, model, input_tokens, output_tokens, total_tokens, cost_rmb, source, local_date, recorded_at)
+           VALUES ('u3', 'r1', 'p1', 'codex', NULL, 'gpt-5.3-codex', 30, 10, 40, 0, 'agent_event', '2026-11-26', ?)`
+        )
+        .run(now);
+      assert.equal(dbUpgraded.prepare("SELECT source FROM usage_records WHERE id = 'u3'").get<any>()?.source, 'agent_event');
+      assert.throws(() =>
+        dbUpgraded
+          .prepare(`INSERT INTO usage_records (id, source, local_date, recorded_at) VALUES ('u-bad', 'foo', '2026-11-26', ?)`)
+          .run(now)
+      );
 
       // 断言 evidence 全部旧行保留且 type 原样正确
       const evRows = dbUpgraded
