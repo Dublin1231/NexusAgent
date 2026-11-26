@@ -1,0 +1,470 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  AclCleanupError,
+  captureAclState,
+  cleanupScopeAcl,
+  cleanupTargetAcl,
+  cleanupWorktreeAcl,
+  diffAddedCapabilitySids,
+  isCapabilitySidCandidate,
+  isProtectedOrNeverTouchPath,
+  readSandboxSidLedger,
+  recordSandboxSid,
+  resolveAclBackupDir,
+  resolveAuthorizedRemovalSids,
+  verifyRemainingAclMatchesBackup,
+  type AceEntry,
+  type AclInspection,
+  type Win32AclRunner,
+} from '../process/aclCleanup';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const UNINSTALL_SCRIPT = path.join(REPO_ROOT, 'scripts', 'acl-cleanup-uninstall.ps1');
+
+function addSyntheticSandboxAce(
+  dirPath: string,
+  sid: string,
+  options: { allowModify?: boolean; denyWrite?: boolean; protectStrict?: boolean } = {}
+): void {
+  const { allowModify = true, denyWrite = false, protectStrict = false } = options;
+  const ps = `
+$ErrorActionPreference = 'Stop'
+$dir = $env:NEXUS_TEST_DIR
+$sidStr = $env:NEXUS_TEST_SID
+$allow = $env:NEXUS_TEST_ALLOW -eq '1'
+$deny = $env:NEXUS_TEST_DENY -eq '1'
+$strict = $env:NEXUS_TEST_STRICT -eq '1'
+if ($strict) {
+  $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+  & icacls.exe $dir /inheritance:r /grant:r "NT AUTHORITY\\SYSTEM:(OI)(CI)(F)" /grant:r "BUILTIN\\Administrators:(OI)(CI)(F)" /grant:r "$($me):(OI)(CI)(F)" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls strict setup failed: $LASTEXITCODE" }
+}
+$sid = New-Object System.Security.Principal.SecurityIdentifier($sidStr)
+$item = Get-Item -LiteralPath $dir
+$acl = $item.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+if ($allow) {
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+    $sid,
+    [System.Security.AccessControl.FileSystemRights]::Modify,
+    ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit),
+    [System.Security.AccessControl.PropagationFlags]::None,
+    [System.Security.AccessControl.AccessControlType]::Allow
+  )))
+}
+if ($deny) {
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+    $sid,
+    [System.Security.AccessControl.FileSystemRights]::Write,
+    [System.Security.AccessControl.InheritanceFlags]::None,
+    [System.Security.AccessControl.PropagationFlags]::None,
+    [System.Security.AccessControl.AccessControlType]::Deny
+  )))
+}
+$item.SetAccessControl($acl)
+`;
+  const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+  execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        NEXUS_TEST_DIR: dirPath,
+        NEXUS_TEST_SID: sid,
+        NEXUS_TEST_ALLOW: allowModify ? '1' : '0',
+        NEXUS_TEST_DENY: denyWrite ? '1' : '0',
+        NEXUS_TEST_STRICT: protectStrict ? '1' : '0',
+      },
+    }
+  );
+}
+
+test('判定规则：isCapabilitySidCandidate 只接受能力 SID 候选并拒绝内建 SID', () => {
+  assert.equal(isCapabilitySidCandidate('S-1-5-21-3111111111-3222222222-3333333333-998877'), true);
+  assert.equal(isCapabilitySidCandidate('S-1-15-3-1024-1111111111-2222222222-3333333333-4444444444'), true);
+  assert.equal(isCapabilitySidCandidate('S-1-1-0'), false);
+  assert.equal(isCapabilitySidCandidate('S-1-5-18'), false);
+  assert.equal(isCapabilitySidCandidate('S-1-5-32-544'), false);
+  assert.equal(isCapabilitySidCandidate('S-1-5-21-3111111111-3222222222-3333333333-500'), false);
+  assert.equal(isCapabilitySidCandidate('not-a-sid'), false);
+});
+
+test('路径防线：拒绝宿主敏感路径与永不触碰目录', () => {
+  const env = {
+    USERPROFILE: 'C:\\Users\\tester',
+    LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local',
+    SystemRoot: 'C:\\Windows',
+    ProgramFiles: 'C:\\Program Files',
+  };
+  assert.equal(isProtectedOrNeverTouchPath('C:\\', env), true);
+  assert.equal(isProtectedOrNeverTouchPath('H:\\', env), true);
+  assert.equal(isProtectedOrNeverTouchPath('C:\\Users\\tester', env), true);
+  assert.equal(isProtectedOrNeverTouchPath('C:\\Users\\tester\\.config', env), true);
+  assert.equal(isProtectedOrNeverTouchPath('C:\\Users\\tester\\.config\\magpie', env), true);
+  assert.equal(isProtectedOrNeverTouchPath('C:\\Users\\tester\\AppData\\Local', env), true);
+  assert.equal(isProtectedOrNeverTouchPath('C:\\Windows\\System32', env), true);
+
+  assert.equal(isProtectedOrNeverTouchPath('C:\\Users\\tester\\AppData\\Local\\NexusAgent\\worktrees\\p1\\t1', env), false);
+  assert.equal(isProtectedOrNeverTouchPath('C:\\Users\\tester\\AppData\\Local\\Temp\\nexus-probe', env), false);
+});
+
+test('基线保护：resolveAuthorizedRemovalSids 绝不移除基线 SDDL/基线集合与当前用户 SID', () => {
+  const capAdded = 'S-1-5-21-3111111111-3222222222-3333333333-998877';
+  const capBaseline = 'S-1-5-21-3897464148-4067248002-2703028278-4130367285';
+  const currentUser = 'S-1-5-21-3798511048-1361968760-2764451059-1001';
+  const baselineSddl = `O:${currentUser}G:${currentUser}D:AI(A;OICIID;0x1301bf;;;${capBaseline})(A;OICIID;FA;;;SY)`;
+
+  const res = resolveAuthorizedRemovalSids({
+    explicitTargetSids: [capAdded, capBaseline, currentUser, 'S-1-5-18'],
+    baselineSddl,
+    currentUserSid: currentUser,
+  });
+  assert.deepEqual(res, [capAdded]);
+});
+
+test('校验逻辑：verifyRemainingAclMatchesBackup 检测基线损坏或目标 SID 残留', () => {
+  const baseAceSys: AceEntry = {
+    index: 0,
+    aceType: 0,
+    aceFlags: 3,
+    isInherited: false,
+    accessMask: 0x1f01ff,
+    sid: 'S-1-5-18',
+    lsaStatus: 'mapped',
+  };
+  const capAce: AceEntry = {
+    index: 1,
+    aceType: 0,
+    aceFlags: 3,
+    isInherited: false,
+    accessMask: 0x1301bf,
+    sid: 'S-1-5-21-3111111111-3222222222-3333333333-998877',
+    lsaStatus: 'none_mapped',
+  };
+  const before: AclInspection = {
+    path: 'H:\\wt\\a',
+    sddl: 'D:P(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;S-1-5-21-3111111111-3222222222-3333333333-998877)',
+    controlFlags: 0x1000,
+    isProtected: true,
+    ownerSid: 'S-1-5-32-544',
+    groupSid: 'S-1-5-32-544',
+    currentUserSid: 'S-1-5-21-1-2-3-1001',
+    aces: [baseAceSys, capAce],
+  };
+
+  const cleanAfter: AclInspection = {
+    ...before,
+    sddl: 'D:P(A;OICI;FA;;;SY)',
+    aces: [baseAceSys],
+  };
+  assert.deepEqual(verifyRemainingAclMatchesBackup(before, cleanAfter, [capAce.sid!]), { ok: true });
+
+  const residualAfter: AclInspection = { ...before };
+  assert.equal(verifyRemainingAclMatchesBackup(before, residualAfter, [capAce.sid!]).ok, false);
+
+  const damagedAfter: AclInspection = { ...cleanAfter, isProtected: false };
+  assert.equal(verifyRemainingAclMatchesBackup(before, damagedAfter, [capAce.sid!]).ok, false);
+});
+
+test('失败保护（mock）：任意步骤失败立即停止并保留 SDDL 备份', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'acl-failclosed-'));
+  const targetDir = path.join(tmpRoot, 'wt');
+  const dataDir = path.join(tmpRoot, 'data');
+  fs.mkdirSync(targetDir, { recursive: true });
+  const targetSid = 'S-1-5-21-3111111111-3222222222-3333333333-998877';
+
+  try {
+    const beforeState: AclInspection = {
+      path: targetDir,
+      sddl: `D:(A;OICI;0x1301bf;;;${targetSid})(A;OICI;FA;;;SY)`,
+      controlFlags: 0,
+      isProtected: false,
+      ownerSid: 'S-1-5-21-1-2-3-1001',
+      groupSid: 'S-1-5-21-1-2-3-1001',
+      currentUserSid: 'S-1-5-21-1-2-3-1001',
+      aces: [
+        { index: 0, aceType: 0, aceFlags: 3, isInherited: false, accessMask: 0x1301bf, sid: targetSid, lsaStatus: 'none_mapped' },
+        { index: 1, aceType: 0, aceFlags: 3, isInherited: false, accessMask: 0x1f01ff, sid: 'S-1-5-18', lsaStatus: 'mapped' },
+      ],
+    };
+
+    const failingRemoveRunner: Win32AclRunner = {
+      inspect: () => beforeState,
+      removeSids: () => {
+        throw new Error('Injected Win32 SetNamedSecurityInfoW failure');
+      },
+    };
+
+    assert.throws(
+      () =>
+        cleanupTargetAcl({
+          targetPath: targetDir,
+          targetSids: [targetSid],
+          dataDir,
+          reason: 'worktree-reclaim',
+          runner: failingRemoveRunner,
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof AclCleanupError);
+        assert.equal(err.step, 'remove');
+        assert.ok(err.backupFile && fs.existsSync(err.backupFile));
+        const saved = JSON.parse(fs.readFileSync(err.backupFile, 'utf8'));
+        assert.equal(saved.status, 'failed');
+        assert.equal(saved.sddl, beforeState.sddl);
+        return true;
+      }
+    );
+
+    // 第 ③ 步校验失败也必须停止并保留备份
+    const badVerifyRunner: Win32AclRunner = {
+      inspectCalls: 0,
+      inspect() {
+        (this as { inspectCalls: number }).inspectCalls += 1;
+        return beforeState; // 目标 SID 仍未消失
+      },
+      removeSids: () => ({
+        path: targetDir,
+        dryRun: false,
+        sddlBefore: beforeState.sddl,
+        sddlAfter: beforeState.sddl,
+        removedCount: 1,
+        removedAces: [beforeState.aces[0]],
+        skippedMappedSids: [],
+        after: beforeState,
+      }),
+    } as Win32AclRunner & { inspectCalls: number };
+
+    assert.throws(
+      () =>
+        cleanupTargetAcl({
+          targetPath: targetDir,
+          targetSids: [targetSid],
+          dataDir,
+          reason: 'worktree-reclaim',
+          runner: badVerifyRunner,
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof AclCleanupError);
+        assert.equal(err.step, 'verify');
+        assert.ok(err.backupFile && fs.existsSync(err.backupFile));
+        const saved = JSON.parse(fs.readFileSync(err.backupFile, 'utf8'));
+        assert.equal(saved.status, 'verification_failed');
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Windows 本机集成：含无映射能力 SID ACE 的测试目录（含严格继承保护目录）完整清理与校验', { skip: process.platform !== 'win32' }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-be310b-int-'));
+  const dataDir = path.join(tmpRoot, 'data');
+  const testDir = path.join(tmpRoot, 'worktree-normal');
+  const strictDir = path.join(tmpRoot, 'worktree-strict');
+  fs.mkdirSync(testDir, { recursive: true });
+  fs.mkdirSync(strictDir, { recursive: true });
+
+  const unmappedSid = 'S-1-5-21-3111111111-3222222222-3333333333-998877';
+
+  try {
+    // 1. 普通继承目录：捕获基线 -> 注入 Allow+Deny 无映射能力 SID ACE -> 验证 icacls 返回 1332
+    const baselineNormal = captureAclState(testDir);
+    addSyntheticSandboxAce(testDir, unmappedSid, { allowModify: true, denyWrite: true });
+    const poisonedNormal = captureAclState(testDir);
+
+    const addedSids = diffAddedCapabilitySids(baselineNormal, poisonedNormal);
+    assert.deepEqual(addedSids, [unmappedSid]);
+
+    const icaclsRes = spawnSync('icacls', [testDir, '/remove:g', `*${unmappedSid}`], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(icaclsRes.status, 1332, 'icacls /remove:g *SID 对无映射 SID 应复现 1332 失败');
+
+    // 2. 执行 ① 备份 SDDL -> ② 按二进制 SID 移除 -> ③ 校验
+    const resNormal = cleanupTargetAcl({
+      targetPath: testDir,
+      targetSids: [unmappedSid, 'S-1-5-18'], // 故意混入 SYSTEM，验证判定规则拒绝删除系统 SID
+      baselineSids: baselineNormal.aces.map((a) => a.sid).filter((s): s is string => Boolean(s)),
+      dataDir,
+      reason: 'worktree-reclaim',
+      runId: 'run-test-normal',
+    });
+
+    assert.equal(resNormal.status, 'cleaned');
+    assert.equal(resNormal.removedCount, 2);
+    assert.equal(resNormal.verified, true);
+    assert.ok(resNormal.backupFile && fs.existsSync(resNormal.backupFile));
+    assert.equal(resNormal.sddlBefore, poisonedNormal.sddl);
+    assert.equal(resNormal.sddlAfter, baselineNormal.sddl);
+
+    console.log(`[BE-310b testDir] BASELINE_SDDL=${baselineNormal.sddl}`);
+    console.log(`[BE-310b testDir] POISONED_SDDL=${resNormal.sddlBefore}`);
+    console.log(`[BE-310b testDir] CLEANED_SDDL=${resNormal.sddlAfter}`);
+
+    const afterNormal = captureAclState(testDir);
+    assert.equal(afterNormal.sddl, baselineNormal.sddl);
+    assert.equal(
+      afterNormal.aces.filter((a) => a.sid?.toUpperCase() === unmappedSid.toUpperCase()).length,
+      0
+    );
+
+    // 3. 严格受保护目录（SE_DACL_PROTECTED）：确认移除后不破坏保护标记与基线
+    addSyntheticSandboxAce(strictDir, unmappedSid, { allowModify: false, protectStrict: true });
+    const baselineStrict = captureAclState(strictDir);
+    assert.equal(baselineStrict.isProtected, true);
+    addSyntheticSandboxAce(strictDir, unmappedSid, { allowModify: true, protectStrict: false });
+    const poisonedStrict = captureAclState(strictDir);
+
+    const resStrict = cleanupWorktreeAcl({
+      worktreePath: strictDir,
+      targetSids: [unmappedSid],
+      dataDir,
+      runId: 'run-test-strict',
+    });
+    assert.equal(resStrict[0].status, 'cleaned');
+    assert.equal(resStrict[0].verified, true);
+    assert.notEqual(resStrict[0].sddlBefore, resStrict[0].sddlAfter);
+    const afterStrict = captureAclState(strictDir);
+    assert.equal(afterStrict.isProtected, true);
+    assert.equal(afterStrict.ownerSid, baselineStrict.ownerSid);
+    assert.equal(afterStrict.groupSid, baselineStrict.groupSid);
+    assert.equal(
+      afterStrict.aces.filter((a) => a.sid?.toUpperCase() === unmappedSid.toUpperCase()).length,
+      0
+    );
+    const sig = (a: AceEntry) => `${a.aceType}|${a.aceFlags}|${a.accessMask}|${a.sid}`;
+    assert.deepEqual(afterStrict.aces.map(sig).sort(), baselineStrict.aces.map(sig).sort());
+    console.log(`[BE-310b strictDir] POISONED_SDDL=${poisonedStrict.sddl}`);
+    console.log(`[BE-310b strictDir] CLEANED_SDDL=${afterStrict.sddl}`);
+
+    const backupFiles = fs.readdirSync(resolveAclBackupDir(dataDir));
+    assert.ok(backupFiles.length >= 2);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Windows 本机集成：%TEMP% 探测目录与 APP-604 卸载脚本端到端清理与基线校验', { skip: process.platform !== 'win32' }, () => {
+  const tempRoot = process.env.TEMP || os.tmpdir();
+  const probeDir = fs.mkdtempSync(path.join(tempRoot, 'nexus-be310b-probe-'));
+  const tmpDataRoot = fs.mkdtempSync(path.join(tempRoot, 'nexus-be310b-data-'));
+  const worktreeDir = path.join(tmpDataRoot, 'worktrees', 'proj', 'wt-1');
+  const managedDir = path.join(tmpDataRoot, 'codex-home-1');
+  fs.mkdirSync(worktreeDir, { recursive: true });
+  fs.mkdirSync(managedDir, { recursive: true });
+
+  const probeSid = 'S-1-5-21-3444444444-3555555555-3666666666-776655';
+
+  try {
+    const probeBaseline = captureAclState(probeDir);
+    const wtBaseline = captureAclState(worktreeDir);
+    const managedBaseline = captureAclState(managedDir);
+
+    // 给 %TEMP% 探测目录、worktree、托管目录写入无映射能力 SID ACE
+    addSyntheticSandboxAce(probeDir, probeSid, { allowModify: true });
+    addSyntheticSandboxAce(worktreeDir, probeSid, { allowModify: true, denyWrite: true });
+    addSyntheticSandboxAce(managedDir, probeSid, { allowModify: true });
+
+    const probePoisoned = captureAclState(probeDir);
+    assert.notEqual(probePoisoned.sddl, probeBaseline.sddl);
+
+    // 登记到产品 SID 账本（含基线 SID，确保不删 %TEMP% 原有继承 ACE）
+    recordSandboxSid({
+      dataDir: tmpDataRoot,
+      targetPath: probeDir,
+      scope: 'temp',
+      sids: [probeSid],
+      baselineSddl: probeBaseline.sddl,
+      runId: 'probe-run',
+    });
+    recordSandboxSid({
+      dataDir: tmpDataRoot,
+      targetPath: worktreeDir,
+      scope: 'worktree',
+      sids: [probeSid],
+      baselineSddl: wtBaseline.sddl,
+      runId: 'probe-run',
+    });
+    recordSandboxSid({
+      dataDir: tmpDataRoot,
+      targetPath: managedDir,
+      scope: 'managed',
+      sids: [probeSid],
+      baselineSddl: managedBaseline.sddl,
+      runId: 'probe-run',
+    });
+
+    const ledger = readSandboxSidLedger(tmpDataRoot);
+    assert.equal(ledger.entries.length, 3);
+
+    // 调用 APP-604 卸载清理脚本入口
+    const rawOut = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        UNINSTALL_SCRIPT,
+        '-DataDir',
+        tmpDataRoot,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    );
+    const parsed = JSON.parse(rawOut.trim()) as {
+      status: string;
+      results: Array<{
+        targetPath: string;
+        status: string;
+        removedCount: number;
+        verified: boolean;
+        sddlBefore: string;
+        sddlAfter: string;
+        backupFile: string;
+      }>;
+    };
+
+    assert.equal(parsed.status, 'ok');
+    assert.equal(parsed.results.length, 3);
+    for (const r of parsed.results) {
+      assert.equal(r.status, 'cleaned');
+      assert.equal(r.verified, true);
+      assert.ok(r.removedCount >= 1);
+      assert.ok(fs.existsSync(r.backupFile));
+    }
+
+    // 校验 %TEMP% 探测目录、worktree、托管目录均恢复至基线 SDDL（基线与继承权限 0 损坏）
+    const probeAfter = captureAclState(probeDir);
+    const wtAfter = captureAclState(worktreeDir);
+    const managedAfter = captureAclState(managedDir);
+
+    assert.equal(probeAfter.sddl, probeBaseline.sddl);
+    assert.equal(wtAfter.sddl, wtBaseline.sddl);
+    assert.equal(managedAfter.sddl, managedBaseline.sddl);
+    assert.equal(probeAfter.aces.filter((a) => a.sid === probeSid).length, 0);
+
+    console.log(`[BE-310b %TEMP% probe] BASELINE_SDDL=${probeBaseline.sddl}`);
+    console.log(`[BE-310b %TEMP% probe] POISONED_SDDL=${probePoisoned.sddl}`);
+    console.log(`[BE-310b %TEMP% probe] CLEANED_SDDL=${probeAfter.sddl}`);
+
+    // 也验证 cleanupScopeAcl 的幂等复跑为 no_op
+    const rerun = cleanupScopeAcl({ dataDir: tmpDataRoot, includeTemp: false });
+    assert.equal(rerun.length, 2);
+    assert.ok(rerun.every((r) => r.status === 'no_op' && r.verified));
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true });
+    fs.rmSync(tmpDataRoot, { recursive: true, force: true });
+  }
+});
