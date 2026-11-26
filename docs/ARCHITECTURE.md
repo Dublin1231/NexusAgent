@@ -244,7 +244,7 @@ CREATE TABLE merges (
 
 单文件 diff 正文**不入库**，用到时用 `git diff` 现算；分支会保留（OQ-02），所以随时都能重算。
 
-**006_conversations_inbox.sql**
+**006_conversations_inbox.sql**（复用 002 已有的 `goals.pinned`、`goals.archived_at` 与 `approvals.impacts_json`）
 
 ```sql
 ALTER TABLE goal_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';
@@ -252,8 +252,6 @@ ALTER TABLE goal_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';
 ALTER TABLE goal_messages ADD COLUMN ref_type TEXT;
 ALTER TABLE goal_messages ADD COLUMN ref_id TEXT;
 ALTER TABLE goal_messages ADD COLUMN payload_json TEXT NOT NULL DEFAULT '{}';
-ALTER TABLE goals ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE goals ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE goals ADD COLUMN last_activity_at TEXT;
 ALTER TABLE goals ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'on_request'; -- on_request / full_access（Q-D）
 ALTER TABLE runs ADD COLUMN approval_mode TEXT;                                -- 派发时从目标快照
@@ -263,7 +261,6 @@ ALTER TABLE approvals ADD COLUMN run_id TEXT REFERENCES runs(id);
 ALTER TABLE approvals ADD COLUMN pending_call_id TEXT;   -- 适配器侧请求 id，用于回传决定
 ALTER TABLE approvals ADD COLUMN action_kind TEXT;       -- merge/publish/delete/network_write/command/credential
 ALTER TABLE approvals ADD COLUMN command_text TEXT;
-ALTER TABLE approvals ADD COLUMN impact_json TEXT;
 ALTER TABLE tasks ADD COLUMN block_kind TEXT;        -- S-02：dependency / credential / network / delete / other
 ALTER TABLE tasks ADD COLUMN block_detail TEXT;
 ```
@@ -275,17 +272,14 @@ ALTER TABLE tasks ADD COLUMN block_detail TEXT;
 - `credential` / `network` / `delete`：不提供一键解除。解除请求由 InboxService 生成一张审批单（`action_kind` 对应 `credential` / `network_write` / `delete`），走与其他审批相同的流程，批准后才解除；预授权和“完全访问”都不能跳过（与 Q-E 一致）。
 - 未分类（`other` 或为空）按高危处理，走审批。这是保守默认值，避免漏判。
 
-**007_usage_pricing.sql**
+**007_usage_pricing.sql**（`usage_records` 007 重建表，CHECK 放宽为 `gateway` / `estimate` / `agent_event`，保留 `NOT NULL` 与 003 已有的 `run_id` / `provider_id` / `model` / `input_tokens` / `output_tokens` / `local_date` / `ix_usage_local_date`，直接合入新增列并保留 `vendor_id`）
 
 ```sql
-ALTER TABLE usage_records ADD COLUMN run_id TEXT;          ALTER TABLE usage_records ADD COLUMN goal_id TEXT;
-ALTER TABLE usage_records ADD COLUMN executor_id TEXT;     ALTER TABLE usage_records ADD COLUMN vendor_id TEXT;
-ALTER TABLE usage_records ADD COLUMN model TEXT;           ALTER TABLE usage_records ADD COLUMN input_tokens INTEGER;
-ALTER TABLE usage_records ADD COLUMN cached_input_tokens INTEGER;
-ALTER TABLE usage_records ADD COLUMN output_tokens INTEGER;
-ALTER TABLE usage_records ADD COLUMN source TEXT;          -- gateway / agent_event
-ALTER TABLE usage_records ADD COLUMN price_known INTEGER NOT NULL DEFAULT 1;
-ALTER TABLE usage_records ADD COLUMN local_day TEXT;       -- YYYY-MM-DD，本机时区
+-- 007 重建 usage_records（单事务 + -- nexus:foreign_keys=off + PRAGMA foreign_key_check）：
+--   source CHECK 放宽为 ('gateway', 'estimate', 'agent_event')，保留 NOT NULL；
+--   合入新增列：goal_id TEXT、executor_id TEXT、vendor_id TEXT（空=订阅，与 provider_id 语义不同）、
+--               cached_input_tokens INTEGER、price_known INTEGER NOT NULL DEFAULT 1 CHECK (price_known IN (0,1))；
+--   重建索引：ix_usage_local_date(local_date)、ix_usage_run(run_id)。
 CREATE TABLE pricing (id TEXT PRIMARY KEY, vendor_id TEXT, model_pattern TEXT NOT NULL,
   input_per_mtok_rmb REAL NOT NULL, cached_input_per_mtok_rmb REAL, output_per_mtok_rmb REAL NOT NULL,
   source TEXT NOT NULL CHECK (source IN ('builtin','user')), updated_at TEXT NOT NULL);
@@ -299,14 +293,12 @@ ALTER TABLE runs ADD COLUMN output_tokens INTEGER; ALTER TABLE runs ADD COLUMN c
 ALTER TABLE runs ADD COLUMN usage_source TEXT;
 ```
 
-**008_app_state.sql**
+**008_app_state.sql**（复用 001 已有的 `projects.archived_at`、`projects.is_git`、`projects.branch`、`projects.commit_ref`）
 
 ```sql
 CREATE TABLE app_state (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
-ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE projects ADD COLUMN last_opened_at TEXT;   -- 用它替代 localStorage 里的“最近项目”
-ALTER TABLE projects ADD COLUMN is_git INTEGER;  ALTER TABLE projects ADD COLUMN head_branch TEXT;
-ALTER TABLE projects ADD COLUMN head_commit TEXT; ALTER TABLE projects ADD COLUMN dirty INTEGER;
+ALTER TABLE projects ADD COLUMN dirty INTEGER;
 ALTER TABLE evidence ADD COLUMN archived_at TEXT;      -- S-05：用归档替代删除
 ALTER TABLE evidence ADD COLUMN file_path TEXT;
 ```
@@ -589,7 +581,7 @@ ALTER TABLE runs ADD COLUMN cwd TEXT;   -- 派发时写入 worktree 绝对路径
   - 达到 80%：发出 `budget.updated(warn)` 和通知，当天只提醒一次；
   - 达到 100%：**软停**（Q-03），所有会话执行 `stop('budget')`，在当前 turn 结束后停下；新运行一律拦截。如果改成立即终止，只需把 graceMs 设为 0。
 - 不产生用量的操作（审批、合并、核验、查看）不拦截。
-- 按 `local_day` 聚合，所以不需要定时清零；每分钟检查一次是否跨天，跨天就推送一次更新。
+- 按 `local_date` 聚合，所以不需要定时清零；每分钟检查一次是否跨天，跨天就推送一次更新。
 
 ---
 
