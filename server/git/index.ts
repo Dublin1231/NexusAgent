@@ -1,0 +1,60 @@
+export {
+  GitError,
+  GitIndexLockError,
+  GitNotRepoError,
+  GitTimeoutError,
+  GitValidationError,
+  GitVersionError,
+  isIndexLockStderr,
+  isNotRepoStderr,
+  type GitErrorCode,
+  type GitErrorDetails,
+} from './errors';
+
+export {
+  DEFAULT_GIT_TIMEOUT_MS,
+  MIN_GIT_VERSION,
+  assertDirectoryExists,
+  assertGitVersion,
+  buildNonInteractiveGitEnv,
+  isGitVersionAtLeast,
+  parseGitVersion,
+  runGit,
+  validatePathArg,
+  validateRef,
+  validateRevision,
+  type GitRunnerOptions,
+  type GitVersionInfo,
+  type RunGitOptions,
+  type RunGitResult,
+} from './runner';
+
+export {
+  parseLogZ,
+  parseMergeTreeZ,
+  parseNameStatusZ,
+  parseNumstatLines,
+  parseNumstatZ,
+  parseStatusPorcelainZ,
+  unquoteGitPath,
+  type DiffFileStatus,
+  type GitLogEntry,
+  type MergeTreeConflictMessage,
+  type MergeTreeResult,
+  type ParsedNameStatusEntry,
+  type ParsedNumstatEntry,
+} from './parsers';
+
+export {
+  GitService,
+  createGitService,
+  type DiffFileOptions,
+  type DiffFileResult,
+  type DiffSummaryFile,
+  type DiffSummaryOptions,
+  type DiffSummaryResult,
+  type GitServiceOptions,
+  type LogOptions,
+  type MergeTreeOptions,
+  type ResolvedBaseRef,
+} from './gitService';
