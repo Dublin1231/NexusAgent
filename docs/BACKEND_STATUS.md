@@ -1,0 +1,583 @@
+# NexusAgent Workbench 后端状态汇报
+
+> 日期：2026-11-25（第二轮：后端骨架清理与“诚实化”）
+> 范围：在 M1–M4 骨架上消除 real 模式演示内容、接三处前端真实数据、补齐测试缺口、同步文档。本轮不新增功能与依赖，不修改 `docs/TASKS.md`，不修改已决策事项。
+> 说明：M1–M4 是事后按领域归组，不表示四次独立提交。`docs/TASKS.md` 当前不存在，本轮未创建、未修改。
+
+---
+
+## 一、验证结论
+
+| 项目 | 结果 |
+| :--- | :--- |
+| `npx tsc --noEmit` | 通过，0 错误 |
+| `npm test`（auto，实际选中 `better-sqlite3`） | 168 tests / 168 pass / 0 fail |
+| `NEXUS_SQLITE_DRIVER=node:sqlite npm test` | 168 tests / 168 pass / 0 fail |
+| `npm run build` | 通过（Vite 仅提示 `vite.config.ts` 的 `__dirname` 未来兼容警告，不影响产物） |
+| `npm run test:e2e` | 1 passed（real 模式冒烟，约 5.1s） |
+| Windows 驱动 | `better-sqlite3 13.2.0` 安装成功；`node:sqlite`（Node v25.8.2 内置）可用 |
+
+Windows 本机未出现 `better-sqlite3` 安装失败，因此没有需要抄录的编译错误。`auto` 优先 `better-sqlite3`、失败回退 `node:sqlite` 的逻辑在 `server/db/driver.ts:79-100`；显式 `node:sqlite` 全量测试通过，回退路径可用。
+
+两次 `npm test` 都是 168 条，是因为 `server/test/migrate.test.ts` 在两种驱动下都注册迁移用例，不再出现上一轮“少 4 条按驱动注册测试”的差异。
+
+### 启动日志与健康接口实测
+
+两种驱动分别启动 `npx tsx server.ts --port <PORT>`，均打印：
+
+```text
+[NexusAgent] SQLite 驱动：node:sqlite
+[NexusAgent] SQLite 驱动：better-sqlite3
+```
+
+`GET /api/health` 实测返回：
+
+```json
+{"ok":true,"mode":"real","dataMode":"real","sqliteDriver":"node:sqlite"}
+{"ok":true,"mode":"real","dataMode":"real","sqliteDriver":"better-sqlite3"}
+```
+
+实现位置：`server.ts:52-53`、`server/app.ts:73-75`。现有健康接口是 `/api/health`，没有另建 `/api/v1/health`；用户要求允许“或现有健康接口”。
+
+### 测试数量明细
+
+| 文件 | 数量 | 归属 |
+| :--- | ---: | :--- |
+| `server/test/config.test.ts` | 7 | M1 |
+| `server/test/migrate.test.ts` | 11 | M1 |
+| `server/test/projectsApi.test.ts` | 4 | M1 |
+| `server/test/domainApi.test.ts` | 14 | M2 |
+| `server/test/stateMachinesApi.test.ts` | 4 | M2 |
+| `server/test/m3Api.test.ts` | 20 | M3 |
+| `server/test/units.test.ts` | 9 | M3 |
+| `server/test/realModeHonesty.test.ts` | 4 | M3 |
+| `server/test/streamApi.test.ts` | 7 | M4 |
+| `src/services/realDataApi.test.ts` | 6 | M4 |
+| 其余前端/工具回归测试 | 82 | 既有，不归入本轮 M1–M4 |
+| **合计** | **168 + 1 e2e** | |
+
+按里程碑：M1 22、M2 18、M3 33、M4 13，共 86 条后端/接入测试；其余 82 条为既有前端回归。`npm test` 的 168 条不含 e2e。
+
+---
+
+## 二、本轮变化（2026-11-25）
+
+### A. real 模式诚实化
+
+| 项 | 结果 | 证据 |
+| :--- | :--- | :--- |
+| real 不挂载 legacy Gemini 兜底 | `/api/gemini/chat` 与 `/api/gemini/generate-workflow` 返回 HTTP 422 + `42201`，`message: "对话后端未接入"`，`data: null`，不含 `reply/workflow` | `server/routes/geminiRoutes.ts:5-12`；`server/app.ts:155`；`server/test/realModeHonesty.test.ts` |
+| real `GET /api/v1/model-providers` 不返回演示内容 | 不返回“演示账号”、`loggedIn: true`、固定 `gatewayActualPort: 64288`、`vendor-deepseek`；订阅来源 `accountLabel/loggedIn/loginCheckStatus` 为 `null`，`custom-api` 网关字段为 `null`，`gatewayVendors` 来自数据库 | `src/data/agentCatalog.ts:292-330`；`server/routes/m3Routes.ts:131-133`；`server/test/realModeHonesty.test.ts` |
+| real 前端 `sendMessage` 不伪造助手回复 | 42201 时只追加“对话后端未接入”系统提示；网络失败或其他非 200 在 real 模式也只追加“对话请求失败，未生成回复”，不再走本地 `fallbackContent` 伪造回复；demo 行为不变 | `src/context/PlatformContext.tsx:1169-1260` |
+| 类型放宽 | `ModelProviderConfig.accountLabel/loggedIn/loginCheckStatus/gatewayStatus` 允许 `null` | `src/types/platform.ts:74-82` |
+
+### B. 前端接真实后端（三处）
+
+| 项 | 结果 | 证据 |
+| :--- | :--- | :--- |
+| 顶栏预算 | real 读取 `GET /api/v1/budget`；`dailyBudgetRmb=null` 显示“未设置预算”，不告警不拦截；有预算显示 `预算 ¥x · 已用 ¥y`；设置页保存/清除调用 `PUT /api/v1/budget` | `src/context/PlatformContext.tsx:481-489,579-595,827-845`；`src/components/layout/ProjectTopBar.tsx:146-166`；`src/components/modules/SettingsModule.tsx:1366-1420` |
+| 设置 → 模型来源 | real 读取 `GET /api/v1/model-providers`；自定义厂商新增/删除走真实 API；Key 只显示“已配置 / 末四位”；订阅登录态显示“未验证”；网关启停/模拟失败/连接测试在 real 禁用或提示未接入 | `src/components/modules/SettingsModule.tsx:1584-1848`；`src/components/modules/CustomModelSourcesPanel.tsx` |
+| 设置 → 执行者 | real 读取 `GET /api/v1/executors`；新建/编辑走 `POST/PATCH`；状态显示“未验证”；删除按钮禁用并提示后端无删除接口 | `src/components/modules/SettingsModule.tsx:1855-1973`；`src/context/PlatformContext.tsx:791-825` |
+| 层测试 | 预算读取/设置/清除、模型来源读取/创建/删除、执行者读取/创建/更新各 1 条 | `src/services/realDataApi.test.ts`（6 条） |
+| e2e | real 模式在设置页设置预算 → 顶栏显示 `预算 ¥100`；清空后 → 顶栏显示“未设置预算” | `e2e/smoke.spec.ts:28-47` |
+
+### C. 测试缺口补齐
+
+| 缺口 | 结果 | 测试 |
+| :--- | :--- | :--- |
+| Task 状态机 | 9 条合法边全部成功且版本递增；11 条非法边全部 HTTP 409 + `40003` | `server/test/stateMachinesApi.test.ts` |
+| Approval | `待审批 → 已拒绝`；`已拒绝` 终态再决策/再提交返回 `40003`，历史仍只有 revision 1 | `server/test/stateMachinesApi.test.ts` |
+| Evidence | 6 条未覆盖合法转换全部通过 | `server/test/m3Api.test.ts` |
+| 审批 actor | AGENT / SYSTEM 直接调用 service 创建、决策、重新提交均返回 `40300` | `server/test/stateMachinesApi.test.ts` |
+| 幂等 | tasks / approvals / evidence / executors 同键不同请求体返回 `40901` | `server/test/domainApi.test.ts`、`server/test/m3Api.test.ts` |
+| 并发 | 未设置时默认上限 4，第 5 个排队；`runQueueTimeoutMs` 接入 `settingsService`，未设置不超时 | `server/test/m3Api.test.ts:152-186`；`server/app.ts:104`；`server/services/runService.ts:174` |
+| SSE 清理 | 启动时执行一次 `pruneDisk()`，之后每小时执行；定时器 `unref()`；测试注入定时器 | `server/events/eventHub.ts:155-160`；`server/app.ts:145`；`server/test/streamApi.test.ts:106-145` |
+
+### D. 文档同步
+
+- `BACKEND_API_CONTRACT.md`：`40003/40901/40902/40903/40904/42201` 标为已实现；SSE 心跳标为已实现；`/api/health` 增加 `sqliteDriver`；修正目标/任务/审批/存证/执行者等已实现接口的状态标注。
+- `docs/DOMAIN_MODEL.md`：§2.12/2.13 同步 real 模式可空字段与“未验证”语义；§7 区分 demo/real 预算来源，补 OQ-04 已决策项。
+- `docs/OPEN_QUESTIONS.md`：OQ-10 追加“已接受折中（2026-11-25）”。
+- 本文：更新为本轮结果，保留未实现清单。
+
+### E. 上一轮未实现项中已完成（2026-11-25）
+
+- ~~SSE 定时清理（启动一次 + 每小时，`unref()`）~~
+- ~~AGENT / SYSTEM 审批 actor 测试~~
+- ~~Task / Approval / Evidence 完整状态机测试矩阵~~
+- ~~运行队列超时接线到 `settingsService`~~
+- ~~real `model-providers` 的演示账号、`loggedIn: true`、固定 `64288`、演示厂商~~
+- ~~real legacy Gemini 兜底文本~~
+- ~~real 前端顶栏预算仍用本地 `18.4`~~
+- ~~前端模型来源 / 执行者未接后端~~
+
+---
+
+## 三、M1：SQLite、迁移、项目与文件系统
+
+### 改动文件
+
+- `server/config.ts`
+- `server/db/driver.ts`
+- `server/db/migrate.ts`
+- `server/db/migrations/001_projects.sql`
+- `server/db/demoSeed.ts`
+- `server/services/projectService.ts`
+- `server/routes/projectRoutes.ts`
+- `server/routes/fsRoutes.ts`
+- `src/shared/localFsService.ts`
+- `server/app.ts`（health、bootstrap、demo/real 分流、启动清理）
+- `server.ts`（启动时打印驱动、关闭时停止清理定时器）
+- `server/test/helpers.ts`（透传 `NEXUS_SQLITE_DRIVER`）
+- `server/test/config.test.ts`、`server/test/migrate.test.ts`、`server/test/projectsApi.test.ts`
+
+### 测试数量
+
+22 条：config 7 + migrate 11 + projectsApi 4。
+
+### 可复现 curl
+
+先启动服务（示例使用 4393 端口、临时数据目录）：
+
+```powershell
+$env:NEXUS_DATA_MODE='real'
+$env:NEXUS_FS_MODE='real'
+$env:NEXUS_ADAPTER='fake'
+$env:NEXUS_SQLITE_DRIVER='better-sqlite3'
+$env:NEXUS_DATA_DIR="$env:TEMP\nexus-status-check"
+$env:NEXUS_LOCAL_TOKEN='<TOKEN>'
+$env:NEXUS_ALLOWED_ROOTS='C:/work'
+npx tsx server.ts --port 4393
+```
+
+```powershell
+$H = 'x-nexus-local-token: <TOKEN>'
+
+# 健康接口（含 sqliteDriver）
+curl.exe -s http://127.0.0.1:4393/api/health
+
+# 项目列表
+curl.exe -s -H $H http://127.0.0.1:4393/api/v1/projects
+
+# 打开真实目录（目录必须存在；real 模式必须设置 NEXUS_FS_MODE=real）
+curl.exe -s -X POST -H "content-type: application/json" -H $H `
+  -d '{"path":"C:/work/demo"}' `
+  http://127.0.0.1:4393/api/v1/projects/open
+
+# 文件系统列表
+curl.exe -s -H $H "http://127.0.0.1:4393/api/v1/fs/list?path=C:/work"
+
+# real 首屏（未接领域返回空数组，不回落演示数据）
+curl.exe -s -H $H http://127.0.0.1:4393/api/v1/bootstrap
+```
+
+### 实现状态
+
+- 单文件 SQLite、应用数据目录、`NEXUS_DATA_DIR` 覆盖：已实现。
+- 迁移按版本执行、每个迁移独立事务、重复执行跳过、已执行迁移校验和：已实现。
+- `better-sqlite3` 优先、失败回退 `node:sqlite`：已实现；启动日志与 `/api/health.sqliteDriver` 可观测。
+- real 模式项目落库、重复打开同一目录返回同一项目、项目状态事件追加：已实现。
+- 启动时 SSE 过期日志清理：已实现（M4 接线）。
+- worktree 创建/清理：未实现（OQ-02 明确本阶段只留接口位置）。
+
+---
+
+## 四、M2：目标、任务、审批与状态机
+
+### 改动文件
+
+- `src/shared/domain.ts`
+- `server/services/stateMachines.ts`
+- `server/services/domainService.ts`
+- `server/routes/domainRoutes.ts`
+- `server/services/idempotency.ts`
+- `server/errors.ts`
+- `server/validation.ts`
+- `server/events/stateEvents.ts`
+- `server/db/migrations/002_goals_tasks_approvals.sql`
+- `server/test/domainApi.test.ts`
+- `server/test/stateMachinesApi.test.ts`
+
+### 测试数量
+
+18 条：domainApi 14 + stateMachinesApi 4。
+
+### 可复现 curl
+
+```powershell
+$H = 'x-nexus-local-token: <TOKEN>'
+
+# 建目标（需要先打开项目，把 <PROJECT_ID> 换成 /projects/open 返回值）
+curl.exe -s -X POST -H "content-type: application/json" -H $H `
+  -d '{"projectId":"<PROJECT_ID>","prompt":"重构 SSE 流式协议并补齐断网重连回归测试","divisionMode":"auto","providerId":"codex","model":"gpt-5.3-codex"}' `
+  http://127.0.0.1:4393/api/v1/goals
+
+# 接受拆分（<GOAL_ID> / <SUGGESTION_ID> 来自上一步）
+curl.exe -s -X POST -H "content-type: application/json" -H $H `
+  -d '{"decision":"accept","suggestionId":"<SUGGESTION_ID>"}' `
+  http://127.0.0.1:4393/api/v1/goals/<GOAL_ID>/split
+
+# 任务推进：待开始 -> 进行中（If-Match 或 body.expectedVersion 二选一）
+curl.exe -s -X PATCH -H "content-type: application/json" -H $H -H "if-match: 1" `
+  -d '{"status":"进行中"}' `
+  http://127.0.0.1:4393/api/v1/tasks/<TASK_ID>/status
+
+# 创建审批单（审批只能由 USER 创建）
+curl.exe -s -X POST -H "content-type: application/json" -H $H `
+  -d '{"title":"发布审批","type":"敏感发布","actionSummary":"合并到 main","commitHash":"a1b2c3d","taskId":"<TASK_ID>"}' `
+  http://127.0.0.1:4393/api/v1/approvals
+
+# 批准
+curl.exe -s -X POST -H "content-type: application/json" -H $H `
+  -d '{"decision":"已批准","expectedVersion":1,"commitHash":"a1b2c3d"}' `
+  http://127.0.0.1:4393/api/v1/approvals/<APPROVAL_ID>/decision
+
+# 驳回 -> 重新提交（decision=驳回 且必须带 comment）
+curl.exe -s -X POST -H "content-type: application/json" -H $H `
+  -d '{"decision":"驳回","comment":"缺少回滚方案","expectedVersion":1}' `
+  http://127.0.0.1:4393/api/v1/approvals/<APPROVAL_ID>/decision
+curl.exe -s -X POST -H "content-type: application/json" -H $H `
+  -d '{"expectedVersion":2,"actionSummary":"合并到 main，附回滚方案","commitHash":"b2c3d4e"}' `
+  http://127.0.0.1:4393/api/v1/approvals/<APPROVAL_ID>/resubmit
+
+# 历史版本
+curl.exe -s -H $H http://127.0.0.1:4393/api/v1/approvals/<APPROVAL_ID>
+```
+
+### 实现状态
+
+- Goal：创建、自动规则分类、拆分建议、接受/继续独立、拆分决策幂等与相反决策 `40003`：已实现。
+- Task：集中状态机、乐观锁、状态事件、同目标状态幂等：已实现。
+- Approval：批准/拒绝/驳回、驳回后重新提交、revision 递增、历史快照、终态保护、Commit SHA 校验：已实现。
+- 非法状态转换：统一返回 `40003 INVALID_STATE_TRANSITION`（HTTP 409），不是 `40002`。
+- `40002` 仅用于参数校验失败，例如缺 `expectedVersion`、缺驳回意见、非法枚举值。
+- 审批 actor：仅 USER；AGENT/SYSTEM 在 service 层被拒绝，已有测试。
+- Goal 的 `threadStatus`（running / pending_approval / idle）自动转换：未实现。
+- `GET /api/v1/goals/:id/context`：未实现。
+
+---
+
+## 五、M3：运行、存证、预算、并发、密钥与适配器
+
+### 改动文件
+
+- `server/services/runService.ts`
+- `server/services/slotService.ts`
+- `server/services/budgetService.ts`
+- `server/services/evidenceService.ts`
+- `server/services/catalogService.ts`
+- `server/services/secretStore.ts`
+- `server/services/settingsService.ts`
+- `server/agents/types.ts`
+- `server/agents/fakeAgentAdapter.ts`
+- `server/agents/runEventValidator.ts`
+- `server/routes/m3Routes.ts`
+- `server/db/migrations/003_evidence_runs_providers_budget.sql`
+- `server/test/m3Api.test.ts`
+- `server/test/units.test.ts`
+- `server/test/realModeHonesty.test.ts`
+
+### 测试数量
+
+33 条：m3Api 20 + units 9 + realModeHonesty 4。
+
+### 可复现 curl
+
+> 运行接口只有在 `NEXUS_ADAPTER=fake` 时可用；real 默认 `NEXUS_ADAPTER=none`，`POST /api/v1/runs` 返回 `42201`。
+
+```powershell
+$H = 'x-nexus-local-token: <TOKEN>'
+
+# 预算：未设置 -> 10 元
+curl.exe -s -H $H http://127.0.0.1:4393/api/v1/budget
+curl.exe -s -X PUT -H "content-type: application/json" -H $H `
+  -d '{"dailyBudgetRmb":10}' `
+  http://127.0.0.1:4393/api/v1/budget
+
+# 启动运行（Fake）
+curl.exe -s -X POST -H "content-type: application/json" -H $H `
+  -d '{"taskId":"<TASK_ID>","commit":"a1b2c3d"}' `
+  http://127.0.0.1:4393/api/v1/runs
+
+# 查询运行（含事件/诊断/产物）
+curl.exe -s -H $H http://127.0.0.1:4393/api/v1/runs/<RUN_ID>
+
+# 查询本次运行的存证
+curl.exe -s -H $H "http://127.0.0.1:4393/api/v1/evidence?runId=<RUN_ID>"
+
+# 核验（必须 note + confirm:true）
+curl.exe -s -X PATCH -H "content-type: application/json" -H $H `
+  -d '{"status":"已核验","note":"哈希一致","confirm":true,"expectedVersion":1}' `
+  http://127.0.0.1:4393/api/v1/evidence/<EVIDENCE_ID>/verify
+
+# 自定义模型来源（Key 只存后端，响应只返回 hasKey / apiKeyLast4）
+curl.exe -s -X POST -H "content-type: application/json" -H $H -H "idempotency-key: vendor-001" `
+  -d '{"name":"Kimi","protocol":"openai","baseUrl":"https://api.example.invalid/v1","apiKey":"<KEY>","models":["kimi-k2"]}' `
+  http://127.0.0.1:4393/api/v1/model-providers
+```
+
+### 实现状态
+
+- FakeAgentAdapter、事件序号校验、唯一结束事件、非 0 退出码不算成功：已实现。
+- 并发槽位上限读取 `worktreeMaxParallel`（默认 4）、优先级、排队、取消、排队超时：已实现；`runQueueTimeoutMs` 已接入 `settingsService`，未设置不超时。
+- 存证 SHA-256 服务端计算、核验二次确认、`verifiedBy/verifiedAt/note`、终态与不可物理删除：已实现。
+- API Key AES-256-GCM 加密、只返回 `hasKey/apiKeyLast4`、SSE/状态事件/日志脱敏：已实现；有综合扫描测试。
+- 预算 80% 预警 / 100% 硬停 / `null` 不拦截：已实现；拦截创建目标、创建任务、接受拆分、启动运行。
+- real 模型来源不返回演示账号/登录态/固定端口/演示厂商：已实现；订阅来源 `models` 仍是静态目录，前端标注“未验证模型名”。
+- 真实 Agent 适配器、worktree、Job Object、运行超时：未实现（见第九节）。
+- 预算实际用量累计（网关 token + 价格表）：未实现；当前 `budgetService.recordUsage()` 没有调用方。
+
+---
+
+## 六、M4：SSE 与前端 real 接入
+
+### 改动文件
+
+- `server/events/eventHub.ts`
+- `server/routes/streamRoutes.ts`
+- `server/db/migrations/004_sse_log.sql`
+- `server/app.ts`（挂载 SSE、bootstrap、启动清理）
+- `server.ts`（shutdown 停止清理定时器）
+- `src/services/realDataApi.ts`
+- `src/services/realDataApi.test.ts`
+- `src/context/PlatformContext.tsx`
+- `src/components/layout/ProjectTopBar.tsx`
+- `src/components/modules/SettingsModule.tsx`
+- `src/components/modules/CustomModelSourcesPanel.tsx`
+- `e2e/smoke.spec.ts`
+- `playwright.config.ts`
+- `server/test/streamApi.test.ts`
+
+### 测试数量
+
+13 条：streamApi 7 + realDataApi 6；另有 1 条 e2e。
+
+### 可复现 curl
+
+```powershell
+$H = 'x-nexus-local-token: <TOKEN>'
+
+# 实时事件流（--max-time 防止一直挂住；-N 关闭缓冲）
+curl.exe -s -N --max-time 3 -H $H http://127.0.0.1:4393/api/v1/stream
+
+# 断点续传：只补发 id > 1 的事件
+curl.exe -s -N --max-time 3 -H $H -H "last-event-id: 1" `
+  http://127.0.0.1:4393/api/v1/stream
+
+# 目标过滤流
+curl.exe -s -N --max-time 3 -H $H `
+  http://127.0.0.1:4393/api/v1/conversations/<GOAL_ID>/stream
+```
+
+`40903 REVISION_GAP` 的可复现方式在测试中：`server/test/streamApi.test.ts` 把 `sse_log` 最早 3 条时间改成 2000 年、调用 `pruneDisk()`，再用 `last-event-id: 1` 请求，断言 HTTP 409 + `code: 40903` + `latestRevision`。
+
+### 实现状态
+
+- SSE ready、心跳（`event: heartbeat`，不带 id，默认 15 秒）、实时事件 revision 单调递增：已实现。
+- `Last-Event-ID` 内存续传、磁盘重放、超出窗口 40903：已实现。
+- 目标过滤流、缺 token 401、非法 Last-Event-ID 400、事务回滚事件不推送：已实现。
+- 磁盘 `sse_log` 7 天读取窗口、`pruneDisk()`、启动时清理一次 + 每小时定时清理（`unref()`）：已实现。
+- 前端 real 接入：项目、目标、任务、审批、存证、预算、模型来源、执行者；其余见第八节。
+- SSE 客户端重连退避与最大重试次数：未实现/待确认。
+
+---
+
+## 七、自检结果（2026-11-25 复核）
+
+### 1. 状态机
+
+**结论：Task / Approval / Evidence 的合法与非法转换已补齐测试；Run 只有创建/完成/终止路径；Goal threadStatus 未实现。**
+
+- Task 9 条合法边全部成功且版本递增；11 条非法边全部 `409 + 40003`：`server/test/stateMachinesApi.test.ts`。
+- Approval `待审批 → 已拒绝`、`已拒绝` 终态再决策/再提交 `40003`：同文件。
+- Approval 驳回 → 重新提交保留历史版本：`server/test/domainApi.test.ts` 的“approvals：驳回 → 已驳回 → 发起人重新提交（复用原单、revision+1、保留历史）”。
+- Evidence 6 条未覆盖合法转换：`server/test/m3Api.test.ts` 的“evidence：补齐 6 条合法转换”。
+- Run：`server/services/runService.ts` 负责排队/运行/完成/终止；测试覆盖 Fake 完整跑通、乱序/重复结束/未知事件/非 0 退出码/缺结束事件、排队取消、已结束再终止 `40003`。Run 暂停/恢复/待人工干预/steer 未实现。
+- Goal：创建、拆分、拆分决策状态机已实现；`threadStatus` 自动转换未实现。
+- 非法转换统一 `40003`（HTTP 409），`40002` 仅参数校验；与 OQ C-01 一致。
+
+### 2. 乐观锁与幂等
+
+**检查 `expectedVersion` 的接口：**
+
+- Task 状态 PATCH、Approval decision/resubmit、Evidence verify、Executor PATCH；均支持 `If-Match` 或 body `expectedVersion`。
+- 未检查版本：Goal 创建/拆分、Task 创建、Approval 创建、Evidence 创建、Run 创建/终止、Budget PUT、Settings。
+
+**支持幂等键的接口：**
+
+- `POST /goals`、`POST /tasks`、`POST /approvals`、`POST /evidence`、`POST /executors`、`POST /model-providers`。
+- 同 Key 同请求体返回首次结果；同 Key 不同请求体返回 `40901`。goals/tasks/approvals/evidence/executors 均有专门测试。
+- `POST /model-providers` 的幂等摘要刻意去掉 `apiKey`，避免把 Key 写入幂等记录；只改 Key 会被视为同一请求并重放首次响应。
+
+### 3. 审批权限
+
+**结论：Agent / System 不能批准，已有测试。**
+
+- 审批创建/决策/重新提交仅 USER：`server/services/domainService.ts`。
+- AGENT / SYSTEM 直接调用 service 创建、决策、重新提交均返回 `40300`：`server/test/stateMachinesApi.test.ts`。
+- 任务执行者不能审批自己的任务：`server/test/domainApi.test.ts`。
+- HTTP 路由一律传 `LOCAL_USER`，请求体不能声明 AGENT/SYSTEM。
+
+### 4. 预算
+
+**结论：80% / 100% / null 与 DOMAIN_MODEL §7 一致；实际用量累计未实现。**
+
+- 阈值：`server/services/budgetService.ts`；`null / <=0 / 非有限数` 返回 `unset`，不告警不暂停。
+- 100% 拦截创建目标、接受拆分并创建任务、创建任务、启动运行，返回 `40904`。
+- 测试：`server/test/units.test.ts` 覆盖 null / 80% / 100% / 本机时区切日；`server/test/m3Api.test.ts` 覆盖未设置不拦截、80% 预警不拦截、100% 拦截、修改预算解除。
+- real 前端顶栏/设置页读取 `GET /api/v1/budget`，`null` 显示“未设置预算”；demo 仍本地 `18.4/null`。
+- 未实现：`budgetService.recordUsage()` 无调用方；没有网关 token/价格表累计；发送消息/运行指令后端接口不存在，因此没有对应拦截点。
+
+### 5. 密钥
+
+**结论：`apiKey` 不出现在响应、日志、SSE、幂等记录或数据库明文里。**
+
+- 响应只返回 `hasKey` / `apiKeyLast4`；AES-256-GCM 密文写入 `provider_secrets`。
+- 综合测试扫描创建/重放/校验失败响应、`/model-providers`、`/bootstrap`、SSE 事件、捕获的 `console.log/warn/error`、`idempotency_keys`、`provider_secrets` 与数据库文件原始字节：`server/test/m3Api.test.ts` 的“model-providers：API Key 只存后端，任何响应、日志、SSE、幂等记录、数据库明文里都不出现”。
+- 安全边界：`secret.key` 与数据库同目录，只防数据库文件单独泄露，不是 Windows DPAPI。
+
+### 6. real 模式演示数据
+
+**结论：主领域没有回落到演示数据；legacy Gemini 兜底与模型来源演示字段已消除。**
+
+- real `/api/v1/bootstrap` 只返回落库数据，未接领域为空数组：`server/app.ts:106-124`。
+- real `/api/gemini/chat`、`/generate-workflow` 返回 `42201`，不返回兜底文本：`server/routes/geminiRoutes.ts:5-12`。
+- real `GET /api/v1/model-providers` 不返回演示账号、`loggedIn:true`、`64288`、演示厂商：`server/test/realModeHonesty.test.ts`。
+- real 前端 `sendMessage` 不再生成伪造助手回复；42201 显示系统提示，其他失败也只显示“未生成回复”。
+- 仍非真实：订阅来源的 `models` 来自静态目录，前端标注“未验证模型名”；真实模型网关/登录态未接入。
+- 前端仍使用 demo 数据的页面见第八节。
+
+### 7. SSE
+
+**结论：心跳、Last-Event-ID 续传、40903、7 天保留与定时清理都有测试。**
+
+- 心跳：`server/routes/streamRoutes.ts`；测试 `server/test/streamApi.test.ts`。
+- 内存续传、磁盘重放、超出 7 天 40903：同文件。
+- 目标过滤、401、非法 Last-Event-ID 400、事务回滚不推送：同文件。
+- `pruneDisk()` 启动清理一次 + 每小时定时清理 + `unref()`：`server/events/eventHub.ts:155-160`；测试 `server/test/streamApi.test.ts:106-145`。
+- 未实现：客户端重连退避与最大重试次数（前端策略未定）。
+
+### 8. 并发槽位
+
+**结论：上限 4、排队、取消、优先级、超时均有测试；运行队列超时已接线。**
+
+- 默认上限 4、第 5 个排队：`server/test/m3Api.test.ts:152-167`。
+- 优先级/排队/同优先级先到先得、取消、槽位超时、上限实时调整：`server/test/units.test.ts`。
+- 运行集成：上限 2 时第 3 个排队、排队中终止、已结束再终止 `40003`：`server/test/m3Api.test.ts:130-150`。
+- `runQueueTimeoutMs` 读取 `settingsService`，未设置不超时：`server/app.ts:104`、`server/services/runService.ts:174`、`server/test/m3Api.test.ts:169-186`。
+- 未实现：真实 worktree 并发与进程级槽位（当前槽位只包住 Fake 运行）。
+
+### 9. FakeAgentAdapter
+
+**结论：real 模式默认禁用；事件序号、唯一结束事件、非 0 退出码不算成功均有测试。**
+
+- real 默认 `NEXUS_ADAPTER=none`；只有 `fake` 注入适配器：`server/config.ts`、`server/app.ts:103`。
+- real 默认启动运行返回 `42201`：`server/test/m3Api.test.ts`。
+- 事件校验：`server/agents/runEventValidator.ts`；单元与集成测试覆盖乱序、重复结束、未知事件、非 0 退出码、缺结束事件。
+- Fake 确定性、只能启动一次、不支持 steer：`server/test/units.test.ts`。
+
+### 10. 迁移
+
+**结论：重复执行与中途失败安全，两种驱动都有测试。**
+
+- 每个迁移独立事务、失败整体回滚、已执行跳过、校验和被改动/未知迁移报错：`server/db/migrate.ts`。
+- 测试：`server/test/migrate.test.ts` 在 `better-sqlite3` 与 `node:sqlite` 下验证重复执行、失败回滚、校验和/未知迁移；另验证状态事件只追加、序号唯一、项目不能物理删除、payload 脱敏。
+
+---
+
+## 八、仍使用 demo 数据的前端页面
+
+real 模式已接入：项目、目标、任务、审批、存证、预算、模型来源（含自定义厂商）、执行者。以下仍为本地/演示数据：
+
+| 页面/区域 | 现状 | 证据 |
+| :--- | :--- | :--- |
+| 运行页 `RunsModule` | `INITIAL_RUNS`；暂停/终止/下发指令仍是本地状态 | `src/context/PlatformContext.tsx:456`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
+| 编排页 `WorkflowsModule` | `INITIAL_WORKFLOWS`；新建/发布/试运行本地模拟 | `src/context/PlatformContext.tsx:459`；`docs/FRONTEND_MOCK_GAPS.md` §6 |
+| 智能体模块 | `INITIAL_AGENTS`；能力/模型配置为演示目录 | `src/context/PlatformContext.tsx:463` |
+| 收件箱通知 | 审批已 real，但 `notifications` 仍是 `INITIAL_NOTIFICATIONS` | `src/context/PlatformContext.tsx:478` |
+| 设置-预授权/工作树/好友/归档/钩子 | 组件内 `useState` 本地状态 | `src/components/modules/SettingsExtendedPanels.tsx` |
+| 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/context/PlatformContext.tsx:408-410` |
+| 空间/私信 | `INITIAL_SPACE_CHANNELS` / `INITIAL_DM_THREADS` | `src/components/modules/ChatModule.tsx:151-152` |
+| 对话消息发送/工具卡片/推理摘要/侧边聊天 | demo 走 legacy `/api/gemini/chat` + 本地 fallback；real 返回 42201 并显示系统提示，不写伪造回复 | `src/context/PlatformContext.tsx:1169-1260`；`docs/FRONTEND_MOCK_GAPS.md` §2.2 |
+| 任务交付物/提交/日志 | 任务列表与状态已 real；交付物/提交为本地派生，日志依赖未接的 runs | `docs/FRONTEND_MOCK_GAPS.md` §3 |
+| 存证截屏/补登/删除 | 列表与核验已 real；截屏占位、补登/删除仍有本地路径 | `docs/FRONTEND_MOCK_GAPS.md` §4 |
+| 项目最近列表/分支刷新 | 项目列表/打开已 real；最近项目在 `localStorage`，分支/Commit 不自动刷新 | `src/context/PlatformContext.tsx:390-396`；`docs/FRONTEND_MOCK_GAPS.md` §1 |
+| 右侧面板子智能体/变更/终端/新标签搜索 | 本地派生或演示 | `docs/FRONTEND_MOCK_GAPS.md` §2.3 |
+
+---
+
+## 九、未实现项清单
+
+以下均为“未实现”或“占位”，不能按真实能力汇报：
+
+1. **真实 Agent 适配器**：Codex CLI / Claude Code 子进程、登录态检测、结构化事件均未接入；当前只有 FakeAgentAdapter，real 默认 `none`。
+2. **Worktree 生命周期**：创建、清理、未提交改动保护、手动清理入口均未实现；只有 `worktreeMaxParallel` 设置和槽位服务。
+3. **Windows 进程树终止 / Job Object**：未实现；运行终止只改数据库状态并调用适配器 `stop()`。
+4. **运行超时执行**：OQ-03 的 chat/coding/long 超时只写进 `settingsService` 默认值，没有执行器读取或计时。
+5. **预算实际用量累计**：`budgetService.recordUsage()` 无调用方；没有网关 token/价格表接入；测试直接插 `usage_records`。
+6. **发送消息 / 运行指令拦截**：没有 `/api/v1/conversations/:id/messages`（real）或 `/runs/:id/steer` 后端实现；预算只拦截目标/任务/运行创建。
+7. **Goal threadStatus 自动转换**：running / pending_approval / idle 的自动推进未实现。
+8. **Run 暂停/恢复/待人工干预/steer**：未实现；Run 只有排队、运行、完成、终止路径。
+9. **真实 AI 拆分/派发**：`classifyGoal` 与 `buildDispatchPlan` 是规则判定，状态事件 payload 明确写 `isDemoRule: true`。
+10. **独立 Change 表 / change.goal_id**：OQ-13 要求 task/run/evidence/change 均带 `goal_id`；当前 tasks/runs/evidence/artifacts 有 `goal_id`，没有独立 `changes` 表，变更仍由前端派生。
+11. **真实模型网关/登录态**：Magpie 子进程、动态端口、健康检查、登录态检测均未接入；real 模式显示“未验证”，启动/停止/连接测试禁用。
+12. **执行者删除接口**：`DELETE /api/v1/executors/:id` 未实现；real 前端删除按钮禁用。
+13. **模型来源连接测试**：`POST /api/v1/model-providers/:id/test` 未实现；real 前端明确提示未接入。
+14. **会话后端**：`GET /api/v1/conversations`、real 消息 POST、token 级流式事件未实现；SSE 只推领域状态事件。
+15. **工作流/智能体/通知后端**：real bootstrap 返回空数组，没有对应 CRUD/查询接口。
+16. **目标上下文/子智能体/变更/回滚**：`GET /goals/:id/context`、`GET /goals/:id/subagents`、`GET /goals/:id/changes`、`POST /goals/:id/changes/revert` 未实现。
+17. **运行日志/暂停恢复接口**：`GET /runs/:id/logs`、`PATCH /runs/:id/state` 未实现。
+18. **预授权规则与低危自动放行**：只有审批单和类型枚举；预授权规则仍是前端本地设置。
+19. **SSE 客户端重连策略**：服务端心跳/续传已实现；客户端退避与最大重试次数未定。
+20. **模型来源/执行者分页过滤**：`GET /model-providers` 忽略 `kind/enabled/page/pageSize`；`GET /executors` 不支持 `page/pageSize`。
+
+---
+
+## 十、与 OQ-01～OQ-14 的不一致/偏离
+
+| 决策 | 状态 | 说明 |
+| :--- | :--- | :--- |
+| OQ-01 存储与数据目录 | 符合 | 单文件 SQLite、`%LOCALAPPDATA%\NexusAgent`、`NEXUS_DATA_DIR` 覆盖；启动日志与 health 可观测驱动。 |
+| OQ-02 Worktree | 阶段性未实现 | 粒度和清理策略未落地；只有设置项与并发上限，符合“本阶段只留接口位置”的豁免，但不能当成已实现。 |
+| OQ-03 超时/进程树 | 阶段性未实现 | 超时配置有默认值但未执行；Job Object/taskkill 未实现；运行队列超时已接线。 |
+| OQ-04 预算 | 部分符合 | 80%/100%/null/本机时区、后端拦截、real 前端读取/保存已实现；实际 token 计量、项目级预算、发送消息/运行指令拦截未实现。 |
+| OQ-05 审批策略 | 部分符合 | 高危审批类型、USER-only、自审批禁止已实现；预授权规则、低危自动放行未实现。 |
+| OQ-06 存证 | 符合 | 永久保留、服务端 SHA-256、`verifiedBy/verifiedAt/note`、二次确认、禁止物理删除；删除项目只归档（当前没有删除项目接口）。 |
+| OQ-07 事件日志 | 部分符合 | 5 分钟/2048 条内存 + 磁盘 7 天 + 40903 + 启动/每小时清理已实现；客户端重连退避未定。 |
+| OQ-08 多项目并发 | 部分符合 | 全局上限 4 + 排队 + 优先级 + 取消 + 槽位/队列超时；真实 worktree/进程级并发未实现。 |
+| OQ-09 Magpie | 未实现 | 未随包固定 Magpie、无版本矩阵、无升级/校验流程；本阶段预期不做。 |
+| OQ-10 本地鉴权 | 已接受折中 | 回环 + token + 同源校验；token 同时写入 HTML meta 供前端 header 使用（`server/app.ts:168-185`、`src/services/realDataApi.ts:24-27`），HttpOnly cookie 仍保留；未绑定 OS 用户。2026-11-25 已在 OQ-10 记录“已接受折中”。 |
+| OQ-11 Agent 范围 | 部分符合 | 首批目标仍是 Codex CLI + Claude Code；当前只有适配器接口和 Fake，真实两者未接入。 |
+| OQ-12 Mock 替换节奏 | 部分符合 | real 已接项目/目标/任务/审批/存证/预算/模型来源/执行者；运行、编排、智能体、通知、会话消息仍未接。 |
+| OQ-13 Goal 建模 | 部分符合 | `goals` 主键为 `conv-*`，tasks/runs/evidence/artifacts 有 `goal_id`；没有独立 `changes` 表，change.goal_id 未落库。 |
+| OQ-14 驳回语义 | 符合 | `已驳回`、重新提交、revision+1、历史快照、`已拒绝` 终态均已实现并有测试。 |
+
+---
+
+## 十一、本轮发现的问题及处理
+
+| 问题 | 处理 |
+| :--- | :--- |
+| real `sendMessage` 在非 42201 失败时仍可能生成本地伪造助手回复 | 已修：real 模式任何非 200/网络失败都只显示“未生成回复”系统提示；demo 保持原 fallback。`src/context/PlatformContext.tsx:1169-1260` |
+| e2e 预算步骤原先通过 API 设置，未验证设置页 UI | 已改：e2e 点击顶栏预算 → 设置页输入/保存 → 返回应用断言顶栏；再清空并断言“未设置预算”。`e2e/smoke.spec.ts:28-47` |
+| real 模型来源订阅 `models` 仍来自静态目录 | 未改行为：前端明确标注“未验证模型名”；是否在 API 层置空需产品确认。已列入第九节第 11 项。 |
+| 执行者删除无后端接口 | 未改行为：real 前端删除按钮禁用并提示；已列入第九节第 12 项。 |
+| `GET /model-providers` / `GET /executors` 忽略分页过滤 | 未改行为：当前返回全量；已列入第九节第 20 项。 |
+| `BACKEND_API_CONTRACT.md` 多处仍把已实现接口标为“待实现/只回显” | 已修：同步目标域、任务、审批、存证、执行者、SSE、健康接口与 §17 状态。 |
+| `docs/DOMAIN_MODEL.md` §2.12/2.13/§7 仍写 demo 固定值与“待定” | 已修：补 real 可空字段、未验证语义、预算来源与 OQ-04 决策。 |
+| `node:sqlite` 返回无原型行对象，严格 deepEqual 失败 | 上一轮已修：比较前展开普通对象；两种驱动均通过。 |
+| e2e 首次失败：Playwright Chromium 未安装 | 上一轮已安装 `npx playwright install chromium`；本轮直接通过，不是代码缺陷。 |
+
+---
+
+## 十二、e2e 结果
+
+`npm run test:e2e` 最终结果：
+
+```text
+Running 1 test using 1 worker
+ok 1 e2e\smoke.spec.ts:23:1 › real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新提交 / 批准（界面）→ 存证核验（界面）
+1 passed (5.1s)
+```
+
+e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`NEXUS_ADAPTER=fake`、临时数据目录；覆盖界面建目标、设置/清除预算并观察顶栏、审批驳回/重新提交/批准、存证核验，以及审批 revision/history 断言。

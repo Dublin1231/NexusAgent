@@ -1,0 +1,787 @@
+import type { SqlDatabase } from '../db/driver';
+import type {
+  ApprovalItem,
+  ChatMessage,
+  Conversation,
+  GoalDivisionMode,
+  SplitSuggestionData,
+  TaskNode,
+} from '../../src/types/platform';
+import type { TaskStatus } from '../../src/shared/domain';
+import { classifyGoal, resolveGoalSubmitStrategy } from '../../src/utils/workbenchHelpers';
+import { ApiStatusCode } from '../../src/shared/apiContracts';
+import { appendStateEvent } from '../events/stateEvents';
+import { DomainError, forbidden, invalidTransition, notFound, versionConflict } from '../errors';
+import { newId, nowIso } from '../ids';
+import type { Actor } from './actor';
+import { buildDispatchPlan, buildSplitSuggestion } from './dispatchPlan';
+import {
+  canTransitionTask,
+  nextApprovalStatus,
+  resolveSplitDecision,
+  type ApprovalDecision,
+  type SplitDecision,
+} from './stateMachines';
+import type { PageQuery } from '../validation';
+
+// ---------------------------------------------------------------------------
+// DTO：real 模式下未采集的字段返回 null，不填假值
+// ---------------------------------------------------------------------------
+
+type Nullable<T, K extends keyof T> = Omit<T, K> & { [P in K]: T[P] | null };
+
+export type TaskDto = Nullable<
+  TaskNode,
+  | 'startedAt'
+  | 'duration'
+  | 'fileCount'
+  | 'primaryFile'
+  | 'additions'
+  | 'deletions'
+  | 'latestCommitMsg'
+  | 'latestCommitHash'
+  | 'latestCommitTime'
+> & { goalId: string | null; projectId: string | null; version: number; createdAt: string; updatedAt: string };
+
+export type GoalDto = Conversation & { version: number; createdAt: string; prompt: string; divisionMode: GoalDivisionMode };
+
+export type ApprovalDto = ApprovalItem & {
+  revision: number;
+  version: number;
+  decisionComment: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+};
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// 行映射
+// ---------------------------------------------------------------------------
+
+interface TaskRow {
+  id: string;
+  goal_id: string | null;
+  project_id: string | null;
+  number: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  owner_id: string;
+  owner_name: string;
+  upstream_name: string | null;
+  branch: string;
+  progress: number;
+  dependencies_json: string;
+  parallel_group: string | null;
+  latest_commit_hash: string | null;
+  latest_commit_msg: string | null;
+  latest_commit_time: string | null;
+  next_step: string;
+  notes: string;
+  display_json: string | null;
+  version: number;
+  started_at: string | null;
+  created_at: string;
+  updated_at: string;
+  goal_title?: string | null;
+}
+
+function taskRowToDto(r: TaskRow): TaskDto {
+  const display = r.display_json ? (JSON.parse(r.display_json) as Partial<TaskNode>) : {};
+  return {
+    id: r.id,
+    number: r.number,
+    title: r.title,
+    description: r.description,
+    status: r.status,
+    ownerId: r.owner_id,
+    ownerName: r.owner_name,
+    upstreamName: r.upstream_name ?? undefined,
+    goalTitle: r.goal_title ?? undefined,
+    goalId: r.goal_id,
+    projectId: r.project_id,
+    branch: r.branch,
+    startedAt: display.startedAt ?? r.started_at,
+    duration: display.duration ?? null,
+    progress: Number(r.progress),
+    fileCount: display.fileCount ?? null,
+    primaryFile: display.primaryFile ?? null,
+    additions: display.additions ?? null,
+    deletions: display.deletions ?? null,
+    latestCommitMsg: r.latest_commit_msg,
+    latestCommitHash: r.latest_commit_hash,
+    latestCommitTime: r.latest_commit_time,
+    nextStep: r.next_step,
+    notes: r.notes,
+    dependencies: JSON.parse(r.dependencies_json),
+    parallelGroup: r.parallel_group ?? undefined,
+    version: Number(r.version),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+interface GoalRow {
+  id: string;
+  project_id: string;
+  title: string;
+  prompt: string;
+  division_mode: GoalDivisionMode;
+  mode: Conversation['mode'];
+  primary_agent_id: string;
+  thread_status: NonNullable<Conversation['threadStatus']>;
+  goal_kind: NonNullable<Conversation['goalKind']>;
+  goal_auto_classified: number;
+  split_suggestion_dismissed: number;
+  pinned: number;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ApprovalRow {
+  id: string;
+  goal_id: string | null;
+  task_id: string | null;
+  title: string;
+  type: ApprovalItem['type'];
+  requester_actor_type: string;
+  requester_id: string;
+  requester_name: string;
+  project_name: string;
+  status: ApprovalItem['status'];
+  action_summary: string;
+  impacts_json: string;
+  evidence_summary_json: string;
+  reason: string;
+  validity_note: string;
+  commit_hash: string;
+  revision: number;
+  decision_comment: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function approvalRowToDto(r: ApprovalRow): ApprovalDto {
+  return {
+    id: r.id,
+    goalId: r.goal_id ?? undefined,
+    taskId: r.task_id ?? undefined,
+    title: r.title,
+    type: r.type,
+    requester: r.requester_name,
+    project: r.project_name,
+    timestamp: r.updated_at,
+    status: r.status,
+    actionSummary: r.action_summary,
+    impacts: JSON.parse(r.impacts_json),
+    evidenceSummary: JSON.parse(r.evidence_summary_json),
+    reason: r.reason,
+    validityNote: r.validity_note,
+    commitHash: r.commit_hash,
+    revision: Number(r.revision),
+    version: Number(r.version),
+    decisionComment: r.decision_comment,
+    decidedBy: r.decided_by,
+    decidedAt: r.decided_at,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 输入类型（路由层已校验）
+// ---------------------------------------------------------------------------
+
+export interface CreateGoalInput {
+  projectId: string;
+  prompt: string;
+  divisionMode: GoalDivisionMode;
+  providerId: string;
+  model: string;
+  autoDispatch: boolean;
+}
+
+export interface CreateTaskInput {
+  title: string;
+  ownerId?: string;
+  branch?: string;
+  dependencies?: string[];
+  goalId?: string;
+  projectId?: string;
+  description?: string;
+}
+
+export interface CreateApprovalInput {
+  title: string;
+  type: ApprovalItem['type'];
+  goalId?: string;
+  taskId?: string;
+  actionSummary: string;
+  commitHash: string;
+  reason?: string;
+  validityNote?: string;
+  impacts?: ApprovalItem['impacts'];
+  evidenceSummary?: ApprovalItem['evidenceSummary'];
+}
+
+export type ResubmitApprovalInput = Partial<
+  Pick<CreateApprovalInput, 'actionSummary' | 'commitHash' | 'reason' | 'validityNote' | 'impacts' | 'evidenceSummary'>
+>;
+
+const DEFAULT_BRANCH = 'work/integration';
+
+function paginate<T>(db: SqlDatabase, baseSql: string, params: unknown[], q: PageQuery, map: (r: any) => T): Page<T> {
+  const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM (${baseSql})`).get<{ n: number }>(...params)?.n ?? 0);
+  const rows = db
+    .prepare(`${baseSql} ORDER BY ${q.sortColumn} ${q.order}, id ${q.order} LIMIT ? OFFSET ?`)
+    .all(...params, q.pageSize, (q.page - 1) * q.pageSize);
+  return { items: rows.map(map), total, page: q.page, pageSize: q.pageSize, hasMore: q.page * q.pageSize < total };
+}
+
+/**
+ * 目标 / 任务 / 审批的领域服务（demo 与 real 共用，差别只在数据库是内存种子还是磁盘文件）。
+ * 所有状态变化：校验状态机 → 比对 expectedVersion → UPDATE ... version + 1 → 追加 *_state_events，同一事务。
+ */
+export interface DomainHooks {
+  /** 预算拦截点（DOMAIN_MODEL 7.2）；paused 时抛 40904 */
+  assertBudget?: (action: string) => void;
+}
+
+export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
+  const assertBudget = hooks.assertBudget ?? (() => {});
+  // ---------------- 目标 ----------------
+  function getGoalRow(id: string): GoalRow {
+    const row = db.prepare('SELECT * FROM goals WHERE id = ? AND archived_at IS NULL').get<GoalRow>(id);
+    if (!row) throw notFound('目标', id);
+    return row;
+  }
+
+  function goalTaskIds(goalId: string): string[] {
+    return db
+      .prepare('SELECT id FROM tasks WHERE goal_id = ? ORDER BY created_at, id')
+      .all<{ id: string }>(goalId)
+      .map((r) => r.id);
+  }
+
+  function goalMessages(goalId: string): ChatMessage[] {
+    return db
+      .prepare('SELECT message_json FROM goal_messages WHERE goal_id = ? ORDER BY seq')
+      .all<{ message_json: string }>(goalId)
+      .map((r) => JSON.parse(r.message_json));
+  }
+
+  function goalRowToDto(r: GoalRow, withMessages: boolean): GoalDto {
+    return {
+      id: r.id,
+      projectId: r.project_id,
+      title: r.title,
+      prompt: r.prompt,
+      divisionMode: r.division_mode,
+      pinned: r.pinned === 1,
+      updatedAt: r.updated_at,
+      createdAt: r.created_at,
+      mode: r.mode,
+      primaryAgentId: r.primary_agent_id,
+      threadStatus: r.thread_status,
+      goalKind: r.goal_kind,
+      goalAutoClassified: r.goal_auto_classified === 1,
+      goalTaskIds: goalTaskIds(r.id),
+      splitSuggestionDismissed: r.split_suggestion_dismissed === 1,
+      messages: withMessages ? goalMessages(r.id) : [],
+      version: Number(r.version),
+    };
+  }
+
+  function appendMessage(goalId: string, msg: ChatMessage) {
+    const seq =
+      Number(db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM goal_messages WHERE goal_id = ?').get<{ s: number }>(goalId)?.s ?? 0) + 1;
+    db.prepare('INSERT INTO goal_messages (id, goal_id, seq, sender_type, message_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      msg.id,
+      goalId,
+      seq,
+      msg.senderType,
+      JSON.stringify(msg),
+      nowIso()
+    );
+  }
+
+  function bumpGoal(goalId: string, fields: Partial<Record<'mode' | 'goal_kind' | 'thread_status' | 'split_suggestion_dismissed', unknown>>) {
+    const sets = Object.keys(fields).map((k) => `${k} = ?`);
+    db.prepare(`UPDATE goals SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ?`).run(
+      ...Object.values(fields),
+      nowIso(),
+      goalId
+    );
+  }
+
+  // ---------------- 任务 ----------------
+  const TASK_SELECT = `SELECT t.*, g.title AS goal_title FROM tasks t LEFT JOIN goals g ON g.id = t.goal_id`;
+
+  function getTaskRow(id: string): TaskRow {
+    const row = db.prepare(`${TASK_SELECT} WHERE t.id = ?`).get<TaskRow>(id);
+    if (!row) throw notFound('任务', id);
+    return row;
+  }
+
+  function insertTask(
+    input: CreateTaskInput & { status?: TaskStatus; ownerName?: string; parallelGroup?: string; numberLabel?: string },
+    actor: Actor
+  ): string {
+    const id = newId('task');
+    const now = nowIso();
+    const count = Number(db.prepare('SELECT COUNT(*) AS n FROM tasks').get<{ n: number }>()?.n ?? 0);
+    const projectId =
+      input.projectId ?? (input.goalId ? db.prepare('SELECT project_id FROM goals WHERE id = ?').get<{ project_id: string }>(input.goalId)?.project_id : undefined);
+    db.prepare(
+      `INSERT INTO tasks (id, goal_id, project_id, number, title, description, status, owner_id, owner_name, branch, progress,
+         dependencies_json, parallel_group, next_step, notes, version, started_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '', '', 1, NULL, ?, ?)`
+    ).run(
+      id,
+      input.goalId ?? null,
+      projectId ?? null,
+      input.numberLabel ?? `${count + 1}.`,
+      input.title,
+      input.description ?? '',
+      input.status ?? '待开始',
+      input.ownerId ?? '',
+      input.ownerName ?? input.ownerId ?? '',
+      input.branch ?? DEFAULT_BRANCH,
+      JSON.stringify(input.dependencies ?? []),
+      input.parallelGroup ?? null,
+      now,
+      now
+    );
+    appendStateEvent(db, 'task_state_events', {
+      aggregateId: id,
+      eventType: 'task.created',
+      actorType: actor.type,
+      actorId: actor.id,
+      payload: { status: input.status ?? '待开始', goalId: input.goalId ?? null },
+    });
+    return id;
+  }
+
+  function createTasksFromPlan(goalId: string, suggestion: SplitSuggestionData, actor: Actor): string[] {
+    const group = `split-${suggestion.id}`;
+    return suggestion.proposedPlan.steps.map((step, i) =>
+      insertTask(
+        {
+          goalId,
+          title: step.taskSummary,
+          description: step.agentRole,
+          ownerId: step.agentId,
+          ownerName: step.agentName,
+          parallelGroup: group,
+          numberLabel: `${i + 1}.`,
+        },
+        actor
+      )
+    );
+  }
+
+  // ---------------- 审批 ----------------
+  function getApprovalRow(id: string): ApprovalRow {
+    const row = db.prepare('SELECT * FROM approvals WHERE id = ?').get<ApprovalRow>(id);
+    if (!row) throw notFound('审批单', id);
+    return row;
+  }
+
+  function snapshotApproval(id: string) {
+    const r = getApprovalRow(id);
+    db.prepare('INSERT INTO approval_revisions (approval_id, revision, snapshot_json, created_at) VALUES (?, ?, ?, ?)').run(
+      id,
+      r.revision,
+      JSON.stringify(approvalRowToDto(r)),
+      nowIso()
+    );
+  }
+
+  return {
+    /** bootstrap 用的全量快照（real 模式只含落库数据） */
+    snapshot() {
+      const goals = db.prepare('SELECT * FROM goals WHERE archived_at IS NULL ORDER BY updated_at DESC, id DESC').all<GoalRow>();
+      return {
+        conversations: goals.map((g) => goalRowToDto(g, true)),
+        tasks: db.prepare(`${TASK_SELECT} ORDER BY t.created_at, t.id`).all<TaskRow>().map(taskRowToDto),
+        approvals: db.prepare('SELECT * FROM approvals ORDER BY updated_at DESC, id DESC').all<ApprovalRow>().map(approvalRowToDto),
+      };
+    },
+
+    // ======================= Goals =======================
+    listGoals(filter: { projectId?: string; threadStatus?: string }, q: PageQuery): Page<GoalDto> {
+      const where = ['archived_at IS NULL'];
+      const params: unknown[] = [];
+      if (filter.projectId) (where.push('project_id = ?'), params.push(filter.projectId));
+      if (filter.threadStatus) (where.push('thread_status = ?'), params.push(filter.threadStatus));
+      return paginate(db, `SELECT * FROM goals WHERE ${where.join(' AND ')}`, params, q, (r) => goalRowToDto(r, false));
+    },
+
+    getGoal(id: string): GoalDto {
+      return goalRowToDto(getGoalRow(id), true);
+    },
+
+    createGoal(input: CreateGoalInput, actor: Actor): { goal: GoalDto; splitSuggestion: SplitSuggestionData | null } {
+      assertBudget('创建目标');
+      return db.transaction(() => {
+        const project = db.prepare('SELECT id, is_git FROM projects WHERE id = ? AND archived_at IS NULL').get<{ id: string; is_git: number }>(input.projectId);
+        if (!project) throw notFound('项目', input.projectId);
+
+        const classification = classifyGoal(input.prompt, { isGit: project.is_git === 1 });
+        const strategy = resolveGoalSubmitStrategy(input.divisionMode, classification);
+        const id = newId('conv');
+        const now = nowIso();
+        const collab = strategy === 'direct_collab';
+        const title = input.prompt.length > 60 ? `${input.prompt.slice(0, 60)}…` : input.prompt;
+
+        db.prepare(
+          `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status,
+             goal_kind, goal_auto_classified, split_suggestion_dismissed, pinned, version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, 0, 0, 1, ?, ?)`
+        ).run(
+          id,
+          input.projectId,
+          title,
+          input.prompt,
+          input.divisionMode,
+          input.providerId,
+          input.model,
+          collab ? 'router' : 'single',
+          input.providerId,
+          collab ? 'collab' : 'single',
+          input.divisionMode === 'auto' ? 1 : 0,
+          now,
+          now
+        );
+        appendStateEvent(db, 'goal_state_events', {
+          aggregateId: id,
+          eventType: 'goal.created',
+          actorType: actor.type,
+          actorId: actor.id,
+          payload: { strategy, classification: classification.kind, isDemoRule: true, autoDispatch: input.autoDispatch },
+        });
+        appendMessage(id, { id: newId('msg'), senderType: 'user', timestamp: now, content: input.prompt });
+
+        let splitSuggestion: SplitSuggestionData | null = null;
+        const plan = buildDispatchPlan(input.prompt, input.providerId);
+        if (collab) {
+          const fake = buildSplitSuggestion(plan, classification.reason);
+          createTasksFromPlan(id, fake, actor);
+          appendMessage(id, {
+            id: newId('msg'),
+            senderType: 'agent',
+            agentId: input.providerId,
+            agentName: input.providerId,
+            timestamp: now,
+            content: '已按规则生成派发计划并创建任务；尚未接入真实执行者，任务处于待开始。',
+            routerDispatch: plan,
+          });
+        } else {
+          insertTask({ goalId: id, title: input.prompt.slice(0, 120), ownerId: input.providerId }, actor);
+          if (strategy === 'single_with_split_suggestion') {
+            splitSuggestion = buildSplitSuggestion(plan, classification.reason);
+            db.prepare(
+              `INSERT INTO split_suggestions (id, goal_id, plan_id, plan_json, reason, task_count, executor_count, usage_multiplier, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+            ).run(
+              splitSuggestion.id,
+              id,
+              plan.id,
+              JSON.stringify(plan),
+              splitSuggestion.reason,
+              splitSuggestion.taskCount,
+              splitSuggestion.executorCount,
+              splitSuggestion.usageMultiplier,
+              now
+            );
+            appendMessage(id, {
+              id: newId('msg'),
+              senderType: 'agent',
+              agentId: input.providerId,
+              agentName: input.providerId,
+              timestamp: now,
+              content: '这个目标看起来包含多个步骤，可以拆分给多个执行者协作完成。',
+              splitSuggestion,
+            });
+          }
+        }
+        return { goal: goalRowToDto(getGoalRow(id), true), splitSuggestion };
+      });
+    },
+
+    decideSplit(
+      goalId: string,
+      input: { decision: SplitDecision; suggestionId: string; planId?: string },
+      actor: Actor
+    ) {
+      return db.transaction(() => {
+        getGoalRow(goalId);
+        const s = db
+          .prepare('SELECT * FROM split_suggestions WHERE id = ? AND goal_id = ?')
+          .get<{ id: string; plan_id: string; plan_json: string; reason: string; task_count: number; executor_count: number; usage_multiplier: number; status: 'pending' | 'accepted' | 'dismissed'; result_json: string | null }>(input.suggestionId, goalId);
+        if (!s) throw notFound('拆分建议', input.suggestionId);
+        if (input.planId && input.planId !== s.plan_id) throw notFound('派发计划', input.planId);
+
+        const r = resolveSplitDecision(s.status, input.decision);
+        if (r.kind === 'replay') return { ...JSON.parse(s.result_json!), replayed: true };
+        if (r.kind === 'invalid') throw invalidTransition('拆分建议', s.status, input.decision === 'accept' ? 'accepted' : 'dismissed');
+
+        const suggestion: SplitSuggestionData = {
+          id: s.id,
+          taskCount: s.task_count,
+          executorCount: s.executor_count,
+          usageMultiplier: s.usage_multiplier,
+          reason: s.reason,
+          proposedPlan: JSON.parse(s.plan_json),
+          status: r.next,
+        };
+        let result: Record<string, unknown>;
+        if (r.next === 'accepted') {
+          assertBudget('接受拆分并创建任务');
+          const createdTaskIds = createTasksFromPlan(goalId, suggestion, actor);
+          bumpGoal(goalId, { mode: 'router', goal_kind: 'collab' });
+          result = { goalId, mode: 'router', goalKind: 'collab', splitSuggestionDismissed: false, createdTaskIds, dispatched: false };
+        } else {
+          bumpGoal(goalId, { split_suggestion_dismissed: 1 });
+          result = { goalId, mode: 'single', goalKind: 'single', splitSuggestionDismissed: true, createdTaskIds: [], dispatched: false };
+        }
+        db.prepare('UPDATE split_suggestions SET status = ?, result_json = ?, decided_at = ? WHERE id = ?').run(r.next, JSON.stringify(result), nowIso(), s.id);
+        appendStateEvent(db, 'goal_state_events', {
+          aggregateId: goalId,
+          eventType: r.next === 'accepted' ? 'goal.split_accepted' : 'goal.split_dismissed',
+          actorType: actor.type,
+          actorId: actor.id,
+          payload: { suggestionId: s.id, createdTaskIds: result.createdTaskIds },
+        });
+        return { ...result, replayed: false };
+      });
+    },
+
+    // ======================= Tasks =======================
+    listTasks(filter: { status?: string; ownerId?: string; goalId?: string }, q: PageQuery): Page<TaskDto> {
+      const where: string[] = ['1 = 1'];
+      const params: unknown[] = [];
+      if (filter.status) (where.push('t.status = ?'), params.push(filter.status));
+      if (filter.ownerId) (where.push('t.owner_id = ?'), params.push(filter.ownerId));
+      if (filter.goalId) (where.push('t.goal_id = ?'), params.push(filter.goalId));
+      return paginate(db, `${TASK_SELECT} WHERE ${where.join(' AND ')}`, params, q, taskRowToDto);
+    },
+
+    getTask(id: string): TaskDto {
+      return taskRowToDto(getTaskRow(id));
+    },
+
+    createTask(input: CreateTaskInput, actor: Actor): TaskDto {
+      assertBudget('创建任务');
+      return db.transaction(() => {
+        if (input.goalId) getGoalRow(input.goalId);
+        if (input.projectId && !db.prepare('SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL').get(input.projectId)) {
+          throw notFound('项目', input.projectId);
+        }
+        for (const dep of input.dependencies ?? []) {
+          if (!db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(dep)) throw notFound('依赖任务', dep);
+        }
+        return taskRowToDto(getTaskRow(insertTask(input, actor)));
+      });
+    },
+
+    changeTaskStatus(
+      id: string,
+      input: { status: TaskStatus; note?: string; commitHash?: string; expectedVersion: number },
+      actor: Actor
+    ): TaskDto & { replayed?: boolean } {
+      return db.transaction(() => {
+        const t = getTaskRow(id);
+        if (input.commitHash && t.latest_commit_hash && input.commitHash !== t.latest_commit_hash) {
+          throw new DomainError(ApiStatusCode.COMMIT_SHA_MISMATCH, `提交 ${input.commitHash} 与任务当前提交 ${t.latest_commit_hash} 不一致`);
+        }
+        if (t.status === input.status) return { ...taskRowToDto(t), replayed: true };
+        if (!canTransitionTask(t.status, input.status)) throw invalidTransition('任务', t.status, input.status);
+        if (Number(t.version) !== input.expectedVersion) throw versionConflict('任务', input.expectedVersion, Number(t.version));
+
+        const progress = input.status === '已完成' ? 100 : input.status === '待开始' ? 0 : t.progress;
+        const res = db
+          .prepare(
+            `UPDATE tasks SET status = ?, progress = ?, notes = COALESCE(?, notes), latest_commit_hash = COALESCE(?, latest_commit_hash),
+               started_at = COALESCE(started_at, CASE WHEN ? = '进行中' THEN ? END), version = version + 1, updated_at = ?
+             WHERE id = ? AND version = ?`
+          )
+          .run(input.status, progress, input.note ?? null, input.commitHash ?? null, input.status, nowIso(), nowIso(), id, input.expectedVersion);
+        if (res.changes !== 1) throw versionConflict('任务', input.expectedVersion, Number(getTaskRow(id).version));
+        appendStateEvent(db, 'task_state_events', {
+          aggregateId: id,
+          eventType: 'task.status_changed',
+          actorType: actor.type,
+          actorId: actor.id,
+          payload: { from: t.status, to: input.status, note: input.note ?? null, commitHash: input.commitHash ?? null },
+        });
+        return taskRowToDto(getTaskRow(id));
+      });
+    },
+
+    // ======================= Approvals =======================
+    listApprovals(filter: { goalId?: string; taskId?: string; status?: string }, q: PageQuery): Page<ApprovalDto> {
+      const where: string[] = ['1 = 1'];
+      const params: unknown[] = [];
+      if (filter.goalId) {
+        // 契约 11.1：该目标或其子任务关联的审批，不混入全局审批
+        where.push('(goal_id = ? OR task_id IN (SELECT id FROM tasks WHERE goal_id = ?))');
+        params.push(filter.goalId, filter.goalId);
+      }
+      if (filter.taskId) (where.push('task_id = ?'), params.push(filter.taskId));
+      if (filter.status) (where.push('status = ?'), params.push(filter.status));
+      return paginate(db, `SELECT * FROM approvals WHERE ${where.join(' AND ')}`, params, q, approvalRowToDto);
+    },
+
+    getApproval(id: string): ApprovalDto & { history: unknown[] } {
+      const dto = approvalRowToDto(getApprovalRow(id));
+      const history = db
+        .prepare('SELECT revision, snapshot_json, created_at FROM approval_revisions WHERE approval_id = ? ORDER BY revision')
+        .all<{ revision: number; snapshot_json: string; created_at: string }>(id)
+        .map((r) => ({ revision: Number(r.revision), createdAt: r.created_at, snapshot: JSON.parse(r.snapshot_json) }));
+      return { ...dto, history };
+    },
+
+    createApproval(input: CreateApprovalInput, actor: Actor): ApprovalDto {
+      if (actor.type !== 'USER') throw forbidden('审批单只能由用户创建');
+      return db.transaction(() => {
+        let goalId = input.goalId ?? null;
+        let projectName = '';
+        if (input.taskId) {
+          const t = getTaskRow(input.taskId);
+          if (goalId && t.goal_id && goalId !== t.goal_id) {
+            throw new DomainError(ApiStatusCode.VALIDATION_FAILED, 'goalId 与任务所属目标不一致', [
+              { field: 'goalId', rule: 'match', message: 'goalId 必须与 taskId 所属目标一致' },
+            ]);
+          }
+          goalId = goalId ?? t.goal_id;
+        }
+        if (goalId) {
+          const g = getGoalRow(goalId);
+          projectName = db.prepare('SELECT name FROM projects WHERE id = ?').get<{ name: string }>(g.project_id)?.name ?? '';
+        }
+        const id = newId('app');
+        const now = nowIso();
+        db.prepare(
+          `INSERT INTO approvals (id, goal_id, task_id, title, type, requester_actor_type, requester_id, requester_name, project_name, status,
+             action_summary, impacts_json, evidence_summary_json, reason, validity_note, commit_hash, revision, version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '待审批', ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`
+        ).run(
+          id,
+          goalId,
+          input.taskId ?? null,
+          input.title,
+          input.type,
+          actor.type,
+          actor.id,
+          actor.name,
+          projectName,
+          input.actionSummary,
+          JSON.stringify(input.impacts ?? []),
+          JSON.stringify(input.evidenceSummary ?? []),
+          input.reason ?? '',
+          input.validityNote ?? '',
+          input.commitHash,
+          now,
+          now
+        );
+        snapshotApproval(id);
+        appendStateEvent(db, 'approval_state_events', {
+          aggregateId: id,
+          eventType: 'approval.created',
+          actorType: actor.type,
+          actorId: actor.id,
+          payload: { revision: 1, type: input.type, commitHash: input.commitHash },
+        });
+        return approvalRowToDto(getApprovalRow(id));
+      });
+    },
+
+    decideApproval(
+      id: string,
+      input: { decision: ApprovalDecision; comment?: string; commitHash?: string; expectedVersion: number },
+      actor: Actor
+    ): ApprovalDto {
+      if (actor.type !== 'USER') throw forbidden('只有用户可以审批');
+      return db.transaction(() => {
+        const a = getApprovalRow(id);
+        if (a.task_id) {
+          const owner = getTaskRow(a.task_id).owner_id;
+          if (owner && owner === actor.id) throw forbidden('任务执行者不能审批自己的任务');
+        }
+        const next = nextApprovalStatus(a.status, input.decision);
+        if (!next) throw invalidTransition('审批单', a.status, input.decision);
+        if (Number(a.version) !== input.expectedVersion) throw versionConflict('审批单', input.expectedVersion, Number(a.version));
+        if (input.commitHash && input.commitHash !== a.commit_hash) {
+          throw new DomainError(ApiStatusCode.COMMIT_SHA_MISMATCH, `审批绑定的提交是 ${a.commit_hash}，与 ${input.commitHash} 不一致`);
+        }
+        const now = nowIso();
+        const res = db
+          .prepare(
+            `UPDATE approvals SET status = ?, decision_comment = ?, decided_by = ?, decided_at = ?, version = version + 1, updated_at = ?
+             WHERE id = ? AND version = ?`
+          )
+          .run(next, input.comment ?? null, actor.id, now, now, id, input.expectedVersion);
+        if (res.changes !== 1) throw versionConflict('审批单', input.expectedVersion, Number(getApprovalRow(id).version));
+        appendStateEvent(db, 'approval_state_events', {
+          aggregateId: id,
+          eventType: 'approval.decided',
+          actorType: actor.type,
+          actorId: actor.id,
+          payload: { from: a.status, to: next, decision: input.decision, comment: input.comment ?? null, revision: Number(a.revision) },
+        });
+        return approvalRowToDto(getApprovalRow(id));
+      });
+    },
+
+    resubmitApproval(id: string, input: ResubmitApprovalInput & { expectedVersion: number }, actor: Actor): ApprovalDto {
+      if (actor.type !== 'USER') throw forbidden('审批单只能由用户重新提交');
+      return db.transaction(() => {
+        const a = getApprovalRow(id);
+        if (a.requester_id !== actor.id) throw forbidden('只有发起人可以重新提交');
+        const next = nextApprovalStatus(a.status, '重新提交');
+        if (!next) throw invalidTransition('审批单', a.status, '待审批');
+        if (Number(a.version) !== input.expectedVersion) throw versionConflict('审批单', input.expectedVersion, Number(a.version));
+        const now = nowIso();
+        db.prepare(
+          `UPDATE approvals SET status = ?, action_summary = COALESCE(?, action_summary), commit_hash = COALESCE(?, commit_hash),
+             reason = COALESCE(?, reason), validity_note = COALESCE(?, validity_note), impacts_json = COALESCE(?, impacts_json),
+             evidence_summary_json = COALESCE(?, evidence_summary_json), revision = revision + 1, decision_comment = NULL,
+             decided_by = NULL, decided_at = NULL, version = version + 1, updated_at = ?
+           WHERE id = ? AND version = ?`
+        ).run(
+          next,
+          input.actionSummary ?? null,
+          input.commitHash ?? null,
+          input.reason ?? null,
+          input.validityNote ?? null,
+          input.impacts ? JSON.stringify(input.impacts) : null,
+          input.evidenceSummary ? JSON.stringify(input.evidenceSummary) : null,
+          now,
+          id,
+          input.expectedVersion
+        );
+        snapshotApproval(id);
+        appendStateEvent(db, 'approval_state_events', {
+          aggregateId: id,
+          eventType: 'approval.resubmitted',
+          actorType: actor.type,
+          actorId: actor.id,
+          payload: { from: a.status, to: next, revision: Number(a.revision) + 1, rejectedComment: a.decision_comment },
+        });
+        return approvalRowToDto(getApprovalRow(id));
+      });
+    },
+  };
+}
+
+export type DomainService = ReturnType<typeof createDomainService>;

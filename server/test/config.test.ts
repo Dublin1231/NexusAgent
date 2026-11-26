@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'path';
+import { loadServerConfig, resolveDataDir, ConfigError } from '../config';
+
+test('默认数据模式为 demo，文件系统模式为 demo', () => {
+  const c = loadServerConfig({});
+  assert.equal(c.dataMode, 'demo');
+  assert.equal(c.fsMode, 'demo');
+  assert.equal(c.bindHost, '127.0.0.1');
+});
+
+test('NEXUS_DATA_MODE 非法值直接报错', () => {
+  assert.throws(() => loadServerConfig({ NEXUS_DATA_MODE: 'prod' }), ConfigError);
+});
+
+test('real 数据模式要求 NEXUS_FS_MODE=real', () => {
+  assert.throws(() => loadServerConfig({ NEXUS_DATA_MODE: 'real' }), /NEXUS_FS_MODE=real/);
+  const c = loadServerConfig({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' });
+  assert.equal(c.dataMode, 'real');
+});
+
+test('real 模式禁止绑定 0.0.0.0（OQ-10）', () => {
+  assert.throws(
+    () => loadServerConfig({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', NEXUS_BIND_HOST: '0.0.0.0' }),
+    /回环/
+  );
+  assert.throws(
+    () => loadServerConfig({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', K_SERVICE: 'x' }),
+    /回环/
+  );
+});
+
+test('real 模式下云端预览恒定关闭', () => {
+  const c = loadServerConfig({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', NEXUS_CLOUD_PREVIEW: '1' });
+  assert.equal(c.allowCloudPreview, false);
+});
+
+test('数据目录：Windows 默认 %LOCALAPPDATA%\\NexusAgent，NEXUS_DATA_DIR 可覆盖（OQ-01）', () => {
+  assert.equal(
+    resolveDataDir({ LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local' }, 'win32', 'C:\\Users\\u'),
+    'C:\\Users\\u\\AppData\\Local\\NexusAgent'
+  );
+  assert.equal(
+    resolveDataDir({}, 'win32', 'C:\\Users\\u'),
+    'C:\\Users\\u\\AppData\\Local\\NexusAgent'
+  );
+  const override = path.resolve('/tmp/nexus-override');
+  assert.equal(resolveDataDir({ NEXUS_DATA_DIR: override }, 'win32', 'C:\\Users\\u'), override);
+  const c = loadServerConfig({ NEXUS_DATA_DIR: override });
+  assert.equal(c.dbFile, path.join(override, 'nexus.db'));
+});
+
+test('NEXUS_SQLITE_DRIVER 只接受已知取值', () => {
+  assert.throws(() => loadServerConfig({ NEXUS_SQLITE_DRIVER: 'mysql' }), ConfigError);
+  assert.equal(loadServerConfig({ NEXUS_SQLITE_DRIVER: 'node:sqlite' }).sqliteDriver, 'node:sqlite');
+});

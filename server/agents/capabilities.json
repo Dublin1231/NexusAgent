@@ -1,0 +1,132 @@
+{
+  "generatedAt": "2026-11-25T20:52:00+08:00",
+  "machine": {
+    "os": "Microsoft Windows 11 Pro for Workstations (Version 10.0.26200, Build 26200, 64-bit)",
+    "node": "v25.8.2",
+    "git": "git version 2.53.0.windows.2"
+  },
+  "codex-cli": {
+    "version": "codex-cli 0.172.0",
+    "preferredProtocol": "app-server",
+    "capabilities": {
+      "headless": {
+        "status": "verified",
+        "evidence": "REPORT#vr-201",
+        "note": "直接拉起原生 codex.exe app-server（shell:false, windowsHide:true），stdin.end() 后 exit code 0。"
+      },
+      "structuredEvents": {
+        "status": "verified",
+        "evidence": "REPORT#vr-201",
+        "note": "双向换行分隔 JSON（无 jsonrpc 字段）；含 turn/started、item/*、delta、turn/completed（completed/interrupted）。"
+      },
+      "approvalControl": {
+        "status": "verified",
+        "evidence": "REPORT#vr-202",
+        "note": "approvalPolicy=untrusted + sandbox=workspace-write 下拦截 item/commandExecution/requestApproval 与 item/fileChange/requestApproval；60s 挂起正常；decline 实测可用但不在 availableDecisions 中；cancel 与 >60s 未验证。"
+      },
+      "steer": {
+        "status": "unverified",
+        "evidence": "REPORT#vr-201 / REPORT#vr-213",
+        "note": "Schema 存在 turn/steer（{threadId, expectedTurnId, input}）；VR-213 因 P2b 预算用尽未执行，仍为 unverified。"
+      },
+      "usage": {
+        "status": "verified",
+        "evidence": "REPORT#vr-204",
+        "note": "thread/tokenUsage/updated 同时给 last 增量与 total 累计（含 cachedInputTokens），4 次增量和与总计完全一致；model 来自 thread/start 响应。"
+      },
+      "processTreeKill": {
+        "status": "unverified",
+        "evidence": "REPORT#vr-205 / REPORT#vr-212",
+        "note": "VR-205 的 taskkill /T /F 路径曾验证通过（251ms、42 进程、0 残留、无 index.lock）；但产品已改为要求 Agent 出生即在 Job 内（禁止 adopt）。CREATE_SUSPENDED Job 仅 dry-run 通过（23ms、0 残留），真实 Codex 会话因网关断流未跑到 npm test，故按新口径保持 unverified；在 VR-212 Codex 通过前，暂停向 Codex 派发所有会执行命令的任务（下一轮预算 1 次复测）。"
+      },
+      "loginDetection": {
+        "status": "verified",
+        "evidence": "REPORT#vr-206",
+        "note": "codex login status 零消耗区分已登录(exit 0)与未登录(exit 1, 空 CODEX_HOME 模拟)。"
+      },
+      "customGateway": {
+        "status": "verified",
+        "evidence": "REPORT#vr-211",
+        "note": "范围＝网关路由 + 免登录（Q-G 撤销：网关模式下无需本地登录态）。托管 CODEX_HOME 固定 %LOCALAPPDATA%（不能放 %TEMP%），config.toml 显式 [windows] sandbox = \"unelevated\"（codex sandbox 零调用实测外部写入被拒，写边界成立；elevated 留作未来严格模式暂不实现）+ provider base_url 指向 Magpie + env_key 假 key；env 清 OPENAI_API_KEY/BASE_URL 并设 NO_PROXY/no_proxy。thread/start 返回 modelProvider=magpie、sandbox=workspaceWrite；同一托管 home 内 codex login status=未登录仍完成真实回合。"
+      },
+      "resume": {
+        "status": "verified",
+        "evidence": "REPORT#vr-208",
+        "note": "强杀进程后重拉 app-server 调用 thread/resume({threadId}) 成功恢复对话记忆；需持久化 threadId（及对应 cwd）。"
+      },
+      "worktreeCompatible": {
+        "status": "verified (elevated, ~/.codex)",
+        "variants": {
+          "elevated_user_home": {
+            "status": "verified",
+            "evidence": "REPORT#vr-210",
+            "note": "用户全局 ~/.codex（[windows] sandbox = \"elevated\"）下，clean/strict 两套真实 git worktree 中通过 fileChange 写 a.txt 成功，平台在沙箱外快照提交成功（分支 nexus/p2b-codex）。"
+          },
+          "managed_unelevated": {
+            "status": "unverified",
+            "evidence": "REPORT#vr-210 / REPORT#vr-211",
+            "note": "托管 CODEX_HOME（%LOCALAPPDATA%）+ [windows] sandbox = \"unelevated\" 下尚未在真实 git worktree 中实测文件写入与平台提交。"
+          }
+        },
+        "evidence": "REPORT#vr-210",
+        "note": "clean/strict 两套真实 git worktree 实测均基于用户全局 ~/.codex（elevated）；托管目录 + unelevated 仍为 unverified。Agent 自身 git commit 仍不可用，提交必须由平台完成。"
+      }
+    }
+  },
+  "claude-code": {
+    "version": "2.1.331 (CLI) / @anthropic-ai/claude-agent-sdk@0.3.332 (bundled 2.1.332)",
+    "preferredProtocol": "agent-sdk",
+    "capabilities": {
+      "headless": {
+        "status": "verified",
+        "evidence": "REPORT#vr-203",
+        "note": "Agent SDK query() 与 CLI -p stream-json 均可无头运行并退出码 0；注意 SDK 为 Anthropic 专有许可（非 MIT/Apache）。"
+      },
+      "structuredEvents": {
+        "status": "verified",
+        "evidence": "REPORT#vr-203",
+        "note": "支持 system:init、stream_event、assistant、user(tool_result)、result；注意 interrupt() 后 for await 会抛错且退出码 1。"
+      },
+      "approvalControl": {
+        "status": "verified",
+        "evidence": "REPORT#vr-203",
+        "note": "permissionMode=default + canUseTool 拦截 Write/Bash，验证 allow、deny 与挂起 60s 后 allow；>60s 未验证。"
+      },
+      "steer": {
+        "status": "verified",
+        "evidence": "REPORT#vr-203",
+        "note": "通过 prompt AsyncIterable 在运行中推入新 user 消息，在同 turn 下一步前立即生效。"
+      },
+      "usage": {
+        "status": "verified",
+        "evidence": "REPORT#vr-204",
+        "note": "stream_event.message_delta.usage 为增量，result.modelUsage 为权威累计（含 costUSD 与模型名）；assistant.message.usage 实测全 0，中断时 result.usage 漏计未完成步。"
+      },
+      "processTreeKill": {
+        "status": "verified (caveat: 子进程归属未经 Job 查询确认)",
+        "evidence": "REPORT#vr-212",
+        "note": "spawnClaudeCodeProcess 走 CREATE_SUSPENDED Job（p2b-job-host.ps1 Mode 1 -CtrlPort，mode=suspended-started，非 adopt）：56ms 关闭、residual 0、15 秒双口径均 0、无 .git/index.lock。当次实跑中 2 个 setInterval 进程 inTree=false 且未调 QueryInformationJobObject 做运行时查询；后续零调用 dry-run 与 Git Bash 夹具已由 QueryInformationJobObject(JobObjectBasicProcessIdList/ExtendedLimitInformation) 与 IsProcessInJob 证实 LimitFlags=0x2000（无 BREAKAWAY_OK/SILENT_BREAKAWAY_OK）且断链 cmd.exe/node.exe 仍在 Job 内。"
+      },
+      "loginDetection": {
+        "status": "verified",
+        "evidence": "REPORT#vr-206",
+        "note": "claude auth status 零消耗输出 JSON（loggedIn true/false）与退出码 0/1；空 CLAUDE_CONFIG_DIR 可准确模拟未登录。"
+      },
+      "customGateway": {
+        "status": "verified",
+        "evidence": "REPORT#vr-211 / REPORT#vr-212",
+        "note": "范围＝网关路由 + 免登录。settingSources: [] + ANTHROPIC_BASE_URL 指向 Magpie + 假 ANTHROPIC_API_KEY=magpie + NO_PROXY/no_proxy；system:init 报 apiKeySource=ANTHROPIC_API_KEY，真实回合经 Magpie 完成。"
+      },
+      "resume": {
+        "status": "verified",
+        "evidence": "REPORT#vr-208",
+        "note": "进程退出后通过 SDK options.resume + 原 cwd 成功恢复上下文；需同时保存 session_id 与 cwd。"
+      },
+      "worktreeCompatible": {
+        "status": "verified",
+        "evidence": "REPORT#vr-210",
+        "note": "真实 git worktree 中 Claude 通过 Write 写 a.txt 成功，平台在沙箱外快照提交成功（分支 nexus/p2b-claude）。"
+      }
+    }
+  }
+}

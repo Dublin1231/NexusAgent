@@ -1,0 +1,202 @@
+import express from 'express';
+import type { GoogleGenAI } from '@google/genai';
+import { ApiStatusCode, okResponse, failResponse, API_CONTRACT_SPECIFICATIONS } from '../src/shared/apiContracts';
+import { isAllowedDocumentHost } from '../src/shared/localFsService';
+import type { ServerConfig } from './config';
+import type { SqlDatabase } from './db/driver';
+import { createLocalSecurityMiddleware } from './middleware/localSecurity';
+import { createDemoStore } from './services/demoStore';
+import {
+  createMemoryProjectService,
+  createSqliteProjectService,
+  type ProjectService,
+} from './services/projectService';
+import { createFsRouter } from './routes/fsRoutes';
+import { createProjectRouter } from './routes/projectRoutes';
+import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
+import { createGeminiRouter, createUnavailableGeminiRouter } from './routes/geminiRoutes';
+import { createDomainRouter } from './routes/domainRoutes';
+import { createDomainService } from './services/domainService';
+import { openDatabase, type SqliteDriverName } from './db/driver';
+import { runMigrations } from './db/migrate';
+import { seedDemoDatabase, upsertDemoProject } from './db/demoSeed';
+import { createM3Router } from './routes/m3Routes';
+import { createSettingsService } from './services/settingsService';
+import { createBudgetService } from './services/budgetService';
+import { SlotService } from './services/slotService';
+import { createEvidenceService } from './services/evidenceService';
+import { createCatalogService } from './services/catalogService';
+import { createSecretStore } from './services/secretStore';
+import { createRunService, type RunService } from './services/runService';
+import { FakeAgentAdapter, type FakeScript } from './agents/fakeAgentAdapter';
+import { EventHub, attachEventHub, startPruneSchedule, type EventHubOptions } from './events/eventHub';
+import { createStreamRouter } from './routes/streamRoutes';
+
+export interface AppContext {
+  config: ServerConfig;
+  /** real 模式必填，demo 模式为 undefined */
+  db?: SqlDatabase;
+  /** 可选的 Gemini 客户端；未配置时旧接口返回固定兜底文本 */
+  ai?: GoogleGenAI | null;
+  /** 测试注入：替换 FakeAgentAdapter 的事件脚本与步进延迟 */
+  fakeAdapter?: { script?: FakeScript; stepDelayMs?: number };
+  /** 测试注入：SSE 窗口与心跳间隔 */
+  stream?: EventHubOptions & { heartbeatMs?: number };
+}
+
+export interface CreatedApp {
+  app: express.Express;
+  runs: RunService;
+  slots: SlotService;
+  hub: EventHub;
+  sqliteDriver: SqliteDriverName;
+  stopPruneSchedule: () => void;
+  injectLocalTokenIntoHtml: (html: string, req: express.Request, res: express.Response) => string;
+}
+
+/**
+ * 创建只含 API 的 Express 应用（不含 Vite / 静态资源 / 兜底错误处理）。
+ * server.ts 在其后挂静态资源并调用 attachErrorHandler；契约测试直接用它启动随机端口服务。
+ */
+export function createApp(ctx: AppContext): CreatedApp {
+  const { config } = ctx;
+  if (config.dataMode === 'real' && !ctx.db) {
+    throw new Error('real 模式必须提供 SQLite 数据库连接');
+  }
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '2mb' }));
+
+  const guard = createLocalSecurityMiddleware(config);
+
+  app.get('/api/health', (_req, res) => {
+    // 字段 mode 保持原含义（文件系统模式）；新增 dataMode
+    res.status(200).json({ ok: true, mode: config.fsMode, dataMode: config.dataMode, sqliteDriver: db.driver });
+  });
+
+  // 所有 /api/v1 与 /api/gemini 接口统一走本机鉴权中间件，不留旁路（M2 起 demo 与 real 一致）
+  app.use('/api/v1', guard);
+  app.use('/api/gemini', guard);
+
+  app.get('/api/v1/contracts', (_req, res) => {
+    res.json(okResponse(API_CONTRACT_SPECIFICATIONS));
+  });
+
+  let projects: ProjectService;
+  let demoStoreRef: ReturnType<typeof createDemoStore> | undefined;
+  // demo：内存 SQLite + 种子数据；real：磁盘 SQLite。两者共用同一套领域服务与状态机
+  const db = config.dataMode === 'real' ? ctx.db! : openDatabase(':memory:', config.sqliteDriver);
+  const hub = new EventHub(db, ctx.stream);
+  attachEventHub(db, hub);
+  const settings = createSettingsService(db);
+  const budget = createBudgetService(db, settings);
+  const domain = createDomainService(db, { assertBudget: (a) => budget.assertNotPaused(a) });
+  const evidence = createEvidenceService(db);
+  const catalog = createCatalogService(db, createSecretStore(config.dataMode === 'real' ? config.dataDir : null));
+  const slots = new SlotService(() => settings.get().worktreeMaxParallel);
+  const runs = createRunService({
+    db,
+    slots,
+    budget,
+    evidence,
+    adapterFactory: config.adapterMode === 'fake' ? () => new FakeAgentAdapter(ctx.fakeAdapter ?? {}) : null,
+    queueTimeoutMs: () => settings.get().runQueueTimeoutMs,
+  });
+  if (config.dataMode === 'real') {
+    projects = createSqliteProjectService(db, config.allowedRoots);
+    app.get('/api/v1/bootstrap', (_req, res) => {
+      // real 模式只返回已落库数据；未接入的领域为空数组，绝不回落到演示数据
+      const snap = domain.snapshot();
+      res.json(
+        okResponse({
+          dataMode: 'real',
+          projects: projects.list(),
+          conversations: snap.conversations,
+          tasks: snap.tasks,
+          evidenceFiles: evidence.all(),
+          runs: [],
+          workflows: [],
+          agents: [],
+          approvals: snap.approvals,
+          notifications: [],
+        })
+      );
+    });
+  } else {
+    const store = createDemoStore();
+    demoStoreRef = store;
+    runMigrations(db);
+    seedDemoDatabase(db, store);
+    const memory = createMemoryProjectService(store.projects, config.fsMode, config.allowedRoots);
+    projects = {
+      list: memory.list,
+      async open(rawPath) {
+        const result = await memory.open(rawPath);
+        upsertDemoProject(db, result.project);
+        return result;
+      },
+    };
+    app.get('/api/v1/bootstrap', (_req, res) => {
+      res.json(okResponse(store));
+    });
+  }
+
+  const stopPruneSchedule = startPruneSchedule(hub);
+
+  // 领域接口先于 demo 旧接口挂载：同路径（POST /tasks、/approvals/:id/decision）由真实状态机处理
+  app.use(createDomainRouter(db, domain));
+  app.use(createM3Router({ db, evidence, catalog, budget, settings, runs, dataMode: config.dataMode }));
+  app.use(createStreamRouter(hub, { heartbeatMs: ctx.stream?.heartbeatMs }));
+  if (config.dataMode === 'demo') {
+    app.use(createDemoLegacyRouter(demoStoreRef!, ctx.ai ?? null));
+  }
+
+  app.use(config.dataMode === 'real' ? createUnavailableGeminiRouter() : createGeminiRouter(ctx.ai ?? null));
+  app.use(createFsRouter(config, guard));
+  app.use(createProjectRouter(projects, guard));
+
+  // real 模式下未实现的 /api/v1 接口统一返回 404 包络，避免落到前端 HTML 兜底
+  if (config.dataMode === 'real') {
+    app.use('/api/v1', (req, res) => {
+      res
+        .status(404)
+        .json(failResponse(ApiStatusCode.NOT_FOUND, `real 模式尚未实现该接口：${req.method} ${req.baseUrl}${req.path}`));
+    });
+  }
+
+  function injectLocalTokenIntoHtml(html: string, req: express.Request, res: express.Response): string {
+    const hostAllowed = isAllowedDocumentHost({
+      host: req.get('host'),
+      fsMode: config.fsMode,
+      allowSameOriginPreview: config.allowCloudPreview,
+    });
+    if (!hostAllowed) return html;
+    res.setHeader(
+      'Set-Cookie',
+      `nexus_local_token=${encodeURIComponent(config.localToken)}; HttpOnly; SameSite=Strict; Path=/api`
+    );
+    const metaTag = `<meta name="nexus-local-token" content="${config.localToken}" />`;
+    const modeTag = `<meta name="nexus-data-mode" content="${config.dataMode}" />`;
+    if (html.includes('</head>')) {
+      return html.replace('</head>', `    ${metaTag}\n    ${modeTag}\n  </head>`);
+    }
+    return `${metaTag}\n${modeTag}\n${html}`;
+  }
+
+  return { app, injectLocalTokenIntoHtml, runs, slots, hub, sqliteDriver: db.driver, stopPruneSchedule };
+}
+
+/** 统一兜底错误处理，防止单次异常直接断开 TCP 连接或导致进程退出 */
+export function attachErrorHandler(app: express.Express) {
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status = (err as { status?: number; type?: string })?.status;
+    if (status === 400 && (err as { type?: string }).type === 'entity.parse.failed') {
+      if (!res.headersSent) res.status(400).json(failResponse(ApiStatusCode.BAD_REQUEST, '请求体不是合法 JSON'));
+      return;
+    }
+    console.error('[NexusAgent server error]', err instanceof Error ? err.message : err);
+    if (res.headersSent) return;
+    res.status(500).json(failResponse(ApiStatusCode.INTERNAL_ERROR, '服务端处理请求时发生异常'));
+  });
+}

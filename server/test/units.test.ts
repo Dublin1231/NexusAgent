@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { SlotService, SlotCancelledError, SlotTimeoutError } from '../services/slotService';
+import { budgetLevel, localDateOf } from '../services/budgetService';
+import { RunEventValidator } from '../agents/runEventValidator';
+import { FakeAgentAdapter } from '../agents/fakeAgentAdapter';
+import { redactText } from '../events/stateEvents';
+import { createSecretStore } from '../services/secretStore';
+import { canVerifyEvidence } from '../services/stateMachines';
+
+const ev = (sequence: number, type: string, payload: Record<string, unknown> = {}) => ({ sequence, type, payload, at: 't' });
+
+// ---------------------------------------------------------------- 并发槽位（假任务）
+test('槽位：上限 2，超出排队；释放后按优先级放行，同优先级先到先得', async () => {
+  const slots = new SlotService(() => 2);
+  const order: string[] = [];
+  const a = await slots.acquire('a');
+  const b = await slots.acquire('b');
+  const pending = [
+    slots.acquire('low', { priority: 0 }).then((l) => (order.push('low'), l)),
+    slots.acquire('high', { priority: 5 }).then((l) => (order.push('high'), l)),
+    slots.acquire('low2', { priority: 0 }).then((l) => (order.push('low2'), l)),
+  ];
+  assert.equal(slots.activeCount, 2);
+  assert.deepEqual(slots.queuedIds, ['high', 'low', 'low2']);
+  a.release();
+  a.release(); // 重复释放无副作用
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['high']);
+  b.release();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['high', 'low']);
+  const leases = await Promise.all(pending.slice(0, 2));
+  leases.forEach((l) => l.release());
+  (await pending[2]).release();
+  assert.deepEqual(order, ['high', 'low', 'low2']);
+  assert.equal(slots.activeCount, 0);
+});
+
+test('槽位：排队可取消、可超时；上限读取实时设置', async () => {
+  let limit = 1;
+  const slots = new SlotService(() => limit);
+  const first = await slots.acquire('x');
+  const cancelled = slots.acquire('c');
+  assert.equal(slots.cancel('c'), true);
+  await assert.rejects(cancelled, SlotCancelledError);
+  assert.equal(slots.cancel('x'), false, '已在运行的不能通过取消排队释放');
+  await assert.rejects(slots.acquire('t', { timeoutMs: 20 }), SlotTimeoutError);
+  await assert.rejects(slots.acquire('x'), /重复申请/);
+  limit = 3;
+  const [y, z] = await Promise.all([slots.acquire('y'), (slots.pump(), slots.acquire('z'))]);
+  assert.equal(slots.activeCount, 3);
+  [first, y, z].forEach((l) => l.release());
+});
+
+// ---------------------------------------------------------------- 预算
+test('预算：未设置不拦截；80% 预警；100% 暂停', () => {
+  assert.deepEqual(budgetLevel(999, null), { level: 'unset', ratio: null });
+  assert.equal(budgetLevel(7.9, 10).level, 'ok');
+  assert.equal(budgetLevel(8, 10).level, 'warning');
+  assert.equal(budgetLevel(10, 10).level, 'paused');
+  assert.equal(budgetLevel(1, 0).level, 'unset');
+});
+
+test('预算：每日按本机时区切日', () => {
+  const d = new Date('2026-11-24T17:30:00.000Z');
+  assert.equal(localDateOf(d, 'Asia/Taipei'), '2026-11-25');
+  assert.equal(localDateOf(d, 'UTC'), '2026-11-24');
+});
+
+// ---------------------------------------------------------------- 事件校验
+test('事件校验：序号严格递增、只有一个结束事件、未知事件只记诊断、退出码非 0 不算成功', () => {
+  const v = new RunEventValidator();
+  assert.equal(v.accept(ev(1, 'turn.status', { status: 'started' })).kind, 'accept');
+  assert.equal(v.accept(ev(1, 'item.completed')).kind, 'reject', '重复序号');
+  assert.equal(v.accept(ev(0, 'item.completed')).kind, 'reject', '回退序号');
+  assert.equal(v.accept(ev(3, 'mystery.event')).kind, 'diagnostic');
+  const end = v.accept(ev(4, 'turn.status', { status: 'completed', exitCode: 2 }));
+  assert.equal(end.kind, 'accept');
+  assert.equal(end.kind === 'accept' && end.terminal?.succeeded, false);
+  assert.equal(v.accept(ev(5, 'turn.status', { status: 'completed', exitCode: 0 })).kind, 'reject', '第二个结束事件');
+
+  const v2 = new RunEventValidator();
+  const noExit = v2.accept(ev(1, 'turn.status', { status: 'completed' }));
+  assert.equal(noExit.kind === 'accept' && noExit.terminal?.succeeded, false, '缺退出码不算成功');
+});
+
+test('FakeAgentAdapter：确定性序列；只能启动一次；不支持 steer', async () => {
+  const run = async () => {
+    const a = new FakeAgentAdapter({ clock: () => 'T' });
+    await a.start({ task: { taskId: 't1', goalId: 'g', prompt: 'p', workdir: '', permission: '只读' }, env: {} });
+    const out = [];
+    for await (const e of a.events()) out.push(e);
+    await assert.rejects(a.start({ task: { taskId: 't1', goalId: 'g', prompt: 'p', workdir: '', permission: '只读' }, env: {} }));
+    await assert.rejects(a.steer('x'), /不支持/);
+    return out;
+  };
+  const [x, y] = [await run(), await run()];
+  assert.deepEqual(x, y);
+  assert.deepEqual(x.map((e) => e.type), ['turn.status', 'item.text.delta', 'item.completed', 'artifact.created', 'evidence.created', 'turn.status']);
+});
+
+// ---------------------------------------------------------------- 脱敏 / 密钥 / 存证状态机
+test('文本脱敏：sk- 密钥、Bearer、key=value 都替换为占位符', () => {
+  const out = redactText('a sk-abcdefghijklmnop b\nAuthorization: Bearer abc.def\napi_key=xyz123 token: "t0k"');
+  assert.ok(!/abcdefghijklmnop|abc\.def|xyz123|t0k/.test(out), out);
+});
+
+test('密钥加密：可解密、密文不含明文、每次密文不同', () => {
+  const s = createSecretStore(null);
+  const plain = 'sk-test-PLACEHOLDER-0000';
+  const c1 = s.encrypt(plain);
+  assert.ok(!c1.includes(plain));
+  assert.notEqual(c1, s.encrypt(plain));
+  assert.equal(s.decrypt(c1), plain);
+});
+
+test('存证状态机：已核验为终态，存证缺失只能先补登', () => {
+  assert.equal(canVerifyEvidence('存证中', '已核验'), true);
+  assert.equal(canVerifyEvidence('已核验', '驳回'), false);
+  assert.equal(canVerifyEvidence('存证缺失', '已核验'), false);
+  assert.equal(canVerifyEvidence('存证缺失', '待归档'), true);
+});

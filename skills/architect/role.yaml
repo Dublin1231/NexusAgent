@@ -1,0 +1,24 @@
+schemaVersion: 1
+id: architect
+displayName: 架构师
+skill: SKILL.md
+modelTier: strong
+
+upstreamPaths:
+  - docs/PRD.md
+
+inputVersion:
+  type: CONFIRMED_PRD_OR_DEFAULT
+  defaultValue: PRD-v1
+
+prepare:
+  requireState: ARCHITECTING
+
+ready:
+  requiredArtifacts:
+    - docs/ARCH.md
+    - docs/TASKS.md
+  gate: ARCH_REVIEW
+  command: MARK_ARCH_READY
+  versionKey: archVersion
+  defaultVersion: ARCH-v1

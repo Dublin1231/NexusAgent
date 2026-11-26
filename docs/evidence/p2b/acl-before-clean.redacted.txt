@@ -1,0 +1,144 @@
+=== TARGET: H:\nexus-p2b-clean ===
+H:\nexus-p2b-clean BUILTIN\Administrators:(I)(F)
+                   BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                   NT AUTHORITY\SYSTEM:(I)(F)
+                   NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                   NT AUTHORITY\Authenticated Users:(I)(M)
+                   NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+                   BUILTIN\Users:(I)(RX)
+                   BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\main\.git ===
+H:\nexus-p2b-clean\main\.git BUILTIN\Administrators:(I)(F)
+                             BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                             NT AUTHORITY\SYSTEM:(I)(F)
+                             NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                             NT AUTHORITY\Authenticated Users:(I)(M)
+                             NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+                             BUILTIN\Users:(I)(RX)
+                             BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\main\.git\objects ===
+H:\nexus-p2b-clean\main\.git\objects BUILTIN\Administrators:(I)(F)
+                                     BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                                     NT AUTHORITY\SYSTEM:(I)(F)
+                                     NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                                     NT AUTHORITY\Authenticated Users:(I)(M)
+                                     NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+                                     BUILTIN\Users:(I)(RX)
+                                     BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\main\.git\worktrees ===
+H:\nexus-p2b-clean\main\.git\worktrees BUILTIN\Administrators:(I)(F)
+                                       BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                                       NT AUTHORITY\SYSTEM:(I)(F)
+                                       NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                                       NT AUTHORITY\Authenticated Users:(I)(M)
+                                       NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+                                       BUILTIN\Users:(I)(RX)
+                                       BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\main\.git\worktrees\wt-claude ===
+H:\nexus-p2b-clean\main\.git\worktrees\wt-claude BUILTIN\Administrators:(I)(F)
+                                                 BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                                                 NT AUTHORITY\SYSTEM:(I)(F)
+                                                 NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                                                 NT AUTHORITY\Authenticated Users:(I)(M)
+                                                 NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+                                                 BUILTIN\Users:(I)(RX)
+                                                 BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\main\.git\worktrees\wt-codex ===
+H:\nexus-p2b-clean\main\.git\worktrees\wt-codex BUILTIN\Administrators:(I)(F)
+                                                BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                                                NT AUTHORITY\SYSTEM:(I)(F)
+                                                NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                                                NT AUTHORITY\Authenticated Users:(I)(M)
+                                                NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+                                                BUILTIN\Users:(I)(RX)
+                                                BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\wt-codex ===
+H:\nexus-p2b-clean\wt-codex BUILTIN\Administrators:(I)(F)
+                            BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                            NT AUTHORITY\SYSTEM:(I)(F)
+                            NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                            NT AUTHORITY\Authenticated Users:(I)(M)
+                            NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+                            BUILTIN\Users:(I)(RX)
+                            BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\wt-codex\.git ===
+H:\nexus-p2b-clean\wt-codex\.git BUILTIN\Administrators:(I)(F)
+                                 NT AUTHORITY\SYSTEM:(I)(F)
+                                 NT AUTHORITY\Authenticated Users:(I)(M)
+                                 BUILTIN\Users:(I)(RX)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\wt-claude ===
+H:\nexus-p2b-clean\wt-claude BUILTIN\Administrators:(I)(F)
+                             BUILTIN\Administrators:(I)(OI)(CI)(IO)(F)
+                             NT AUTHORITY\SYSTEM:(I)(F)
+                             NT AUTHORITY\SYSTEM:(I)(OI)(CI)(IO)(F)
+                             NT AUTHORITY\Authenticated Users:(I)(M)
+                             NT AUTHORITY\Authenticated Users:(I)(OI)(CI)(IO)(M)
+                             BUILTIN\Users:(I)(RX)
+                             BUILTIN\Users:(I)(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\nexus-p2b-clean\wt-claude\.git ===
+H:\nexus-p2b-clean\wt-claude\.git BUILTIN\Administrators:(I)(F)
+                                  NT AUTHORITY\SYSTEM:(I)(F)
+                                  NT AUTHORITY\Authenticated Users:(I)(M)
+                                  BUILTIN\Users:(I)(RX)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: H:\ ===
+H:\ BUILTIN\Administrators:(F)
+    BUILTIN\Administrators:(OI)(CI)(IO)(F)
+    NT AUTHORITY\SYSTEM:(F)
+    NT AUTHORITY\SYSTEM:(OI)(CI)(IO)(F)
+    NT AUTHORITY\Authenticated Users:(M)
+    NT AUTHORITY\Authenticated Users:(OI)(CI)(IO)(M)
+    BUILTIN\Users:(RX)
+    BUILTIN\Users:(OI)(CI)(IO)(GR,GE)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: C:\Users\<REDACTED>\AppData\Local\Temp ===
+C:\Users\<REDACTED>\AppData\Local\Temp <REDACTED>\CodexSandboxUsers:(OI)(CI)(M)
+                                  S-1-5-21-<REDACTED>-4130367285:(OI)(CI)(M)
+                                  NT AUTHORITY\SYSTEM:(OI)(CI)(F)
+                                  BUILTIN\Administrators:(OI)(CI)(F)
+                                  <REDACTED>\<REDACTED>:(OI)(CI)(F)
+
+Successfully processed 1 files; Failed processing 0 files
+
+=== TARGET: C:\Users\<REDACTED>\AppData\Local ===
+C:\Users\<REDACTED>\AppData\Local S-1-15-3-1024-<REDACTED>:(S,X)
+                             <REDACTED>\CodexSandboxOffline:(RA)
+                             <REDACTED>\CodexSandboxOnline:(RA)
+                             <REDACTED>\KlausSandboxUsers:(I)(OI)(CI)(RX)
+                             <REDACTED>\CodexSandboxUsers:(I)(OI)(CI)(RX)
+                             NT AUTHORITY\SYSTEM:(I)(OI)(CI)(F)
+                             BUILTIN\Administrators:(I)(OI)(CI)(F)
+                             <REDACTED>\<REDACTED>:(I)(OI)(CI)(F)
+
+Successfully processed 1 files; Failed processing 0 files

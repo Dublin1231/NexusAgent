@@ -1,0 +1,36 @@
+{
+  "sandboxConfig": {
+    "configPath": "C:\\Users\\<REDACTED>\\.codex\\config.toml",
+    "exists": true,
+    "sandbox": "elevated"
+  },
+  "sandboxProbe": {
+    "codexHome": "C:\\Users\\<REDACTED>\\.codex",
+    "codexVersion": "nexus-p2b-readiness/0.172.0 (Windows 10.0.26200; x86_64) dumb (nexus-p2b-readiness; 0.1.0)",
+    "readiness": {
+      "status": "ready"
+    },
+    "configWindows": {
+      "sandbox": "elevated",
+      "allow_mxc": null
+    },
+    "layers": [
+      {
+        "type": "user",
+        "file": "C:\\Users\\<REDACTED>\\.codex\\config.toml",
+        "profile": null
+      },
+      {
+        "type": "system",
+        "file": "C:\\ProgramData\\OpenAI\\Codex\\config.toml"
+      }
+    ]
+  },
+  "gatewayCheck": {
+    "ok": true,
+    "status": 200,
+    "model": "workbuddy-ai/deepseek-v4.1-flash-sg",
+    "modelListed": true,
+    "count": 66
+  }
+}

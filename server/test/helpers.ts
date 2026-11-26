@@ -1,0 +1,154 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import type { AddressInfo } from 'net';
+import type { Server } from 'http';
+import { loadServerConfig, type ServerConfig } from '../config';
+import { openDatabase, type SqlDatabase } from '../db/driver';
+import { runMigrations } from '../db/migrate';
+import { createApp, attachErrorHandler, type AppContext } from '../app';
+import type { RunService } from '../services/runService';
+import type { SlotService } from '../services/slotService';
+import type { EventHub } from '../events/eventHub';
+
+export const TEST_TOKEN = 'test-token-placeholder';
+
+export interface TestServer {
+  baseUrl: string;
+  config: ServerConfig;
+  db?: SqlDatabase;
+  dataDir: string;
+  runs: RunService;
+  slots: SlotService;
+  hub: EventHub;
+  close: (opts?: { keepData?: boolean }) => Promise<void>;
+  /** 带本机 token 与回环 Host 的请求 */
+  api: (pathname: string, init?: RequestInit & { json?: unknown }) => Promise<{ status: number; body: any }>;
+}
+
+export function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+/** 真实启动服务：随机端口 + 临时数据目录；结束后删除目录 */
+export async function startTestServer(
+  env: Record<string, string> = {},
+  extra: Pick<AppContext, 'fakeAdapter' | 'stream'> = {}
+): Promise<TestServer> {
+  const dataDir = env.NEXUS_DATA_DIR || makeTempDir('nexus-data-');
+  const config = loadServerConfig({
+    NEXUS_LOCAL_TOKEN: TEST_TOKEN,
+    NEXUS_DATA_DIR: dataDir,
+    ...(process.env.NEXUS_SQLITE_DRIVER ? { NEXUS_SQLITE_DRIVER: process.env.NEXUS_SQLITE_DRIVER } : {}),
+    ...env,
+  });
+  let db: SqlDatabase | undefined;
+  if (config.dataMode === 'real') {
+    db = openDatabase(config.dbFile, config.sqliteDriver);
+    runMigrations(db);
+  }
+  const { app, runs, slots, hub, stopPruneSchedule } = createApp({ config, db, ...extra });
+  attachErrorHandler(app);
+  const server: Server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  return {
+    baseUrl,
+    config,
+    db,
+    dataDir,
+    runs,
+    slots,
+    hub,
+    async close(opts = {}) {
+      await runs.drain();
+      stopPruneSchedule();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db?.close();
+      if (!opts.keepData) fs.rmSync(dataDir, { recursive: true, force: true });
+    },
+    async api(pathname, init = {}) {
+      const headers: Record<string, string> = {
+        'x-nexus-local-token': TEST_TOKEN,
+        ...((init.headers as Record<string, string>) || {}),
+      };
+      let body = init.body;
+      if (init.json !== undefined) {
+        headers['content-type'] = 'application/json';
+        body = JSON.stringify(init.json);
+      }
+      const res = await fetch(baseUrl + pathname, { ...init, headers, body });
+      const text = await res.text();
+      let parsed: any = text;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        /* 非 JSON 响应原样返回 */
+      }
+      return { status: res.status, body: parsed };
+    },
+  };
+}
+
+/** 打开 SSE 连接并逐条解析；返回读取器与关闭函数 */
+export async function openStream(baseUrl: string, pathname: string, headers: Record<string, string> = {}) {
+  const ctrl = new AbortController();
+  const res = await fetch(baseUrl + pathname, {
+    headers: { 'x-nexus-local-token': TEST_TOKEN, accept: 'text/event-stream', ...headers },
+    signal: ctrl.signal,
+  });
+  const events: { id?: string; event: string; data: any }[] = [];
+  let buf = '';
+  const waiters: (() => void)[] = [];
+  const pump = (async () => {
+    if (!res.body || res.status !== 200) return;
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const ev: any = { event: 'message' };
+          for (const line of block.split('\n')) {
+            const m = /^(\w+): ?(.*)$/.exec(line);
+            if (!m) continue;
+            if (m[1] === 'id') ev.id = m[2];
+            if (m[1] === 'event') ev.event = m[2];
+            if (m[1] === 'data') ev.data = JSON.parse(m[2]);
+          }
+          if (ev.data !== undefined) events.push(ev);
+          waiters.splice(0).forEach((w) => w());
+        }
+      }
+    } catch {
+      /* aborted */
+    }
+  })();
+  return {
+    res,
+    events,
+    async waitFor(pred: (evs: typeof events) => boolean, timeoutMs = 2000) {
+      const start = Date.now();
+      while (!pred(events)) {
+        if (Date.now() - start > timeoutMs) throw new Error('等待 SSE 事件超时：' + JSON.stringify(events));
+        await new Promise<void>((r) => {
+          waiters.push(r);
+          setTimeout(r, 50);
+        });
+      }
+    },
+    async close() {
+      ctrl.abort();
+      await pump;
+    },
+  };
+}

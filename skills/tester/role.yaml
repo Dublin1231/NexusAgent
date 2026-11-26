@@ -1,0 +1,13 @@
+schemaVersion: 1
+id: tester
+displayName: 测试
+skill: SKILL.md
+modelTier: medium
+
+upstreamPaths:
+  - docs/ARCH.md
+  - docs/TASKS.md
+
+inputVersion:
+  type: IDEA_DEFAULT
+  defaultValue: IDEA-v1

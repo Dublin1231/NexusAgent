@@ -1,0 +1,19 @@
+{
+  "agent": "dry-run",
+  "passed": true,
+  "stdioPure": true,
+  "echoPid": 8668,
+  "echoKillElapsedMs": 38,
+  "wrapperMode": "suspended-started",
+  "targetPid": 39648,
+  "preKillTreeCount": 5,
+  "preKillSetIntervalCount": 2,
+  "jobKillElapsedMs": 23,
+  "jobKillResidual": 0,
+  "jobKillTrackedCount": 5,
+  "postKill15s_treeRemainingCount": 0,
+  "postKill15s_trackedRemainingCount": 0,
+  "postKill15s_setIntervalRemainingCount": 0,
+  "postKill15s_elapsedMs": 493,
+  "indexLockExists": false
+}

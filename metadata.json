@@ -1,0 +1,6 @@
+{
+  "name": "NexusAgent Workbench - 多智能体协同研发工作台",
+  "description": "面向AI智能体协作与软件工程研发团队的端到端Workbench平台，深度整合多角色实时对话、任务拓扑DAG、代码与存证中心、运行流沙箱监控、工作流可视化编排及企业级权限治理。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

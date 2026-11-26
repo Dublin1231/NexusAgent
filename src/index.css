@@ -1,0 +1,585 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* 1%~3% 细微背景明度阶梯：窄导航栏 -> 侧栏面板 -> 卡片容器 -> 浮层 */
+  --color-bg: #F5F5F7;
+  --color-nav-rail: #ECECEF;
+  --color-nav-rail-active: #DFDFE4;
+  --color-panel: #F5F5F7;
+  --color-settings-sidebar: #F5F5F7;
+  --color-surface: #FFFFFF;
+  --color-surface-elevated: #FFFFFF;
+  --color-surface-hover: #EBEBEF;
+  --color-surface-muted: #DFDFE4;
+
+  /* 文本层级：主文本、次要文本、弱化/禁用文本 */
+  --color-text: #181918;
+  --color-text-secondary: #686A66;
+  --color-text-muted: #949792;
+
+  /* 柔和描边与双层焦点环 */
+  --color-border: rgba(24, 25, 24, 0.085);
+  --color-border-strong: #262826;
+  --color-focus-border: rgba(24, 25, 24, 0.42);
+  --color-focus-ring: rgba(24, 25, 24, 0.08);
+  --shadow-card: 0 1px 2px rgba(15, 18, 15, 0.03), inset 0 0 0 1px var(--color-border);
+  --shadow-elevated: 0 10px 28px -6px rgba(15, 18, 15, 0.08), 0 2px 6px -1px rgba(15, 18, 15, 0.04), inset 0 0 0 1px var(--color-border);
+
+  /* 语义状态色 */
+  --color-success: #2B9353;
+  --color-success-bg: #EAF6EE;
+  --color-warning: #B5761C;
+  --color-warning-bg: #FCF4E6;
+  --color-danger: #C63A3A;
+  --color-danger-bg: #FDECEC;
+  --canvas-dot: #DCDDD8;
+
+  /* 亮色标准字重基准 */
+  --font-weight-body: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  /* 字体预设变量（默认：现代无衬线） */
+  --font-sans-default: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-claude-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", "STSong", "Source Han Serif SC", Georgia, Cambria, "Times New Roman", serif;
+  --font-app: var(--font-sans-default);
+}
+
+/* 简约米白主题（左侧全局窄导航 #F7F7F5、目标侧栏与设置导航 #FAFAF8，主内容区/顶栏/设置内容区为纯白 #FFFFFF） */
+:root[data-theme-preset="ivory-clean"] {
+  --color-bg: #F7F7F5;
+  --color-nav-rail: #F7F7F5;
+  --color-nav-rail-active: #EBEBE7;
+  --color-panel: #FAFAF8;
+  --color-settings-sidebar: #FAFAF8;
+  --color-surface: #FFFFFF;
+  --color-surface-elevated: #FFFFFF;
+  --color-surface-hover: #F2F2EE;
+  --color-surface-muted: #EBEBE7;
+
+  --color-text: #181918;
+  --color-text-secondary: #686A66;
+  --color-text-muted: #949792;
+
+  --color-border: rgba(24, 25, 24, 0.085);
+  --color-border-strong: #262826;
+  --color-focus-border: rgba(24, 25, 24, 0.42);
+  --color-focus-ring: rgba(24, 25, 24, 0.08);
+  --shadow-card: 0 1px 2px rgba(15, 18, 15, 0.03), inset 0 0 0 1px var(--color-border);
+  --shadow-elevated: 0 10px 28px -6px rgba(15, 18, 15, 0.08), 0 2px 6px -1px rgba(15, 18, 15, 0.04), inset 0 0 0 1px var(--color-border);
+
+  --color-success: #2B9353;
+  --color-success-bg: #EAF6EE;
+  --color-warning: #B5761C;
+  --color-warning-bg: #FCF4E6;
+  --color-danger: #C63A3A;
+  --color-danger-bg: #FDECEC;
+  --canvas-dot: #DCDDD8;
+}
+
+/* 全米白主题（纸感暖白，类似 Claude 暖白纸张质感，全界面统一米白色阶） */
+:root[data-theme-preset="ivory"] {
+  --color-bg: #F5F2E9;
+  --color-nav-rail: #F5F2E9;
+  --color-nav-rail-active: #E6E0D2;
+  --color-panel: #F0ECE1;
+  --color-settings-sidebar: #F0ECE1;
+  --color-surface: #FAF8F2;
+  --color-surface-elevated: #FCFBF7;
+  --color-surface-hover: #EAE5D8;
+  --color-surface-muted: #E6E0D2;
+
+  --color-text: #25221D;
+  --color-text-secondary: #666056;
+  --color-text-muted: #8C8579;
+
+  --color-border: rgba(45, 38, 28, 0.105);
+  --color-border-strong: #38332B;
+  --color-focus-border: rgba(45, 38, 28, 0.45);
+  --color-focus-ring: rgba(45, 38, 28, 0.08);
+  --shadow-card: 0 1px 2px rgba(45, 38, 28, 0.04), inset 0 0 0 1px var(--color-border);
+  --shadow-elevated: 0 10px 28px -6px rgba(45, 38, 28, 0.1), 0 2px 6px -1px rgba(45, 38, 28, 0.05), inset 0 0 0 1px var(--color-border);
+
+  --color-success: #2A854C;
+  --color-success-bg: #E7F2E8;
+  --color-warning: #A86A17;
+  --color-warning-bg: #F7ECDA;
+  --color-danger: #BA3939;
+  --color-danger-bg: #F8E5E3;
+  --canvas-dot: #DCD5C6;
+}
+
+.dark {
+  /* 暗色模式 1.5%~2.5% 明度阶梯：深邃克制，无生硬纯黑或刺眼纯白 */
+  --color-bg: #111211;
+  --color-nav-rail: #111211;
+  --color-nav-rail-active: #262926;
+  --color-panel: #151615;
+  --color-settings-sidebar: #151615;
+  --color-surface: #191B19;
+  --color-surface-elevated: #202220;
+  --color-surface-hover: #232623;
+  --color-surface-muted: #262926;
+
+  /* 避免刺眼纯白，保证高可读性与柔和对比度 */
+  --color-text: #E6E8E3;
+  --color-text-secondary: #9C9F99;
+  --color-text-muted: #6A6D68;
+
+  /* 暗色微光描边与双层焦点阴影 */
+  --color-border: rgba(235, 238, 232, 0.085);
+  --color-border-strong: #D8DBD4;
+  --color-focus-border: rgba(230, 232, 227, 0.48);
+  --color-focus-ring: rgba(230, 232, 227, 0.11);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.24), inset 0 0 0 1px var(--color-border);
+  --shadow-elevated: 0 14px 34px -6px rgba(0, 0, 0, 0.48), 0 4px 10px -2px rgba(0, 0, 0, 0.32), inset 0 0 0 1px var(--color-border);
+
+  --color-success: #38B26B;
+  --color-success-bg: rgba(56, 178, 107, 0.14);
+  --color-warning: #D4942A;
+  --color-warning-bg: rgba(212, 148, 42, 0.14);
+  --color-danger: #DC4C4C;
+  --color-danger-bg: rgba(220, 76, 76, 0.14);
+  --canvas-dot: #2B2D2B;
+
+  /* 暗色模式光学字重微降（降低约 40 个可变字重单位，消除暗底发光膨胀感） */
+  --font-weight-body: 360;
+  --font-weight-medium: 460;
+  --font-weight-semibold: 560;
+}
+
+/* 米白系主题（简约米白 / 全米白）在深色模式下的暖炭黑配色 */
+.dark[data-theme-preset="ivory-clean"],
+.dark[data-theme-preset="ivory"] {
+  --color-bg: #1B1917;
+  --color-nav-rail: #1B1917;
+  --color-nav-rail-active: #38342E;
+  --color-panel: #211F1C;
+  --color-settings-sidebar: #211F1C;
+  --color-surface: #262420;
+  --color-surface-elevated: #2D2A25;
+  --color-surface-hover: #322F29;
+  --color-surface-muted: #38342E;
+
+  --color-text: #EDE8DF;
+  --color-text-secondary: #ABA396;
+  --color-text-muted: #7C7569;
+
+  --color-border: rgba(237, 232, 223, 0.10);
+  --color-border-strong: #DCD4C6;
+  --color-focus-border: rgba(237, 232, 223, 0.48);
+  --color-focus-ring: rgba(237, 232, 223, 0.11);
+  --canvas-dot: #38342E;
+}
+
+/* Claude 官网风格书卷衬线字体预设 */
+:root[data-font-preset="claude-serif"] {
+  --font-app: var(--font-claude-serif);
+}
+
+/* 主题切换瞬间抑制控件 transition-colors 滞后（避免个别按钮/标题切暗色时先闪黑/闪白再变暗），切换完成后立即恢复悬停过渡 */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
+
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-app);
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: var(--font-weight-body);
+  font-variation-settings: "wght" var(--font-weight-body);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:root[data-font-preset="claude-serif"] body {
+  letter-spacing: 0.008em;
+}
+
+:root[data-font-preset="claude-serif"] h1,
+:root[data-font-preset="claude-serif"] h2 {
+  letter-spacing: -0.015em;
+}
+
+:root[data-font-preset="claude-serif"] .prose-clean p {
+  line-height: 1.75;
+}
+
+.dark body {
+  letter-spacing: 0.005em;
+}
+
+.dark .font-medium {
+  font-weight: var(--font-weight-medium);
+  font-variation-settings: "wght" var(--font-weight-medium);
+}
+
+.dark .font-semibold,
+.dark .font-bold {
+  font-weight: var(--font-weight-semibold);
+  font-variation-settings: "wght" var(--font-weight-semibold);
+}
+
+/* 稳定排版：孤字抑制与等宽数字 */
+h1, h2, h3, h4, .text-balance {
+  text-wrap: balance;
+}
+
+p, li, .text-pretty {
+  text-wrap: pretty;
+}
+
+code, pre, .font-mono, .tabular-nums {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 行内图标与文字视觉基线对齐（微调 0.1em ~ 0.125em） */
+.inline-icon {
+  transform: translateY(0.1em);
+  flex-shrink: 0;
+}
+
+/* 输入框聚焦：柔和内描边过渡，按钮不加外圈阴影或轮廓线 */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--color-focus-border) !important;
+  transition: box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--color-focus-border);
+  outline-offset: 1px;
+}
+
+@keyframes focusHighlightPulse {
+  0% {
+    box-shadow: inset 0 0 0 2px var(--color-focus-border);
+    background-color: var(--color-surface-hover);
+  }
+  100% {
+    box-shadow: inset 0 0 0 1px var(--color-focus-border);
+  }
+}
+
+.focus-target-highlight {
+  animation: focusHighlightPulse 1.4s ease-out forwards;
+}
+
+/* 单层描边工具类：改用 inset box-shadow 避免 hover/focus 时布局抖动 */
+.inset-border {
+  box-shadow: inset 0 0 0 1px var(--color-border);
+}
+
+.surface-card {
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.surface-elevated {
+  background-color: var(--color-surface-elevated);
+  box-shadow: var(--shadow-elevated);
+}
+
+.canvas-grid {
+  background-image: radial-gradient(var(--canvas-dot) 1.25px, transparent 1.25px);
+  background-size: 20px 20px;
+}
+
+/* 3. AI 流式输出柔和过渡：模糊 6px -> 0，单段约 120ms，相邻间隔约 30ms */
+@keyframes aiStreamReveal {
+  0% {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(1.5px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0);
+  }
+}
+
+.ai-stream-segment,
+.ai-stream-segment-block {
+  opacity: 0;
+  animation: aiStreamReveal 120ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: opacity, filter;
+}
+
+.ai-stream-segment {
+  display: inline;
+}
+
+/* 5. 点赞、复制成功等轻量弹性动效 */
+@keyframes springPop {
+  0% {
+    transform: scale(0.92);
+  }
+  55% {
+    transform: scale(1.05);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-spring-pop {
+  animation: springPop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 展开收起平滑自适应过渡 */
+.collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+  opacity: 0;
+}
+
+.collapse-grid.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.collapse-grid > div {
+  overflow: hidden;
+}
+
+/* Dynamic Flow Visual Animations */
+@keyframes flowDash {
+  from {
+    stroke-dashoffset: 60;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes radarWave {
+  0% {
+    r: 16;
+    opacity: 0.6;
+  }
+  100% {
+    r: 52;
+    opacity: 0;
+  }
+}
+
+@keyframes floatGentle {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.animate-flow-dash {
+  animation: flowDash 2.4s linear infinite;
+}
+
+.animate-radar-wave {
+  animation: radarWave 2.8s cubic-bezier(0, 0.2, 0.8, 1) infinite;
+}
+
+.animate-float-gentle {
+  animation: floatGentle 4s ease-in-out infinite;
+}
+
+/* 尊重系统减少动态效果设置 (prefers-reduced-motion) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .ai-stream-segment {
+    opacity: 1 !important;
+    filter: none !important;
+    transform: none !important;
+    animation: none !important;
+  }
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(111, 113, 109, 0.22);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(111, 113, 109, 0.4);
+}
+
+/* Markdown typography styling */
+.prose-clean h1 {
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 1rem;
+  margin-bottom: 0.5rem;
+  color: var(--color-text);
+  text-wrap: balance;
+}
+.prose-clean h2 {
+  font-size: 1.08rem;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 0.875rem;
+  margin-bottom: 0.375rem;
+  color: var(--color-text);
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: 0.25rem;
+  text-wrap: balance;
+}
+.prose-clean h3 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 0.75rem;
+  margin-bottom: 0.25rem;
+  color: var(--color-text);
+  text-wrap: balance;
+}
+.prose-clean p {
+  margin-top: 0.375rem;
+  margin-bottom: 0.375rem;
+  color: var(--color-text);
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+.prose-clean ul {
+  list-style-type: disc;
+  padding-left: 1.25rem;
+  margin-top: 0.375rem;
+  margin-bottom: 0.375rem;
+}
+.prose-clean ol {
+  list-style-type: decimal;
+  padding-left: 1.25rem;
+  margin-top: 0.375rem;
+  margin-bottom: 0.375rem;
+}
+.prose-clean li {
+  margin-top: 0.125rem;
+  margin-bottom: 0.125rem;
+  line-height: 1.55;
+}
+.prose-clean blockquote {
+  border-left: 2px solid var(--color-border);
+  padding-left: 0.75rem;
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+  color: var(--color-text-secondary);
+  font-style: normal;
+}
+.prose-clean pre {
+  background-color: var(--color-panel);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  border-radius: 8px;
+  padding: 0.75rem;
+  margin-top: 0.5rem;
+  margin-bottom: 0.5rem;
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.prose-clean code:not(pre code) {
+  background-color: var(--color-panel);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  padding: 0.125rem 0.32rem;
+  border-radius: 4px;
+  font-size: 0.85em;
+  color: var(--color-text);
+}
+.prose-clean table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 0.75rem;
+  margin-bottom: 0.75rem;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.prose-clean th,
+.prose-clean td {
+  border: 1px solid var(--color-border);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+.prose-clean th {
+  background-color: var(--color-panel);
+  font-weight: 600;
+}
+.prose-clean hr {
+  border: none;
+  border-top: 1px solid var(--color-border);
+  margin: 1rem 0;
+}
+
+/* 打印为 PDF：仅打印右侧文档面板中的正文内容，隐藏左栏、对话区、顶栏、标签栏与工具栏 */
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #181918 !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  [data-print-document-root="true"],
+  [data-print-document-root="true"] * {
+    visibility: visible !important;
+  }
+
+  [data-print-document-root="true"] {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 20px 28px !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #181918 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+}

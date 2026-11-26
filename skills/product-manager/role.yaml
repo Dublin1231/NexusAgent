@@ -1,0 +1,22 @@
+schemaVersion: 1
+id: product-manager
+displayName: 产品经理
+skill: SKILL.md
+modelTier: medium
+
+upstreamPaths: []
+
+inputVersion:
+  type: IDEA_DEFAULT
+  defaultValue: IDEA-v1
+
+prepare:
+  startClarificationWhenState: IDEA
+
+ready:
+  requiredArtifacts:
+    - docs/PRD.md
+  gate: PRD_REVIEW
+  command: MARK_PRD_READY
+  versionKey: prdVersion
+  defaultVersion: PRD-v1
