@@ -467,6 +467,11 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
   - **Claude Code**：`customGateway=verified`、`worktreeCompatible=verified`、`processTreeKill=verified`（`CREATE_SUSPENDED` Job，含 caveat）、`steer=verified`。
   - **Codex CLI**：`customGateway=verified`（托管目录固定 `%LOCALAPPDATA%` + `unelevated` 写边界零调用成立）；`worktreeCompatible` 拆分为 `verified (elevated, ~/.codex)` 与托管目录 + `unelevated` 下 `unverified`；`processTreeKill=unverified`（VR-212 因网关断流未跑到 `npm test`，待下轮 1 次复测）；`steer=unverified`（VR-213 未执行）。
 
+- **`capabilities.json` 新增字段**（参照 `T3CODE_REFERENCE.md` §5.5）：
+  - `supportsNativeResume`：适配器能否原生续接会话；S-13 续接入口的前提之一（见 §7.3）。
+  - `approvalCallbacksAreLiveOnly`：审批回调是否只在进程存活时有效；为 `true` 时进程一旦丢失，其待审批单作废（与 §7.3 第 2 步一致）。
+  - `enforcement`：权限边界由谁执行，取值 `native`（Agent 自身强制）或 `client-boundary`（仅靠平台侧边界）。**未声明的一律按 `client-boundary` 处理**。
+
 ---
 
 ## 6. Worktree、Git、变更与合并
@@ -478,7 +483,7 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 | 路径 | `%LOCALAPPDATA%\NexusAgent\worktrees\<projectSlug>-<id短>\<taskShort>`，路径尽量短；所有 git 调用都带 `-c core.longpaths=true` |
 | 分支 | `nexus/<taskShort>-<slug>`（只保留字母、数字和 `-_`，不超过 32 字符），重名时追加 `-2` |
 | 基线 | 显式指定 > 项目设置 > 自动探测（`origin/HEAD` → `origin/main` → `origin/master` → `main` → `master`），写成完整 ref，避免和同名 tag 混淆 |
-| 创建 | 事务内写 `creating` → `git worktree add -b <branch> <path> <baseCommit>` → 成功置 `ready`，失败置 `failed` 并清理半成品 |
+| 创建 | 事务内写 `creating` → `git worktree add -b <branch> <path> <baseCommit>` → 成功置 `ready`，失败置 `failed` 并清理半成品；**关联 run 转失败或待人工处理，绝不退回主检出执行**（参照 `T3CODE_REFERENCE.md` §5.5） |
 | 复用 | 同一任务的重试、退回修改、冲突解决都用同一个 worktree |
 | 删除预检 | 有未提交改动返回 `40920`；有未合并提交时拒绝，除非用户明确选择放弃；路径必须在 worktree 根目录内 |
 | 删除 | `git worktree remove`；失败（Windows 文件被占用）就置 `removing`，后台按 1s/5s/30s 退避重试，最多 5 次；仍失败则原生删除目录并 `git worktree prune`。**分支保留**（OQ-02） |
@@ -545,6 +550,8 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 | 排队 | 30 分钟 | 已接线 |
 
 超时后先优雅停止，再强杀，状态记为“已终止 · 超时”；worktree 和其中的改动保留。
+
+**计时口径**：Agent 的 turn 结束即停止计时，之后的快照提交、清理等平台收尾工作不计入超时。依据仅为 T3 文档，T3 源码中未见对应实现，实现时以本节为准。
 
 ### 7.3 启动恢复 ReconcileService（在开始监听端口之前同步执行）
 

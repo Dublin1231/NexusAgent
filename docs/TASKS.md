@@ -98,7 +98,7 @@ C 写实验脚本，Y 在本机执行，结果写进 `AGENT_ADAPTER_VERIFICATION
 | BE-307 | ReconcileService：启动时按架构 §7.3 六步恢复，在监听端口之前执行 | `server/services/reconcileService.ts`、`server.ts` | 测试：构造“运行中 + 待审批 + 排队 + removing worktree”的库，重启后状态全部符合预期 | 302、304、305 |
 | BE-308 | 日志：`redact()`、按天滚动的 JSON 日志、运行原始输出落盘 `runs/<runId>/` | `server/logging.ts` | 测试：日志里注入 `sk-xxx` 后被打码 | — |
 | BE-309 | 适配器接口改为 Adapter + Session（架构 §5.1），扩展事件类型（`item.started/completed`、`permission.*`、`usage.delta`）；FakeAgentAdapter 跟着改，并新增脚本：审批请求、用量、长时间无输出、非 0 退出、需强杀 | `server/agents/types.ts`、`fakeAgentAdapter.ts`、`runEventValidator.ts` | 现有测试全绿 + 新脚本测试 | — |
-| BE-310 | **procguard（Windows 必选前置，P2/P2b 已定交付形态）**：**交付形态为独立 Rust `nexus-procguard.exe`**（`scripts/p2/p2b-job-host.ps1` PowerShell 版本仅作机制验证，不得交付）；**Agent 进程出生即在 Job 内**（`CREATE_SUSPENDED` → `CreateJobObject(KILL_ON_JOB_CLOSE)` → `AssignProcessToJobObject` → `ResumeThread`，或 `PROC_THREAD_ATTRIBUTE_JOB_LIST`），**禁止 `adopt`**；**Codex 沙箱 setup / ACL 写入阶段不得被 Job 强杀**；检测后端父进程存活并继承 stdio；提供给 BE-305 调用，Claude 经 `spawnClaudeCodeProcess` 接入 | `tools/procguard/*`（Rust crate）、预构建/构建脚本 | 不含/不提供 `adopt` 模式；复用 `scripts/p2/win-job-test.ps1` 断链进程树场景 0 残留；**保证 Codex 沙箱 setup/ACL 写入阶段不被 Job 强杀**；**运行时 `QueryInformationJobObject` 校验全部子进程在 Job 内（且无 `BREAKAWAY_OK`/`SILENT_BREAKAWAY_OK`），真实 Claude 接入通过后去掉 `Claude processTreeKill` 的 caveat**；VR-212 Claude & Codex（1 次复测）均通过 | — |
+| BE-310 | **procguard（Windows 必选前置，P2/P2b 已定交付形态）**：**交付形态为独立 Rust `nexus-procguard.exe`**（`scripts/p2/p2b-job-host.ps1` PowerShell 版本仅作机制验证，不得交付）；**Agent 进程出生即在 Job 内**（`CREATE_SUSPENDED` → `CreateJobObject(KILL_ON_JOB_CLOSE)` → `AssignProcessToJobObject` → `ResumeThread`，或 `PROC_THREAD_ATTRIBUTE_JOB_LIST`），**禁止 `adopt`**；**Codex 沙箱 setup / ACL 写入阶段不得被 Job 强杀**；检测后端父进程存活并继承 stdio；提供给 BE-305 调用，Claude 经 `spawnClaudeCodeProcess` 接入 | `tools/procguard/*`（Rust crate）、预构建/构建脚本 | **分两段关单（2026-11-26 定）。第一段（W1）**：不含/不提供 `adopt` 模式；复用 `scripts/p2/win-job-test.ps1` 断链进程树场景 0 残留；**保证 Codex 沙箱 setup/ACL 写入阶段不被 Job 强杀**；**运行时 `QueryInformationJobObject` 校验全部子进程在 Job 内（且无 `BREAKAWAY_OK`/`SILENT_BREAKAWAY_OK`）**。**第二段（W2，VR-212 后）**：真实 Claude 接入通过后去掉 `Claude processTreeKill` 的 caveat；VR-212 Claude & Codex（1 次复测）均通过 | — |
 | BE-310b | **Windows 能力 SID ACL 清理（挂载到卸载 / 回收流程）**：针对无 LSA 映射、导致 `icacls /remove:g *SID` 报 `1332` 的沙箱能力 SID，通过 Win32 ACL API（按二进制 SID 移除 `AccessRule`）实现安全清理；步骤：**① 先备份目标路径 SDDL → ② 只删产品自己添加的沙箱 SID ACE（不动基线已有 ACE）→ ③ 删后重新读取 DACL 校验 0 残留**；清理范围包含 worktree、托管目录及 **`%TEMP%`**（兜底未排除或历史残留情况）；挂载到 BE-304 worktree 回收与 APP-604 卸载流程 | `server/process/aclCleanup.*`（或内置于 `nexus-procguard.exe` 子命令）+ 卸载清理脚本 | 单测/本机集成测试：对含无映射能力 SID 的测试目录与 `%TEMP%` 探测目录备份 SDDL → 按 SID 移除 → 校验该 ACE 消失且基线 ACE 与原权限未损 | — |
 
 ---
@@ -213,8 +213,8 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 
 | 周 | 并行线 1（后端） | 并行线 2 | 你（Y） |
 |---|---|---|---|
-| W1 | P1、BE-301～304、**BE-310 Rust procguard**、BE-305 | FE-00 | P2 ✅；P2b 主体完成（剩余 **VR-212 Codex 1 次复测**） |
-| W2 | BE-306～309、BE-311～313 | FE-01、FE-09、FE-10 | VR-212 Codex（预算 1 次）及 BE-310 成品复测；确认 Claude SDK 许可 |
+| W1 | P1、BE-301～304、**BE-310 Rust procguard（第一段）**、**BE-310b**、BE-305；顺序：① P1 / 301 / 303 / 310 / 310b 并行 → ② 302（依赖 301）、305（依赖 310）→ ③ 304（依赖 301、303、310b） | FE-00 | P2 ✅；P2b 主体完成（剩余 **VR-212 Codex 1 次复测**） |
+| W2 | **BE-310 第二段关单**（VR-212 复测通过、去掉 Claude caveat）、BE-306～309、BE-311～313 | FE-01、FE-09、FE-10 | VR-212 Codex（预算 1 次）及 BE-310 成品复测；确认 Claude SDK 许可 |
 | W3 | BE-314～316、BE-321～325 | FE-02 | 真实适配器冒烟 |
 | W4 | BE-326～330、P4 | FE-03、FE-04 | — |
 | W5 | P5a | FE-05～FE-08 | — |
