@@ -1,0 +1,17 @@
+[package]
+name = "nexus-procguard"
+version = "0.1.0"
+edition = "2021"
+description = "Windows Job Object process-tree guard for NexusAgent child processes"
+license = "MIT"
+
+[[bin]]
+name = "nexus-procguard"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
