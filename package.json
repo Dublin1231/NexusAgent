@@ -1,17 +1,21 @@
 {
-  "name": "react-example",
+  "name": "nexusagent-workbench",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "dev:real": "cross-env NEXUS_DATA_MODE=real NEXUS_FS_MODE=real NEXUS_ADAPTER=none tsx server.ts",
+    "dev:fake": "cross-env NEXUS_DATA_MODE=real NEXUS_FS_MODE=real NEXUS_ADAPTER=fake tsx server.ts",
+    "doctor": "tsx scripts/doctor.ts",
     "build": "vite build",
     "preview": "vite preview",
     "start": "tsx server.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test \"src/**/*.test.ts\" \"src/**/*.test.tsx\" \"server/**/*.test.ts\"",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:real-agents": "node scripts/verify-agent-adapters.mjs"
   },
   "dependencies": {
     "@dicebear/collection": "^9.4.2",
@@ -37,6 +41,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "cross-env": "^10.1.0",
     "esbuild": "^0.28.2",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",

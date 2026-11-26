@@ -48,7 +48,10 @@ export function resolveDataDir(
   return path.posix.join(xdg, 'NexusAgent');
 }
 
-export function loadServerConfig(env: Record<string, string | undefined> = process.env): ServerConfig {
+export function loadServerConfig(
+  env: Record<string, string | undefined> = process.env,
+  homeDir: string = os.homedir()
+): ServerConfig {
   const rawDataMode = (env.NEXUS_DATA_MODE || 'demo').trim();
   if (rawDataMode !== 'demo' && rawDataMode !== 'real') {
     throw new ConfigError(`NEXUS_DATA_MODE 只能是 demo 或 real，当前为：${rawDataMode}`);
@@ -85,9 +88,13 @@ export function loadServerConfig(env: Record<string, string | undefined> = proce
   }
 
   const dataDir = resolveDataDir(env);
-  const allowedRoots = env.NEXUS_ALLOWED_ROOTS
-    ? env.NEXUS_ALLOWED_ROOTS.split(',').map((s) => s.trim()).filter(Boolean)
-    : undefined;
+  // BE-101：显式设置时按逗号拆分；real 模式未设置（或只有空白）时默认取用户主目录；demo 模式保持不限制
+  const explicitRoots = (env.NEXUS_ALLOWED_ROOTS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowedRoots =
+    explicitRoots.length > 0 ? explicitRoots : dataMode === 'real' ? [homeDir] : undefined;
 
   return {
     dataMode,
