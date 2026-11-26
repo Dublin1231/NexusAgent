@@ -150,6 +150,15 @@ server/
 
 现在的做法是写库之后直接 `hub.publish`，进程如果在这两步之间崩溃，事件就丢了。改为：业务事务里同时写 `*_state_events` 和 `sse_log`（`published=0`）→ 提交后 `outbox.flush()` 发布，并置 `published=1` → 启动时补发未发布的行。SSE 事件 ID 用 `sse_log.id`。
 
+**副作用分类（参照 `T3CODE_REFERENCE.md` §5.5.1）**：除事件外，凡是提交后才执行的副作用（快照、清理、启动 Agent turn、回应审批等），入队时必须声明类别，未声明的不准入队：
+
+| 类别 | 例子 | 进程丢失 / 重启后 |
+|---|---|---|
+| 可重放 | 快照提交、worktree/临时文件清理、停止子进程 | 重新排队再执行一次，实现必须幂等 |
+| 绑定进程 | 启动 turn、向 Agent 回应审批、steer | 取消并写明原因，与终结 run 的状态事件在同一事务提交 |
+
+命令回执（API 返回成功）只表示意图已提交，不表示副作用已完成；完成与否以后续状态事件为准。
+
 ### 3.4 SSE 事件目录（统一流 `/api/v1/stream`，可按 `goalId` 过滤）
 
 | event | 关键字段 | 消费方 |
@@ -483,25 +492,30 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 
 ### 6.3 变更（FR-CHG）
 
-- 运行结束 → 快照提交 → `changeService.snapshot` 写入 `changes`（替换旧的 pending 记录）→ 发出 `change.updated`。
+- 运行结束 → 快照提交（用临时 `GIT_INDEX_FILE` 生成，不碰用户暂存区）→ `changeService.snapshot` 写入 `changes`（替换旧的 pending 记录）→ 发出 `change.updated`。
 - `GET /tasks/:id/changes` 返回文件列表；`/changes/file?path=` 实时计算单个文件的 diff，超过 1MB 或 5000 行时 `truncated:true`，二进制文件 `binary:true`。
-- 撤销：先确认没有运行在进行中，再 `git checkout <base> -- <paths>`（新增文件用 `git rm`）→ 提交 → 重新快照。已合并的变更不能撤销。
+- 撤销：先确认没有运行在进行中、worktree 为该任务独占，再 `git checkout <base> -- <paths>`（新增文件用 `git rm`）→ 提交 → 重新快照。已合并的变更不能撤销。`index.lock` 被占用时作为单独的错误返回，不笼统报失败。
 
 ### 6.4 合并（FR-CHG-03/04，S-15）
 
 ```
 运行成功后自动发起，或用户点「申请合并」
- → prepare：worktree 有未提交改动就先快照提交；检查目标分支是否有新提交（targetAdvanced）；merge-tree 冲突预检
+ → prepare：worktree 有未提交改动就先快照提交；检查目标分支是否有新提交（targetAdvanced）；merge-tree 冲突预检；
+     hooks 预检（见下）；记录此刻目标分支 HEAD 作为 expectedHead 写入审批单
  → 生成审批单 action_kind=merge（命令原文、文件数、+/-、预检结果）
  → 用户在一个确认框里看完整信息后批准（申请和批准合成一步，审批单照常留痕）
- → execute：在主工作区执行，要求它干净且在目标分支上，否则返回 40911 并给出选项（不替用户 stash）
+ → execute：在主工作区执行，要求它干净且在目标分支上，否则返回 40911 并给出选项（不替用户 stash）；
+     目标分支 HEAD ≠ expectedHead 时拒绝执行，转回 prepare 重新预检
+     git update-ref refs/nexus/pre-merge/<taskId> <原 HEAD>（留回退点）
      git merge --no-ff -m "nexus: merge <task> (<approvalId>)" <branch>（Q-06，可配置为 squash）
-     ├ 成功 → 任务已完成、changes 标 merged、worktree 标 merged、自动登记存证
+     ├ 成功 → 重读目标分支，确认 HEAD 已是合并提交 → 任务已完成、changes 标 merged、worktree 标 merged、自动登记存证
      └ 冲突 → git merge --abort，返回 40910 和冲突文件，提供三个选项：
           ① 让 Agent 解决（在同一个 worktree 新开运行：把目标分支合进当前分支并解决冲突）
           ② 我自己处理（打开目录）
           ③ 放弃合并
 ```
+
+**hooks 预检（参照 `T3CODE_REFERENCE.md` §5.5.4）**：合并在沙箱外由平台执行，会触发主仓库的 git hooks，而 P2 红队已证明 Agent 能改到这些位置。预检覆盖三个来源：`.git/hooks/*`（含 `core.hooksPath` 指向的目录）；husky 这类转发脚本最终调用的脚本；`git config` 各级配置文件里的 `hook.*` 段。与基线不一致或存在可执行 hook 时，在审批单里列出路径和命令原文；**任何一处读取失败都按高危处理，必须走审批，不得静默跳过**。
 
 ---
 
@@ -539,7 +553,7 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 3. 等待中的运行按原优先级重新入队；
 4. 恢复 worktree 状态；5. 补发 outbox；6. 设置要求时拉起网关。
 
-S-13（VR-208 已验证，进入 MVP）：同时满足以下三个条件时，待我决策里出现“被中断的运行 · 继续”：`session_ref` 存在；该适配器 `resume=verified`；原 worktree 还在（状态不是 removed）。续接时 cwd 取运行记录里的 `cwd`（见下），不从 worktree 表临时推导，免得 worktree 记录变化后链路断掉。
+S-13（VR-208 已验证，进入 MVP）：同时满足以下条件时，待我决策里出现“被中断的运行 · 继续”：`session_ref` 存在；该适配器 `resume=verified` 且 `capabilities.json` 中 `supportsNativeResume=true`；原 worktree 还在（状态不是 removed）且为该运行独占（非独占不做文件级恢复）。续接时 cwd 取运行记录里的 `cwd`（见下），不从 worktree 表临时推导，免得 worktree 记录变化后链路断掉。
 
 ```sql
 ALTER TABLE runs ADD COLUMN cwd TEXT;   -- 派发时写入 worktree 绝对路径；续接时原样传给 Agent
