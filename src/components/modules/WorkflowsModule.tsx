@@ -31,7 +31,7 @@ import {
   Copy,
   PanelRight,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useRunsStore, useSettingsStore, useUiStore } from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { EmptyState } from '../common/StateViews';
 import { WorkflowItem, WorkflowNode } from '../../types/platform';
@@ -81,13 +81,31 @@ export const WorkflowsModule: React.FC = () => {
     updateWorkflowNode,
     deleteWorkflowNode,
     addWorkflowNode,
+  } = useRunsStore((s) => ({
+    workflows: s.workflows,
+    activeWorkflowId: s.activeWorkflowId,
+    setActiveWorkflowId: s.setActiveWorkflowId,
+    workflowSubView: s.workflowSubView,
+    setWorkflowSubView: s.setWorkflowSubView,
+    createWorkflowDraft: s.createWorkflowDraft,
+    updateWorkflowNode: s.updateWorkflowNode,
+    deleteWorkflowNode: s.deleteWorkflowNode,
+    addWorkflowNode: s.addWorkflowNode,
+  }));
+  const devSpecsVisible = useSettingsStore((s) => s.devSpecsVisible);
+  const {
     setCreateWorkflowModal,
     setConfirmDialog,
-    devSpecsVisible,
     addToast,
     navigationFocus,
     clearNavigationFocus,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    setCreateWorkflowModal: s.setCreateWorkflowModal,
+    setConfirmDialog: s.setConfirmDialog,
+    addToast: s.addToast,
+    navigationFocus: s.navigationFocus,
+    clearNavigationFocus: s.clearNavigationFocus,
+  }));
 
   const [centerTab, setCenterTab] = useState<'preset' | 'mine' | 'shared'>('preset');
   const [sidebarCatalog, setSidebarCatalog] = useState<'all' | 'preset' | 'mine' | 'shared'>('preset');

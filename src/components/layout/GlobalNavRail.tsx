@@ -10,7 +10,7 @@ import {
   Sun,
   Moon,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useUiStore } from '../../stores';
 import { ModuleId } from '../../types/platform';
 import { formatShortcut } from '../../utils/workbenchHelpers';
 import { BrandLogo } from '../common/BrandLogo';
@@ -34,7 +34,17 @@ export const GlobalNavRail: React.FC = () => {
     currentUser,
     setIsUserProfileOpen,
     setIsAuthModalOpen,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    activeModule: s.activeModule,
+    setActiveModule: s.setActiveModule,
+    startNewChat: s.startNewChat,
+    theme: s.theme,
+    setTheme: s.setTheme,
+    userAvatar: s.userAvatar,
+    currentUser: s.currentUser,
+    setIsUserProfileOpen: s.setIsUserProfileOpen,
+    setIsAuthModalOpen: s.setIsAuthModalOpen,
+  }));
 
   const newGoalShortcut = formatShortcut('N');
 

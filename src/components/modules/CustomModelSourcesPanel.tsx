@@ -11,7 +11,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useSettingsStore, useUiStore } from '../../stores';
 import {
   CustomModelProtocol,
   CustomModelVendor,
@@ -37,8 +37,14 @@ export const CustomModelSourcesPanel: React.FC = () => {
     createModelVendor,
     deleteModelVendor,
     isRealDataMode,
-    addToast,
-  } = usePlatform();
+  } = useSettingsStore((s) => ({
+    modelProviders: s.modelProviders,
+    updateModelProvider: s.updateModelProvider,
+    createModelVendor: s.createModelVendor,
+    deleteModelVendor: s.deleteModelVendor,
+    isRealDataMode: s.isRealDataMode,
+  }));
+  const addToast = useUiStore((s) => s.addToast);
   const provider = modelProviders.find((item) => item.id === 'custom-api');
   const vendors = provider?.gatewayVendors || [];
   const gatewayStatus = provider?.gatewayStatus ?? (isRealDataMode ? null : 'stopped');

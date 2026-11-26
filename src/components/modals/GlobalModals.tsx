@@ -19,21 +19,32 @@ import {
   Globe,
   Check,
 } from 'lucide-react';
-import { usePlatform, ConfirmDialogState } from '../../context/PlatformContext';
+import {
+  useEvidenceStore,
+  useGoalsStore,
+  useRunsStore,
+  useSettingsStore,
+  useUiStore,
+  type ConfirmDialogState,
+} from '../../stores';
 import { ModuleId } from '../../types/platform';
 
 export const GlobalSearchModal: React.FC = () => {
-  const {
-    isSearchOpen,
-    setIsSearchOpen,
-    navigateToEntity,
-    tasks,
-    workflows,
-    runs,
-    evidenceFiles,
-    agents,
-    conversations,
-  } = usePlatform();
+  const { isSearchOpen, setIsSearchOpen, navigateToEntity } = useUiStore((s) => ({
+    isSearchOpen: s.isSearchOpen,
+    setIsSearchOpen: s.setIsSearchOpen,
+    navigateToEntity: s.navigateToEntity,
+  }));
+  const { tasks, conversations } = useGoalsStore((s) => ({
+    tasks: s.tasks,
+    conversations: s.conversations,
+  }));
+  const { workflows, runs } = useRunsStore((s) => ({
+    workflows: s.workflows,
+    runs: s.runs,
+  }));
+  const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
+  const agents = useSettingsStore((s) => s.agents);
 
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<
@@ -396,21 +407,26 @@ export const GlobalSearchModal: React.FC = () => {
 export { CreateAgentModal } from './CreateAgentModal';
 
 export const ConfirmationDialogModal: React.FC = () => {
-  const {
-    confirmDialog,
-    setConfirmDialog,
-    publishWorkflow,
-    activeWorkflowId,
-    workflows,
-    evidenceFiles,
-    conversations,
-    tasks,
-    terminateRun,
-    activeRunId,
-    removeProject,
-    devSpecsVisible,
-    addToast,
-  } = usePlatform();
+  const { confirmDialog, setConfirmDialog, addToast } = useUiStore((s) => ({
+    confirmDialog: s.confirmDialog,
+    setConfirmDialog: s.setConfirmDialog,
+    addToast: s.addToast,
+  }));
+  const { publishWorkflow, activeWorkflowId, workflows, terminateRun, activeRunId } =
+    useRunsStore((s) => ({
+      publishWorkflow: s.publishWorkflow,
+      activeWorkflowId: s.activeWorkflowId,
+      workflows: s.workflows,
+      terminateRun: s.terminateRun,
+      activeRunId: s.activeRunId,
+    }));
+  const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
+  const { conversations, tasks, removeProject } = useGoalsStore((s) => ({
+    conversations: s.conversations,
+    tasks: s.tasks,
+    removeProject: s.removeProject,
+  }));
+  const devSpecsVisible = useSettingsStore((s) => s.devSpecsVisible);
 
   const cleanupCandidates = evidenceFiles.filter((f) => f.status !== '已核验').slice(0, 3);
   const targetWorkflow = workflows.find((w) => w.id === (confirmDialog.targetId || activeWorkflowId));
@@ -724,7 +740,12 @@ export const ConfirmationDialogModal: React.FC = () => {
 };
 
 export const CreateWorkflowModal: React.FC = () => {
-  const { createWorkflowModal, setCreateWorkflowModal, createWorkflowDraft, addToast } = usePlatform();
+  const { createWorkflowModal, setCreateWorkflowModal, addToast } = useUiStore((s) => ({
+    createWorkflowModal: s.createWorkflowModal,
+    setCreateWorkflowModal: s.setCreateWorkflowModal,
+    addToast: s.addToast,
+  }));
+  const createWorkflowDraft = useRunsStore((s) => s.createWorkflowDraft);
   const [wfName, setWfName] = useState('企业级自动化研发流水线');
   const [wfDesc, setWfDesc] = useState('包含静态代码检查、前后端联调测试、人工审批及生产部署存证。');
   const [aiPrompt, setAiPrompt] = useState('根据客服系统的微服务架构，生成一个包含断网恢复测试与安全审批的 CI/CD 流程');
@@ -933,7 +954,10 @@ const ToastCard: React.FC<ToastCardProps> = ({ id, title, description, type, onD
 };
 
 export const ToastContainer: React.FC = () => {
-  const { toasts, removeToast } = usePlatform();
+  const { toasts, removeToast } = useUiStore((s) => ({
+    toasts: s.toasts,
+    removeToast: s.removeToast,
+  }));
   if (toasts.length === 0) return null;
 
   return (

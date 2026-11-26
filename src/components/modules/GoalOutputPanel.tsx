@@ -23,7 +23,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useEvidenceStore, useGoalsStore, useUiStore } from '../../stores';
 import { AgentRun, EvidenceFile, TaskNode } from '../../types/platform';
 import {
   GoalChangeFileItem,
@@ -155,15 +155,24 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
 }) => {
   const {
     evidenceFiles,
-    conversations,
     registerOutputEvidence,
     verifyEvidence,
     deleteEvidenceFile,
-    navigateTo,
-    navigateToEntity,
-    resolveBlockerTask,
-    addToast,
-  } = usePlatform();
+  } = useEvidenceStore((s) => ({
+    evidenceFiles: s.evidenceFiles,
+    registerOutputEvidence: s.registerOutputEvidence,
+    verifyEvidence: s.verifyEvidence,
+    deleteEvidenceFile: s.deleteEvidenceFile,
+  }));
+  const { conversations, resolveBlockerTask } = useGoalsStore((s) => ({
+    conversations: s.conversations,
+    resolveBlockerTask: s.resolveBlockerTask,
+  }));
+  const { navigateTo, navigateToEntity, addToast } = useUiStore((s) => ({
+    navigateTo: s.navigateTo,
+    navigateToEntity: s.navigateToEntity,
+    addToast: s.addToast,
+  }));
 
   const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
   const [sourceWrap, setSourceWrap] = useState<boolean>(false);

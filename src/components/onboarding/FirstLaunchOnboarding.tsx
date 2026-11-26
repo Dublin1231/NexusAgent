@@ -10,7 +10,7 @@ import {
   Sparkles,
   Wallet,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useBudgetStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
 import { LocalFolderModal } from '../modals/LocalFolderModal';
 import { AgentIcon } from '../common/AgentIcon';
 import { middleTruncatePath } from '../../utils/workbenchHelpers';
@@ -21,14 +21,29 @@ export const FirstLaunchOnboarding: React.FC = () => {
   const {
     showOnboarding,
     completeOnboarding,
+    addToast,
+  } = useUiStore((s) => ({
+    showOnboarding: s.showOnboarding,
+    completeOnboarding: s.completeOnboarding,
+    addToast: s.addToast,
+  }));
+  const {
     modelProviders,
     updateModelProvider,
     addModelProvider,
-    projects,
+  } = useSettingsStore((s) => ({
+    modelProviders: s.modelProviders,
+    updateModelProvider: s.updateModelProvider,
+    addModelProvider: s.addModelProvider,
+  }));
+  const projects = useGoalsStore((s) => s.projects);
+  const {
     dailyBudgetRmb,
     setDailyBudgetRmb,
-    addToast,
-  } = usePlatform();
+  } = useBudgetStore((s) => ({
+    dailyBudgetRmb: s.dailyBudgetRmb,
+    setDailyBudgetRmb: s.setDailyBudgetRmb,
+  }));
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [showMoreAgents, setShowMoreAgents] = useState(false);

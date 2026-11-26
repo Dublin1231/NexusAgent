@@ -12,7 +12,7 @@ import {
   AlertCircle,
   Camera,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useSettingsStore, useUiStore } from '../../stores';
 import { AvatarPickerModal } from './AvatarPickerModal';
 
 interface RuntimeOption {
@@ -198,7 +198,11 @@ const ROLE_TEMPLATES = [
 ];
 
 export const CreateAgentModal: React.FC = () => {
-  const { isCreateAgentOpen, setIsCreateAgentOpen, createAgent } = usePlatform();
+  const { isCreateAgentOpen, setIsCreateAgentOpen } = useUiStore((s) => ({
+    isCreateAgentOpen: s.isCreateAgentOpen,
+    setIsCreateAgentOpen: s.setIsCreateAgentOpen,
+  }));
+  const createAgent = useSettingsStore((s) => s.createAgent);
 
   // 1: 选择运行时, 2: 配置模型, 3: 创建 Agent
   const [step, setStep] = useState<1 | 2 | 3>(1);

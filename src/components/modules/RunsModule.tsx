@@ -20,7 +20,7 @@ import {
   Activity,
   PanelRight,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useBudgetStore, useRunsStore, useSettingsStore, useUiStore } from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { EmptyState } from '../common/StateViews';
 import { CustomSelect } from '../common/CustomSelect';
@@ -66,15 +66,32 @@ export const RunsModule: React.FC = () => {
     togglePauseRun,
     sendRunInstruction,
     saveRunStepAsEvidence,
+  } = useRunsStore((s) => ({
+    runs: s.runs,
+    activeRunId: s.activeRunId,
+    setActiveRunId: s.setActiveRunId,
+    togglePauseRun: s.togglePauseRun,
+    sendRunInstruction: s.sendRunInstruction,
+    saveRunStepAsEvidence: s.saveRunStepAsEvidence,
+  }));
+  const isBudgetPaused = useBudgetStore((s) => s.isBudgetPaused);
+  const { devSpecsVisible, executors } = useSettingsStore((s) => ({
+    devSpecsVisible: s.devSpecsVisible,
+    executors: s.executors,
+  }));
+  const {
     navigateToEntity,
     navigationFocus,
     clearNavigationFocus,
     setConfirmDialog,
-    isBudgetPaused,
-    devSpecsVisible,
-    executors,
     addToast,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    navigateToEntity: s.navigateToEntity,
+    navigationFocus: s.navigationFocus,
+    clearNavigationFocus: s.clearNavigationFocus,
+    setConfirmDialog: s.setConfirmDialog,
+    addToast: s.addToast,
+  }));
 
   const [highlightedRunId, setHighlightedRunId] = useState<string | null>(null);
 

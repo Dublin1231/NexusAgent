@@ -39,7 +39,7 @@ import {
   Webhook,
   X,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useBudgetStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
 import {
   ExecutorConfig,
   ExecutorPermission,
@@ -89,20 +89,7 @@ export const SettingsModule: React.FC = () => {
   const {
     activeSettingsTab,
     setActiveSettingsTab,
-    returnFromSettings,
-    themePreference,
-    setThemePreference,
-    appearanceTheme,
-    setAppearanceTheme,
-    fontPreset,
-    setFontPreset,
-    dailyBudgetRmb,
-    setDailyBudgetRmb,
-    dailyUsedRmb,
     isRealDataMode,
-    projects,
-    currentProject,
-    setActiveProjectId,
     modelProviders,
     updateModelProvider,
     addModelProvider,
@@ -113,20 +100,82 @@ export const SettingsModule: React.FC = () => {
     deleteExecutor,
     modelOrchestration,
     setModelOrchestration,
+    devSpecsVisible,
+    setDevSpecsVisible,
+  } = useSettingsStore((s) => ({
+    activeSettingsTab: s.activeSettingsTab,
+    setActiveSettingsTab: s.setActiveSettingsTab,
+    isRealDataMode: s.isRealDataMode,
+    modelProviders: s.modelProviders,
+    updateModelProvider: s.updateModelProvider,
+    addModelProvider: s.addModelProvider,
+    removeModelProvider: s.removeModelProvider,
+    executors: s.executors,
+    addExecutor: s.addExecutor,
+    updateExecutor: s.updateExecutor,
+    deleteExecutor: s.deleteExecutor,
+    modelOrchestration: s.modelOrchestration,
+    setModelOrchestration: s.setModelOrchestration,
+    devSpecsVisible: s.devSpecsVisible,
+    setDevSpecsVisible: s.setDevSpecsVisible,
+  }));
+  const {
+    dailyBudgetRmb,
+    setDailyBudgetRmb,
+    dailyUsedRmb,
+  } = useBudgetStore((s) => ({
+    dailyBudgetRmb: s.dailyBudgetRmb,
+    setDailyBudgetRmb: s.setDailyBudgetRmb,
+    dailyUsedRmb: s.dailyUsedRmb,
+  }));
+  const {
+    projects,
+    currentProject,
+    setActiveProjectId,
     goalDivisionMode,
     setGoalDivisionMode,
+  } = useGoalsStore((s) => ({
+    projects: s.projects,
+    currentProject: s.currentProject,
+    setActiveProjectId: s.setActiveProjectId,
+    goalDivisionMode: s.goalDivisionMode,
+    setGoalDivisionMode: s.setGoalDivisionMode,
+  }));
+  const {
+    returnFromSettings,
+    themePreference,
+    setThemePreference,
+    appearanceTheme,
+    setAppearanceTheme,
+    fontPreset,
+    setFontPreset,
     reopenOnboarding,
     navigateToEntity,
     navigationFocus,
     clearNavigationFocus,
     setConfirmDialog,
     addToast,
-    devSpecsVisible,
-    setDevSpecsVisible,
     currentUser,
     userAvatar,
     setIsUserProfileOpen,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    returnFromSettings: s.returnFromSettings,
+    themePreference: s.themePreference,
+    setThemePreference: s.setThemePreference,
+    appearanceTheme: s.appearanceTheme,
+    setAppearanceTheme: s.setAppearanceTheme,
+    fontPreset: s.fontPreset,
+    setFontPreset: s.setFontPreset,
+    reopenOnboarding: s.reopenOnboarding,
+    navigateToEntity: s.navigateToEntity,
+    navigationFocus: s.navigationFocus,
+    clearNavigationFocus: s.clearNavigationFocus,
+    setConfirmDialog: s.setConfirmDialog,
+    addToast: s.addToast,
+    currentUser: s.currentUser,
+    userAvatar: s.userAvatar,
+    setIsUserProfileOpen: s.setIsUserProfileOpen,
+  }));
 
   useEffect(() => {
     if (navigationFocus?.type !== 'settingsTab' || !navigationFocus.id) return;

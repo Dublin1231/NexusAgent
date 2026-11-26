@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useEvidenceStore, useGoalsStore, useUiStore } from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { EmptyState } from '../common/StateViews';
 import { EvidenceFile } from '../../types/platform';
@@ -61,18 +61,33 @@ type EvidenceShellTab = TabbedRightPanelTabItem & {
 export const FilesModule: React.FC = () => {
   const {
     evidenceFiles,
-    conversations,
     activeEvidenceId,
     setActiveEvidenceId,
     verifyEvidence,
     addEvidenceFile,
     deleteEvidenceFile,
+  } = useEvidenceStore((s) => ({
+    evidenceFiles: s.evidenceFiles,
+    activeEvidenceId: s.activeEvidenceId,
+    setActiveEvidenceId: s.setActiveEvidenceId,
+    verifyEvidence: s.verifyEvidence,
+    addEvidenceFile: s.addEvidenceFile,
+    deleteEvidenceFile: s.deleteEvidenceFile,
+  }));
+  const conversations = useGoalsStore((s) => s.conversations);
+  const {
     navigateToEntity,
     navigationFocus,
     clearNavigationFocus,
     setConfirmDialog,
     addToast,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    navigateToEntity: s.navigateToEntity,
+    navigationFocus: s.navigationFocus,
+    clearNavigationFocus: s.clearNavigationFocus,
+    setConfirmDialog: s.setConfirmDialog,
+    addToast: s.addToast,
+  }));
 
   const [highlightedEvidenceId, setHighlightedEvidenceId] = useState<string | null>(null);
   const [sidebarView, setSidebarView] = useState<string>('all');

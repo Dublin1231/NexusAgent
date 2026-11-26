@@ -13,7 +13,7 @@ import {
   Users,
   ArrowLeft,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useUiStore } from '../../stores';
 import { CustomSelect } from '../common/CustomSelect';
 import { BrandLogo } from '../common/BrandLogo';
 import { generateNotionistAvatar } from '../../utils/avatarGenerator';
@@ -371,7 +371,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isStandalone = false }) =>
     login,
     register,
     addToast,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    isAuthModalOpen: s.isAuthModalOpen,
+    setIsAuthModalOpen: s.setIsAuthModalOpen,
+    authModalMode: s.authModalMode,
+    setAuthModalMode: s.setAuthModalMode,
+    currentUser: s.currentUser,
+    setUserAvatar: s.setUserAvatar,
+    login: s.login,
+    register: s.register,
+    addToast: s.addToast,
+  }));
 
   const [email, setEmail] = useState('founder@nexus-agent.dev');
   const [password, setPassword] = useState('••••••••••••');

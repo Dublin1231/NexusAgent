@@ -34,7 +34,7 @@ import {
   Zap,
   Camera,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import { useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
 import { ProjectTopBar, SystemStateViewport } from '../layout/ProjectTopBar';
 import { AgentTabId, AgentConfig, AgentToolConfig } from '../../types/platform';
 import { MarkdownView } from '../common/MarkdownView';
@@ -65,13 +65,31 @@ export const AgentsModule: React.FC = () => {
     setAgentSubView,
     updateAgent,
     runAgentEvaluation,
+  } = useSettingsStore((s) => ({
+    agents: s.agents,
+    activeAgentId: s.activeAgentId,
+    setActiveAgentId: s.setActiveAgentId,
+    activeAgentTab: s.activeAgentTab,
+    setActiveAgentTab: s.setActiveAgentTab,
+    agentSubView: s.agentSubView,
+    setAgentSubView: s.setAgentSubView,
+    updateAgent: s.updateAgent,
+    runAgentEvaluation: s.runAgentEvaluation,
+  }));
+  const createNewConversation = useGoalsStore((s) => s.createNewConversation);
+  const {
     setIsCreateAgentOpen,
     setConfirmDialog,
     navigateToEntity,
-    createNewConversation,
     systemStateMode,
     addToast,
-  } = usePlatform();
+  } = useUiStore((s) => ({
+    setIsCreateAgentOpen: s.setIsCreateAgentOpen,
+    setConfirmDialog: s.setConfirmDialog,
+    navigateToEntity: s.navigateToEntity,
+    systemStateMode: s.systemStateMode,
+    addToast: s.addToast,
+  }));
 
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [toolSearch, setToolSearch] = useState('');

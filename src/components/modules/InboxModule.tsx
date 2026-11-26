@@ -15,7 +15,14 @@ import {
   Coins,
   Send,
 } from 'lucide-react';
-import { usePlatform } from '../../context/PlatformContext';
+import {
+  useBudgetStore,
+  useEvidenceStore,
+  useGoalsStore,
+  useInboxStore,
+  useRunsStore,
+  useUiStore,
+} from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { buildInboxSummary, selectPendingDecisionItems } from '../../utils/soloCompanyHelpers';
 
@@ -35,27 +42,38 @@ interface UnifiedDecisionItem {
 }
 
 export const InboxModule: React.FC = () => {
-  const {
-    approvals,
-    handleApprovalAction,
-    resubmitApproval,
-    runs,
-    togglePauseRun,
-    sendRunInstruction,
-    terminateRun,
-    tasks,
-    resolveBlockerTask,
-    advanceTaskStatus,
-    workflows,
-    publishWorkflow,
-    evidenceFiles,
-    verifyEvidence,
-    navigateToEntity,
-    setActiveModule,
-    dailyUsedRmb,
-    dailyBudgetRmb,
-    currentUser,
-  } = usePlatform();
+  const { approvals, handleApprovalAction, resubmitApproval } = useInboxStore((s) => ({
+    approvals: s.approvals,
+    handleApprovalAction: s.handleApprovalAction,
+    resubmitApproval: s.resubmitApproval,
+  }));
+  const { runs, togglePauseRun, sendRunInstruction, terminateRun, workflows, publishWorkflow } =
+    useRunsStore((s) => ({
+      runs: s.runs,
+      togglePauseRun: s.togglePauseRun,
+      sendRunInstruction: s.sendRunInstruction,
+      terminateRun: s.terminateRun,
+      workflows: s.workflows,
+      publishWorkflow: s.publishWorkflow,
+    }));
+  const { tasks, resolveBlockerTask, advanceTaskStatus } = useGoalsStore((s) => ({
+    tasks: s.tasks,
+    resolveBlockerTask: s.resolveBlockerTask,
+    advanceTaskStatus: s.advanceTaskStatus,
+  }));
+  const { evidenceFiles, verifyEvidence } = useEvidenceStore((s) => ({
+    evidenceFiles: s.evidenceFiles,
+    verifyEvidence: s.verifyEvidence,
+  }));
+  const { dailyUsedRmb, dailyBudgetRmb } = useBudgetStore((s) => ({
+    dailyUsedRmb: s.dailyUsedRmb,
+    dailyBudgetRmb: s.dailyBudgetRmb,
+  }));
+  const { navigateToEntity, setActiveModule, currentUser } = useUiStore((s) => ({
+    navigateToEntity: s.navigateToEntity,
+    setActiveModule: s.setActiveModule,
+    currentUser: s.currentUser,
+  }));
 
   const [filterTab, setFilterTab] = useState<InboxFilterTab>('all');
   const [selectedUid, setSelectedUid] = useState<string>('');
