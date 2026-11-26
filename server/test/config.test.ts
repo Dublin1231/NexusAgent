@@ -55,3 +55,18 @@ test('NEXUS_SQLITE_DRIVER 只接受已知取值', () => {
   assert.throws(() => loadServerConfig({ NEXUS_SQLITE_DRIVER: 'mysql' }), ConfigError);
   assert.equal(loadServerConfig({ NEXUS_SQLITE_DRIVER: 'node:sqlite' }).sqliteDriver, 'node:sqlite');
 });
+
+test('NEXUS_ALLOWED_ROOTS：real 模式未设置时默认取主目录（BE-101）', () => {
+  const home = path.resolve('/home/tester');
+  const real = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
+  assert.deepEqual(loadServerConfig(real, home).allowedRoots, [home]);
+  assert.deepEqual(loadServerConfig({ ...real, NEXUS_ALLOWED_ROOTS: ' , ' }, home).allowedRoots, [home]);
+  assert.deepEqual(
+    loadServerConfig({ ...real, NEXUS_ALLOWED_ROOTS: 'D:\\work, E:\\repos ' }, home).allowedRoots,
+    ['D:\\work', 'E:\\repos']
+  );
+});
+
+test('NEXUS_ALLOWED_ROOTS：demo 模式未设置时不限制（BE-101）', () => {
+  assert.equal(loadServerConfig({}, '/home/tester').allowedRoots, undefined);
+});
