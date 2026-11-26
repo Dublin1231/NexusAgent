@@ -155,6 +155,27 @@ export interface ScopeAclCleanupOptions {
   env?: Record<string, string | undefined>;
 }
 
+export interface OrphanSidCandidate {
+  targetPath: string;
+  sid: string;
+  aceType: number;
+  aceFlags: number;
+  accessMask: number;
+  accessMaskHex: string;
+  lsaStatus: string;
+}
+
+export interface ScanOrphanSidsOptions {
+  targetPaths?: string[];
+  dataDir?: string;
+  includeTemp?: boolean;
+  tempDir?: string;
+  baselineSids?: string[];
+  baselineSddl?: string;
+  runner?: Win32AclRunner;
+  env?: Record<string, string | undefined>;
+}
+
 export class AclCleanupError extends Error {
   readonly step: 'validate' | 'backup' | 'remove' | 'verify';
   readonly targetPath: string;
@@ -932,4 +953,88 @@ export function cleanupScopeAcl(options: ScopeAclCleanupOptions = {}): CleanupTa
     );
   }
   return results;
+}
+
+/**
+ * 扫描目标范围内「显式、非继承、LookupAccountSid 返回 1332（none_mapped）、
+ * 格式为能力 SID 候选、且不在基线集合与当前用户 SID 内」的孤儿 ACE 候选。
+ * 仅只读扫描与列清单，不做任何写操作。
+ */
+export function scanOrphanCapabilitySids(
+  options: ScanOrphanSidsOptions = {}
+): OrphanSidCandidate[] {
+  const env = options.env ?? process.env;
+  if (process.platform !== 'win32' && !options.runner) {
+    return [];
+  }
+
+  const dataDir = options.dataDir ? path.resolve(options.dataDir) : resolveDataDir(env);
+  const ledger = readSandboxSidLedger(dataDir, env);
+  const runner = options.runner ?? createDefaultWin32AclRunner();
+
+  const rawPaths: string[] = [
+    ...(options.targetPaths ?? []),
+    ...ledger.entries.map((e) => e.targetPath),
+  ];
+  if (options.includeTemp ?? true) {
+    const tempDir = options.tempDir ?? env.TEMP ?? env.TMP ?? os.tmpdir();
+    if (tempDir) rawPaths.push(tempDir);
+  }
+
+  const seenPaths = new Set<string>();
+  const candidates: OrphanSidCandidate[] = [];
+
+  for (const rawPath of rawPaths) {
+    if (!rawPath || !rawPath.trim()) continue;
+    const canonical = path.win32.resolve(rawPath);
+    const norm = normalizeWinPath(canonical);
+    if (seenPaths.has(norm)) continue;
+    seenPaths.add(norm);
+
+    if (isProtectedOrNeverTouchPath(canonical, env)) continue;
+    if (!fs.existsSync(canonical)) continue;
+
+    const inspection = runner.inspect(canonical);
+    const ledgerMatches = ledger.entries.filter((e) => normalizeWinPath(e.targetPath) === norm);
+    const baselineSet = new Set<string>();
+    for (const s of options.baselineSids ?? []) {
+      if (s && s.trim()) baselineSet.add(s.trim().toUpperCase());
+    }
+    if (options.baselineSddl) {
+      for (const s of extractCapabilitySidsFromSddl(options.baselineSddl)) {
+        baselineSet.add(s.toUpperCase());
+      }
+    }
+    for (const entry of ledgerMatches) {
+      for (const s of entry.baselineSids) {
+        if (s && s.trim()) baselineSet.add(s.trim().toUpperCase());
+      }
+      if (entry.baselineSddl) {
+        for (const s of extractCapabilitySidsFromSddl(entry.baselineSddl)) {
+          baselineSet.add(s.toUpperCase());
+        }
+      }
+    }
+    if (inspection.currentUserSid) {
+      baselineSet.add(inspection.currentUserSid.trim().toUpperCase());
+    }
+
+    for (const ace of inspection.aces) {
+      if (ace.isInherited || !ace.sid) continue;
+      if (ace.lsaStatus !== 'none_mapped') continue;
+      if (!isCapabilitySidCandidate(ace.sid)) continue;
+      if (baselineSet.has(ace.sid.toUpperCase())) continue;
+      candidates.push({
+        targetPath: canonical,
+        sid: ace.sid,
+        aceType: ace.aceType,
+        aceFlags: ace.aceFlags,
+        accessMask: ace.accessMask,
+        accessMaskHex: `0x${(ace.accessMask >>> 0).toString(16)}`,
+        lsaStatus: ace.lsaStatus,
+      });
+    }
+  }
+
+  return candidates;
 }

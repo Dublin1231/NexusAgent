@@ -10,8 +10,11 @@ param(
     [string]$TempDir = $(if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }),
     [string[]]$TargetSid = @(),
     [string[]]$TargetPath = @(),
+    [string[]]$BaselineSid = @(),
     [string]$Win32AclScriptPath = '',
     [switch]$IncludeTempRoot,
+    [switch]$ConfirmOrphanSids,
+    [string[]]$ConfirmedOrphanSid = @(),
     [switch]$DryRun
 )
 
@@ -43,6 +46,20 @@ function Test-CapabilitySidCandidate {
         return ([int64]$Matches[1]) -ge 1000
     }
     return $false
+}
+
+function Get-CapabilitySidsFromSddl {
+    param([string]$Sddl)
+    if ([string]::IsNullOrWhiteSpace($Sddl)) { return @() }
+    $matches = [regex]::Matches($Sddl, 'S-1-(?:5-21-\d+-\d+-\d+-\d+|15-3-\d+(?:-\d+)*)')
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($m in $matches) {
+        if ((Test-CapabilitySidCandidate $m.Value) -and $seen.Add($m.Value)) {
+            $out.Add($m.Value)
+        }
+    }
+    return ,$out.ToArray()
 }
 
 function Test-ProtectedPath {
@@ -169,30 +186,180 @@ function Add-WorkItem {
     })
 }
 
-$globalCliSids = @($TargetSid | Where-Object { Test-CapabilitySidCandidate $_ } | Select-Object -Unique)
-$ledgerAllSids = @()
-if ($null -ne $ledger -and $null -ne $ledger.entries) {
-    foreach ($entry in $ledger.entries) {
-        $entrySids = @($entry.sids) + $globalCliSids
-        $entryBase = @($entry.baselineSids)
-        $reason = switch ($entry.scope) {
-            'worktree' { 'worktree-reclaim' }
-            'managed' { 'managed-cleanup' }
-            default { 'temp-fallback' }
+if ($ConfirmOrphanSids) {
+    $scanPaths = New-Object System.Collections.Generic.List[string]
+    $scanSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $addScanPath = {
+        param([string]$P)
+        if ([string]::IsNullOrWhiteSpace($P)) { return }
+        $full = [System.IO.Path]::GetFullPath($P).TrimEnd('\', '/')
+        if (-not $full) { return }
+        if ($scanSeen.Add($full)) { $scanPaths.Add($full) }
+    }
+
+    if ($null -ne $ledger -and $null -ne $ledger.entries) {
+        foreach ($entry in $ledger.entries) { & $addScanPath ([string]$entry.targetPath) }
+    }
+    foreach ($tp in $TargetPath) { & $addScanPath $tp }
+
+    $wtRoot = Join-Path $resolvedDataDir 'worktrees'
+    if (Test-Path -LiteralPath $wtRoot) {
+        foreach ($projDir in (Get-ChildItem -LiteralPath $wtRoot -Directory -ErrorAction SilentlyContinue)) {
+            foreach ($wtDir in (Get-ChildItem -LiteralPath $projDir.FullName -Directory -ErrorAction SilentlyContinue)) {
+                & $addScanPath $wtDir.FullName
+                $wtGit = Join-Path $wtDir.FullName '.git'
+                if (Test-Path -LiteralPath $wtGit) { & $addScanPath $wtGit }
+            }
         }
-        Add-WorkItem -P ([string]$entry.targetPath) -Sids $entrySids -BaseSids $entryBase -Reason $reason
-        $ledgerAllSids += @($entry.sids)
+    }
+    if (Test-Path -LiteralPath $resolvedDataDir) {
+        foreach ($managed in (Get-ChildItem -LiteralPath $resolvedDataDir -Directory -Filter 'codex-home*' -ErrorAction SilentlyContinue)) {
+            & $addScanPath $managed.FullName
+        }
+    }
+    if ($TempDir) { & $addScanPath $TempDir }
+
+    $orphanCandidates = New-Object System.Collections.Generic.List[object]
+    $ledgerBaseByPath = @{}
+    if ($null -ne $ledger -and $null -ne $ledger.entries) {
+        foreach ($entry in $ledger.entries) {
+            $k = [System.IO.Path]::GetFullPath([string]$entry.targetPath).TrimEnd('\', '/').ToLowerInvariant()
+            if (-not $ledgerBaseByPath.ContainsKey($k)) {
+                $ledgerBaseByPath[$k] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            }
+            foreach ($b in @($entry.baselineSids)) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$b)) { [void]$ledgerBaseByPath[$k].Add([string]$b) }
+            }
+            if ($entry.baselineSddl) {
+                foreach ($b in (Get-CapabilitySidsFromSddl ([string]$entry.baselineSddl))) {
+                    [void]$ledgerBaseByPath[$k].Add($b)
+                }
+            }
+        }
+    }
+
+    foreach ($sp in $scanPaths) {
+        if (Test-ProtectedPath $sp) { continue }
+        if (-not (Test-Path -LiteralPath $sp)) { continue }
+        $insp = Invoke-Win32Acl -Action 'inspect' -Target $sp
+        $baseSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($b in $BaselineSid) {
+            if (-not [string]::IsNullOrWhiteSpace($b)) { [void]$baseSet.Add($b.Trim()) }
+        }
+        $k = $sp.ToLowerInvariant()
+        if ($ledgerBaseByPath.ContainsKey($k)) {
+            foreach ($b in $ledgerBaseByPath[$k]) { [void]$baseSet.Add($b) }
+        }
+        if ($insp.currentUserSid) { [void]$baseSet.Add([string]$insp.currentUserSid) }
+
+        foreach ($ace in @($insp.aces)) {
+            if ([bool]$ace.isInherited) { continue }
+            if ($ace.lsaStatus -ne 'none_mapped') { continue }
+            if (-not $ace.sid -or -not (Test-CapabilitySidCandidate ([string]$ace.sid))) { continue }
+            if ($baseSet.Contains([string]$ace.sid)) { continue }
+            $maskU32 = [uint32]$ace.accessMask
+            $orphanCandidates.Add([PSCustomObject]@{
+                targetPath = $sp
+                sid = [string]$ace.sid
+                aceType = [int]$ace.aceType
+                aceFlags = [int]$ace.aceFlags
+                accessMask = $maskU32
+                accessMaskHex = ('0x{0:x}' -f $maskU32)
+                lsaStatus = [string]$ace.lsaStatus
+            })
+        }
+    }
+
+    if ($orphanCandidates.Count -eq 0) {
+        [PSCustomObject]@{
+            status = 'no_orphan_sids'
+            confirmed = $false
+            dataDir = $resolvedDataDir
+            orphanCandidates = @()
+            results = @()
+        } | ConvertTo-Json -Depth 6 -Compress
+        exit 0
+    }
+
+    [Console]::Error.WriteLine('[BE-310b] Discovered orphan capability SID ACE candidates (explicit, non-inherited, 1332 none_mapped):')
+    foreach ($c in $orphanCandidates) {
+        [Console]::Error.WriteLine(("  path={0} | sid={1} | mask={2} ({3}) | aceType={4}" -f $c.targetPath, $c.sid, $c.accessMaskHex, $c.accessMask, $c.aceType))
+    }
+
+    $confirmedSidSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $isConfirmed = $false
+    if (-not $DryRun) {
+        if ($ConfirmedOrphanSid.Count -gt 0) {
+            foreach ($cs in $ConfirmedOrphanSid) {
+                if (Test-CapabilitySidCandidate $cs) { [void]$confirmedSidSet.Add($cs.Trim()) }
+            }
+            $isConfirmed = $confirmedSidSet.Count -gt 0
+        } elseif (-not [Console]::IsInputRedirected -and [Environment]::UserInteractive) {
+            [Console]::Error.Write("Confirm removal of listed orphan SID ACE(s)? [y/N] (default N = list only, no deletion): ")
+            $reply = [Console]::ReadLine()
+            if ($reply -and ($reply.Trim() -match '^(y|yes)$')) {
+                foreach ($c in $orphanCandidates) { [void]$confirmedSidSet.Add([string]$c.sid) }
+                $isConfirmed = $true
+            }
+        }
+    }
+
+    if (-not $isConfirmed) {
+        [PSCustomObject]@{
+            status = 'orphan_list_only'
+            confirmed = $false
+            dataDir = $resolvedDataDir
+            orphanCandidates = @($orphanCandidates.ToArray())
+            results = @()
+        } | ConvertTo-Json -Depth 6 -Compress
+        exit 0
+    }
+
+    $byPath = @{}
+    foreach ($c in $orphanCandidates) {
+        if (-not $confirmedSidSet.Contains([string]$c.sid)) { continue }
+        if (-not $byPath.ContainsKey($c.targetPath)) {
+            $byPath[$c.targetPath] = [System.Collections.Generic.List[string]]::new()
+        }
+        if (-not $byPath[$c.targetPath].Contains([string]$c.sid)) {
+            $byPath[$c.targetPath].Add([string]$c.sid)
+        }
+    }
+    foreach ($kv in $byPath.GetEnumerator()) {
+        $r = if ($TempDir -and $kv.Key.Equals([System.IO.Path]::GetFullPath($TempDir).TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) { 'temp-fallback' } else { 'uninstall' }
+        $baseList = @($BaselineSid)
+        $k = $kv.Key.ToLowerInvariant()
+        if ($ledgerBaseByPath.ContainsKey($k)) { $baseList += @($ledgerBaseByPath[$k]) }
+        Add-WorkItem -P $kv.Key -Sids $kv.Value.ToArray() -BaseSids $baseList -Reason $r
     }
 }
 
-foreach ($tp in $TargetPath) {
-    Add-WorkItem -P $tp -Sids ($globalCliSids + $ledgerAllSids) -BaseSids @() -Reason 'uninstall'
-}
+$globalCliSids = @($TargetSid | Where-Object { Test-CapabilitySidCandidate $_ } | Select-Object -Unique)
+if (-not $ConfirmOrphanSids) {
+    $ledgerAllSids = @()
+    if ($null -ne $ledger -and $null -ne $ledger.entries) {
+        foreach ($entry in $ledger.entries) {
+            $entrySids = @($entry.sids) + $globalCliSids
+            $entryBase = @($entry.baselineSids)
+            $reason = switch ($entry.scope) {
+                'worktree' { 'worktree-reclaim' }
+                'managed' { 'managed-cleanup' }
+                default { 'temp-fallback' }
+            }
+            Add-WorkItem -P ([string]$entry.targetPath) -Sids $entrySids -BaseSids $entryBase -Reason $reason
+            $ledgerAllSids += @($entry.sids)
+        }
+    }
 
-if ($IncludeTempRoot -and $TempDir) {
-    $allSids = @($globalCliSids + $ledgerAllSids | Where-Object { Test-CapabilitySidCandidate $_ } | Select-Object -Unique)
-    if ($allSids.Count -gt 0) {
-        Add-WorkItem -P $TempDir -Sids $allSids -BaseSids @() -Reason 'temp-fallback'
+    foreach ($tp in $TargetPath) {
+        Add-WorkItem -P $tp -Sids ($globalCliSids + $ledgerAllSids) -BaseSids $BaselineSid -Reason 'uninstall'
+    }
+
+    if ($IncludeTempRoot -and $TempDir) {
+        $allSids = @($globalCliSids + $ledgerAllSids | Where-Object { Test-CapabilitySidCandidate $_ } | Select-Object -Unique)
+        if ($allSids.Count -gt 0) {
+            Add-WorkItem -P $TempDir -Sids $allSids -BaseSids $BaselineSid -Reason 'temp-fallback'
+        }
     }
 }
 

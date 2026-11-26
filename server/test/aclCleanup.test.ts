@@ -18,6 +18,7 @@ import {
   recordSandboxSid,
   resolveAclBackupDir,
   resolveAuthorizedRemovalSids,
+  scanOrphanCapabilitySids,
   verifyRemainingAclMatchesBackup,
   type AceEntry,
   type AclInspection,
@@ -465,6 +466,200 @@ test('Windows 本机集成：%TEMP% 探测目录与 APP-604 卸载脚本端到�
     assert.ok(rerun.every((r) => r.status === 'no_op' && r.verified));
   } finally {
     fs.rmSync(probeDir, { recursive: true, force: true });
+    fs.rmSync(tmpDataRoot, { recursive: true, force: true });
+  }
+});
+
+test('Windows 本机集成：卸载脚本 -ConfirmOrphanSids 默认只列出不删除，确认后才按 3 步原子清理', { skip: process.platform !== 'win32' }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-be310b-orphan-'));
+  const fakeTemp = path.join(tmpRoot, 'temp-root');
+  const fakeChild = path.join(fakeTemp, 'child-dir');
+  const dataDir = path.join(tmpRoot, 'data');
+  fs.mkdirSync(fakeChild, { recursive: true });
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const orphanSid = 'S-1-5-21-3555555555-3666666666-3777777777-887766';
+  const baselineSid = 'S-1-5-21-3555555555-3666666666-3777777777-112233';
+
+  try {
+    addSyntheticSandboxAce(fakeTemp, baselineSid, { allowModify: true });
+    addSyntheticSandboxAce(fakeTemp, orphanSid, { allowModify: true });
+    const poisoned = captureAclState(fakeTemp);
+
+    // scanOrphanCapabilitySids 应只列出显式、1332、能力 SID 且不在基线集合中的 ACE
+    const scanned = scanOrphanCapabilitySids({
+      targetPaths: [fakeTemp, fakeChild],
+      includeTemp: false,
+      dataDir,
+      baselineSids: [baselineSid],
+    });
+    assert.equal(scanned.length, 1);
+    assert.equal(scanned[0].targetPath, fakeTemp);
+    assert.equal(scanned[0].sid, orphanSid);
+    assert.equal(scanned[0].accessMaskHex, '0x1301bf');
+
+    // 1) 不带 -ConfirmOrphanSids 且无账本记录：绝不删除任何 ACE
+    const defaultRunRaw = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', UNINSTALL_SCRIPT, '-DataDir', dataDir, '-TempDir', fakeTemp, '-IncludeTempRoot'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    );
+    const defaultRun = JSON.parse(defaultRunRaw.trim()) as { status: string };
+    assert.equal(defaultRun.status, 'no_recorded_targets');
+    assert.equal(captureAclState(fakeTemp).sddl, poisoned.sddl);
+
+    // 2) 带 -ConfirmOrphanSids 但未确认（默认只列出）：只输出清单，不删除任何 ACE
+    const listOnlyRaw = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        UNINSTALL_SCRIPT,
+        '-DataDir',
+        dataDir,
+        '-TempDir',
+        fakeTemp,
+        '-BaselineSid',
+        baselineSid,
+        '-ConfirmOrphanSids',
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    );
+    const listOnly = JSON.parse(listOnlyRaw.trim()) as {
+      status: string;
+      confirmed: boolean;
+      orphanCandidates: Array<{ targetPath: string; sid: string; accessMaskHex: string }>;
+      results: unknown[];
+    };
+    assert.equal(listOnly.status, 'orphan_list_only');
+    assert.equal(listOnly.confirmed, false);
+    assert.equal(listOnly.results.length, 0);
+    assert.equal(listOnly.orphanCandidates.length, 1);
+    assert.equal(listOnly.orphanCandidates[0].sid, orphanSid);
+    assert.equal(listOnly.orphanCandidates[0].accessMaskHex, '0x1301bf');
+    assert.equal(captureAclState(fakeTemp).sddl, poisoned.sddl);
+
+    // 3) 显式确认后执行：仅删除确认的孤儿 SID，基线 SID 与其余 ACE 完好无损
+    const confirmedRaw = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        UNINSTALL_SCRIPT,
+        '-DataDir',
+        dataDir,
+        '-TempDir',
+        fakeTemp,
+        '-BaselineSid',
+        baselineSid,
+        '-ConfirmOrphanSids',
+        '-ConfirmedOrphanSid',
+        orphanSid,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    );
+    const confirmed = JSON.parse(confirmedRaw.trim()) as {
+      status: string;
+      results: Array<{ targetPath: string; status: string; verified: boolean; removedCount: number; backupFile: string }>;
+    };
+    assert.equal(confirmed.status, 'ok');
+    assert.equal(confirmed.results.length, 1);
+    assert.equal(confirmed.results[0].status, 'cleaned');
+    assert.equal(confirmed.results[0].verified, true);
+    assert.ok(fs.existsSync(confirmed.results[0].backupFile));
+
+    const after = captureAclState(fakeTemp);
+    assert.equal(after.aces.filter((a) => a.sid === orphanSid).length, 0);
+    assert.equal(after.aces.filter((a) => a.sid === baselineSid).length, 1);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Windows 本机集成（真实 Codex 样本）：清理直接能力 SID 并保留 %TEMP% 继承 SID 与其余基线 ACE', (t) => {
+  const realSampleDir = 'C:\\Users\\35647\\AppData\\Local\\Temp\\nexus-procguard-codex-test-LNIv0f\\ws';
+  const realDirectSid = 'S-1-5-21-595098483-1794192258-4285465261-3290296018';
+  const inheritedTempSid = 'S-1-5-21-3897464148-4067248002-2703028278-4130367285';
+
+  if (process.platform !== 'win32' || !fs.existsSync(realSampleDir)) {
+    t.skip(`Real Codex sample directory not present: ${realSampleDir}`);
+    return;
+  }
+
+  const tmpDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-be310b-real-sample-'));
+  try {
+    const before = captureAclState(realSampleDir);
+    const beforeIcacls = execFileSync('icacls', [realSampleDir], { encoding: 'utf8', windowsHide: true });
+    const hadDirectSid = before.aces.some(
+      (a) => a.sid?.toUpperCase() === realDirectSid.toUpperCase()
+    );
+
+    const res = cleanupTargetAcl({
+      targetPath: realSampleDir,
+      targetSids: [realDirectSid],
+      baselineSids: [inheritedTempSid],
+      dataDir: tmpDataRoot,
+      reason: 'manual',
+      runId: 'real-codex-sample-verify',
+    });
+
+    assert.equal(res.verified, true);
+    assert.ok(res.backupFile && fs.existsSync(res.backupFile));
+    if (hadDirectSid) {
+      assert.equal(res.status, 'cleaned');
+      assert.ok(res.removedCount >= 1);
+    } else {
+      assert.equal(res.status, 'no_op');
+      assert.equal(res.removedCount, 0);
+    }
+
+    const after = captureAclState(realSampleDir);
+    const afterIcacls = execFileSync('icacls', [realSampleDir], { encoding: 'utf8', windowsHide: true });
+
+    // 1. 直接能力 SID 0 残留
+    assert.equal(
+      after.aces.filter((a) => a.sid?.toUpperCase() === realDirectSid.toUpperCase()).length,
+      0
+    );
+
+    // 2. 其余 ACE（含继承自 %TEMP% 的 4130367285、CodexSandboxUsers、SYSTEM、Administrators、当前用户及可能存在的 KlausSandboxUsers）与清理前完全一致
+    assert.deepEqual(verifyRemainingAclMatchesBackup(before, after, [realDirectSid]), { ok: true });
+    assert.ok(
+      after.aces.some((a) => a.sid?.toUpperCase() === inheritedTempSid.toUpperCase() && a.isInherited),
+      '继承自 %TEMP% 的 4130367285 必须保留'
+    );
+    assert.ok(
+      after.aces.some((a) => a.sid === 'S-1-5-18' && a.isInherited),
+      'NT AUTHORITY\\SYSTEM 必须保留'
+    );
+    assert.ok(
+      after.aces.some((a) => a.sid === 'S-1-5-32-544' && a.isInherited),
+      'BUILTIN\\Administrators 必须保留'
+    );
+    if (before.currentUserSid) {
+      assert.ok(
+        after.aces.some((a) => a.sid?.toUpperCase() === before.currentUserSid?.toUpperCase()),
+        '当前用户 SID 必须保留'
+      );
+    }
+    const sig = (a: AceEntry) => `${a.aceType}|${a.aceFlags}|${a.accessMask}|${a.sid}`;
+    const nonDirectBefore = before.aces.filter(
+      (a) => a.sid?.toUpperCase() !== realDirectSid.toUpperCase()
+    );
+    assert.deepEqual(after.aces.map(sig), nonDirectBefore.map(sig));
+
+    console.log(`[BE-310b real-codex-ws] BEFORE_SDDL=${before.sddl}`);
+    console.log(`[BE-310b real-codex-ws] AFTER_SDDL=${after.sddl}`);
+    console.log(`[BE-310b real-codex-ws] BACKUP_FILE=${res.backupFile}`);
+    console.log(`[BE-310b real-codex-ws] BEFORE_ICACLS=\n${beforeIcacls.trim()}`);
+    console.log(`[BE-310b real-codex-ws] AFTER_ICACLS=\n${afterIcacls.trim()}`);
+  } finally {
     fs.rmSync(tmpDataRoot, { recursive: true, force: true });
   }
 });
