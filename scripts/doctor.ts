@@ -25,9 +25,13 @@ function atLeast(v: [number, number, number], min: [number, number]): boolean {
   return v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
 }
 
-/** Windows 上 codex/claude 多为 .cmd shim，需要经 shell 才能执行；参数固定，不含用户输入 */
-function runVersion(cmd: string): string | null {
-  const r = spawnSync(cmd, ['--version'], { encoding: 'utf8', timeout: 10_000, shell: isWin, windowsHide: true });
+type DoctorCmd = 'git' | 'codex' | 'claude';
+
+/** Windows 上 codex/claude 多为 .cmd shim，需经 shell 以单字符串执行（避免 Node DEP0190）；参数固定，不含用户输入 */
+function runVersion(cmd: DoctorCmd): string | null {
+  const r = isWin
+    ? spawnSync(`${cmd} --version`, { encoding: 'utf8', timeout: 10_000, shell: true, windowsHide: true })
+    : spawnSync(cmd, ['--version'], { encoding: 'utf8', timeout: 10_000, shell: false, windowsHide: true });
   if (r.error || r.status !== 0) return null;
   return `${r.stdout || ''}${r.stderr || ''}`.trim();
 }
@@ -49,7 +53,7 @@ function checkGit(): Row {
   return { item: 'Git', status: 'ok', detail: out };
 }
 
-function checkAgent(name: string, cmd: string, install: string): Row {
+function checkAgent(name: string, cmd: DoctorCmd, install: string): Row {
   const out = runVersion(cmd);
   return out
     ? { item: `${name}（${cmd}）`, status: 'ok', detail: out.split(/\r?\n/)[0] }
