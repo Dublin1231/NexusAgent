@@ -15,6 +15,8 @@
 4. real 模式不出现演示内容（`realModeHonesty.test.ts` 加断言）。
 5. 不引入未登记的依赖；新依赖写明许可证。
 
+**通用前置条件（构建环境）**：构建和测试 Rust `nexus-procguard.exe`（`npm run build:procguard` / `npm run test:procguard`）需要 Rust stable（MSVC 工具链），本机通过 `winget install Rustlang.Rustup` 安装。
+
 ---
 
 ## 依赖总览
@@ -41,10 +43,11 @@ FE-00 拆 store ─► FE-01…FE-10（按域跟随后端接口完成） ─┴�
 
 | ID | 任务 | 产出 / 文件 | 验收 |
 |---|---|---|---|
-| BE-101 | `.env.example` 改成 NexusAgent 变量（`NEXUS_*`），删掉 AI Studio 的变量；`NEXUS_ALLOWED_ROOTS` 在 real 模式默认取用户主目录 | `.env.example`、`server/config.ts`、`config.test.ts` | 不设 ROOTS 时可以打开主目录下的项目 |
-| BE-102 | 新增 `scripts/doctor.ts` 和 `npm run doctor`：检查 Node 版本、Git ≥2.38、`codex`/`claude` 是否在 PATH 及版本、数据目录可写、端口可用 | `scripts/doctor.ts`、`package.json` | 输出就绪表，缺项给出修复建议 |
-| BE-103 | `package.json` 增加 `dev:real`、`dev:fake`、`test:real-agents`；引入 `cross-env`；`name` 改成 `nexusagent-workbench` | `package.json` | 三条命令都能启动 |
-| BE-104 | `npm audit` 处理（目前 5 个，其中 1 个高危），记录无法修复的项 | `package-lock.json` | 高危 0 |
+| BE-101 | `.env.example` 改成 NexusAgent 变量（`NEXUS_*`），删掉 AI Studio 的变量；`NEXUS_ALLOWED_ROOTS` 在 real 模式默认取用户主目录 | `.env.example`、`server/config.ts`、`config.test.ts` | ✅ 已完成（2026-11-26）；不设 ROOTS 时可以打开主目录下的项目 |
+| BE-102 | 新增 `scripts/doctor.ts` 和 `npm run doctor`：检查 Node 版本、Git ≥2.38、`codex`/`claude` 是否在 PATH 及版本、数据目录可写、端口可用 | `scripts/doctor.ts`、`package.json` | ✅ 已完成（2026-11-26）；输出就绪表，缺项给出修复建议 |
+| BE-103 | `package.json` 增加 `dev:real`、`dev:fake`、`test:real-agents`；引入 `cross-env`；`name` 改成 `nexusagent-workbench` | `package.json` | ✅ 已完成（2026-11-26）；三条命令都能启动 |
+| BE-103a | Agent 探测脚本在 Windows 上解析 `.cmd` 入口、`doctor` 消除 DEP0190 | `scripts/lib/resolveWindowsCommand.mjs`、`scripts/verify-agent-adapters.mjs`、`scripts/doctor.ts`、`resolveWindowsCommand.test.ts` | ✅ 已完成（2026-11-26） |
+| BE-104 | `npm audit` 处理（目前 5 个，其中 1 个高危），记录无法修复的项 | `package-lock.json`、`docs/AUDIT_EXCEPTIONS.md` | ✅ 已完成（2026-11-26）；高危 0 |
 
 依赖：无。
 
@@ -89,17 +92,17 @@ C 写实验脚本，Y 在本机执行，结果写进 `AGENT_ADAPTER_VERIFICATION
 
 | ID | 任务 | 产出 / 文件 | 验收 | 依赖 |
 |---|---|---|---|---|
-| BE-301 | 迁移 005–009（架构 §4.2；006 增加 `approval_mode`，009 重建 evidence 表、新增“审批记录”类型）：worktrees、changes、merges、goal_messages 卡片字段、notifications、approvals 运行关联、usage/pricing、run_steps、app_state、projects/evidence 字段；先比对现有列 | `server/db/migrations/005…008.sql`、`migrate.test.ts` | 两种驱动迁移通过；对已有库升级不丢数据 | — |
+| BE-301 | 迁移 005–009（架构 §4.2；006 增加 `approval_mode`，009 重建 evidence 表、新增“审批记录”类型）：worktrees、changes、merges、goal_messages 卡片字段、notifications、approvals 运行关联、usage/pricing、run_steps、app_state、projects/evidence 字段；先比对现有列 | `server/db/migrations/005…009.sql`、`migrate.test.ts` | ✅ 已完成（2026-11-26）；两种驱动迁移通过；对已有库升级不丢数据 | — |
 | BE-302 | Outbox：状态事件和 `sse_log` 在同一事务写入，提交后发布，启动时补发 `published=0` 的行 | `server/events/outbox.ts`、改 `stateEvents.ts`/`eventHub.ts` | 测试：发布前模拟崩溃，重启后事件不丢；**每种副作用类型必须声明「可重放」或「绑定进程」，未声明的不准入队；重启后绑定进程类取消、且与终结事件同事务提交，可重放类重新排队且必须幂等；命令回执只表示意图已提交，不表示已完成**（参照 `T3CODE_REFERENCE.md` §5.5） | 301 |
-| BE-303 | GitService：spawn 封装（`-c core.longpaths=true`、无交互）、isRepo/branch/head/dirty/resolveBaseRef/diffSummary/diffFile/log/mergeTree；启动时检测 Git 版本 | `server/git/*`、`server/test/git.test.ts`（临时仓库） | 对临时仓库所有方法有测试；输出和 `git diff --numstat` 一致 | — |
-| BE-304 | WorktreeService：命名、路径、创建、复用、刷新、删除预检、删除（重试 + 原生删除 + prune，**回收前/后衔接 BE-310b 能力 SID ACL 清理**）、启动恢复、孤儿识别、自动清理 | `server/worktree/*`、`worktree.test.ts` | 架构 §6.1 每条有测试；脏 worktree 删除返回 `40920`；**worktree 创建失败时 run 转失败或待人工处理，绝不退回主检出执行（有测试）**（参照 `T3CODE_REFERENCE.md` §5.5） | 301、303、310b |
+| BE-303 | GitService：spawn 封装（`-c core.longpaths=true`、无交互）、isRepo/branch/head/dirty/resolveBaseRef/diffSummary/diffFile/log/mergeTree；启动时检测 Git 版本 | `server/git/*`、`server/test/git.test.ts`（临时仓库） | ✅ 已完成（2026-11-26）；对临时仓库所有方法有测试；输出和 `git diff --numstat` 一致 | — |
+| BE-304 | WorktreeService：命名、路径、创建、复用、刷新、删除预检、删除（重试 + 原生删除 + prune，**回收前/后衔接 BE-310b 能力 SID ACL 清理**）、启动恢复、孤儿识别、自动清理 | `server/worktree/*`、`worktree.test.ts` | 架构 §6.1 每条有测试；脏 worktree 删除返回 `40920`；**worktree 创建失败时 run 转失败或待人工处理，绝不退回主检出执行（有测试）**（参照 `T3CODE_REFERENCE.md` §5.5）。**备注（W1 遗留）**：在启动时调用 `createGitService()` / `assertGitVersion()`；把 `worktree_state_events` 加进 `STATE_EVENT_TABLES` 和 `AGGREGATE_BY_TABLE`；接入 `cleanupWorktreeAcl` | 301、303、310b |
 | BE-305 | ProcessManager：统一 spawn（白名单 env、`windowsHide`、`shell:false`）、**原生可执行文件解析**（`.cmd` shim → `codex.exe`/`claude.exe`，失败不回退 `shell:true`）、pid 落盘、进程树终止（Windows 强制走 BE-310 的 Rust `nexus-procguard.exe`，**禁止 `adopt`**；taskkill + CIM 复核只用于开发期；POSIX 进程组）、优雅停止流程；沙箱残留能力 SID 不得用 `icacls /remove:g *SID` 清理 | `server/process/*`、`process.test.ts`（派生子进程的假 Agent 脚本） | 杀掉后 0 残留（Windows 本机测试 + CI POSIX）；shim 解析有测试 | 310 |
 | BE-306 | 超时与心跳计时器：分级超时、扣除“待人工干预”时长、`last_output_at` 更新、无输出提示事件 | `server/process/timeouts.ts` | 测试用假时钟覆盖 chat/coding/long 与暂停扣除；**turn 结束即停止 provider 计时，快照等收尾不计入（依据仅为 T3 文档，源码未见实现）** | 305 |
 | BE-307 | ReconcileService：启动时按架构 §7.3 六步恢复，在监听端口之前执行 | `server/services/reconcileService.ts`、`server.ts` | 测试：构造“运行中 + 待审批 + 排队 + removing worktree”的库，重启后状态全部符合预期 | 302、304、305 |
 | BE-308 | 日志：`redact()`、按天滚动的 JSON 日志、运行原始输出落盘 `runs/<runId>/` | `server/logging.ts` | 测试：日志里注入 `sk-xxx` 后被打码 | — |
 | BE-309 | 适配器接口改为 Adapter + Session（架构 §5.1），扩展事件类型（`item.started/completed`、`permission.*`、`usage.delta`）；FakeAgentAdapter 跟着改，并新增脚本：审批请求、用量、长时间无输出、非 0 退出、需强杀 | `server/agents/types.ts`、`fakeAgentAdapter.ts`、`runEventValidator.ts` | 现有测试全绿 + 新脚本测试 | — |
-| BE-310 | **procguard（Windows 必选前置，P2/P2b 已定交付形态）**：**交付形态为独立 Rust `nexus-procguard.exe`**（`scripts/p2/p2b-job-host.ps1` PowerShell 版本仅作机制验证，不得交付）；**Agent 进程出生即在 Job 内**（`CREATE_SUSPENDED` → `CreateJobObject(KILL_ON_JOB_CLOSE)` → `AssignProcessToJobObject` → `ResumeThread`，或 `PROC_THREAD_ATTRIBUTE_JOB_LIST`），**禁止 `adopt`**；**Codex 沙箱 setup / ACL 写入阶段不得被 Job 强杀**；检测后端父进程存活并继承 stdio；提供给 BE-305 调用，Claude 经 `spawnClaudeCodeProcess` 接入 | `tools/procguard/*`（Rust crate）、预构建/构建脚本 | **分两段关单（2026-11-26 定）。第一段（W1）**：不含/不提供 `adopt` 模式；复用 `scripts/p2/win-job-test.ps1` 断链进程树场景 0 残留；**保证 Codex 沙箱 setup/ACL 写入阶段不被 Job 强杀**；**运行时 `QueryInformationJobObject` 校验全部子进程在 Job 内（且无 `BREAKAWAY_OK`/`SILENT_BREAKAWAY_OK`）**。**第二段（W2，VR-212 后）**：真实 Claude 接入通过后去掉 `Claude processTreeKill` 的 caveat；VR-212 Claude & Codex（1 次复测）均通过 | — |
-| BE-310b | **Windows 能力 SID ACL 清理（挂载到卸载 / 回收流程）**：针对无 LSA 映射、导致 `icacls /remove:g *SID` 报 `1332` 的沙箱能力 SID，通过 Win32 ACL API（按二进制 SID 移除 `AccessRule`）实现安全清理；步骤：**① 先备份目标路径 SDDL → ② 只删产品自己添加的沙箱 SID ACE（不动基线已有 ACE）→ ③ 删后重新读取 DACL 校验 0 残留**；清理范围包含 worktree、托管目录及 **`%TEMP%`**（兜底未排除或历史残留情况）；挂载到 BE-304 worktree 回收与 APP-604 卸载流程 | `server/process/aclCleanup.*`（或内置于 `nexus-procguard.exe` 子命令）+ 卸载清理脚本 | 单测/本机集成测试：对含无映射能力 SID 的测试目录与 `%TEMP%` 探测目录备份 SDDL → 按 SID 移除 → 校验该 ACE 消失且基线 ACE 与原权限未损 | — |
+| BE-310 | **procguard（Windows 必选前置，P2/P2b 已定交付形态）**：**交付形态为独立 Rust `nexus-procguard.exe`**（`scripts/p2/p2b-job-host.ps1` PowerShell 版本仅作机制验证，不得交付）；**Agent 进程出生即在 Job 内**（`CREATE_SUSPENDED` → `CreateJobObject(KILL_ON_JOB_CLOSE)` → `AssignProcessToJobObject` → `ResumeThread`，或 `PROC_THREAD_ATTRIBUTE_JOB_LIST`），**禁止 `adopt`**；**Codex 沙箱 setup / ACL 写入阶段不得被 Job 强杀**；检测后端父进程存活并继承 stdio；提供给 BE-305 调用，Claude 经 `spawnClaudeCodeProcess` 接入 | `tools/procguard/*`（Rust crate）、预构建/构建脚本 | **分两段关单（2026-11-26 定）。第一段（W1）已完成（2026-11-26）**：不含/不提供 `adopt` 模式；复用 `scripts/p2/win-job-test.ps1` 断链进程树场景 0 残留；**保证 Codex 沙箱 setup/ACL 写入阶段不被 Job 强杀**；**运行时 `QueryInformationJobObject` 校验全部子进程在 Job 内（且无 `BREAKAWAY_OK`/`SILENT_BREAKAWAY_OK`）**。**第二段（W2，VR-212 复测）仍待 W2 完成**：真实 Claude 接入通过后去掉 `Claude processTreeKill` 的 caveat；VR-212 Claude & Codex（1 次复测）均通过 | — |
+| BE-310b | **Windows 能力 SID ACL 清理（挂载到卸载 / 回收流程）**：针对无 LSA 映射、导致 `icacls /remove:g *SID` 报 `1332` 的沙箱能力 SID，通过 Win32 ACL API（按二进制 SID 移除 `AccessRule`）实现安全清理；步骤：**① 先备份目标路径 SDDL → ② 只删产品自己添加的沙箱 SID ACE（不动基线已有 ACE）→ ③ 删后重新读取 DACL 校验 0 残留**；清理范围包含 worktree、托管目录及 **`%TEMP%`**（兜底未排除或历史残留情况）；挂载到 BE-304 worktree 回收与 APP-604 卸载流程 | `server/process/aclCleanup.ts`、`server/process/win32Acl.ps1`、`scripts/acl-cleanup-uninstall.ps1`、`server/test/aclCleanup.test.ts` | ✅ 已完成（2026-11-26）；单测/本机集成测试：对含无映射能力 SID 的测试目录与 `%TEMP%` 探测目录备份 SDDL → 按 SID 移除 → 校验该 ACE 消失且基线 ACE 与原权限未损 | — |
 
 ---
 
@@ -123,10 +126,10 @@ C 写实验脚本，Y 在本机执行，结果写进 `AGENT_ADAPTER_VERIFICATION
 | BE-321 | PolicyEngine：DENY / APPROVAL / SENSITIVE / ALLOW 规则表（架构 §5.5），规则是数据，用户不能降级高危；**支持 `commandExecution` 按路径与命令白名单审批（不假设写入一定走 `fileChange`）**；权限模式 `on_request` / `full_access`：完全访问下 SENSITIVE 自动放行并留痕，APPROVAL 仍需审批 | `server/orchestrator/policyEngine.ts`、`policy.test.ts` | 每条规则正反例；覆盖 `commandExecution` 白名单审批（无 `apply_patch` 写文件与测试命令）；Windows 和 POSIX 命令写法都覆盖 | — |
 | BE-322 | PromptBuilder：平台规则模板 + 任务规格 + 退回意见 + 前序任务摘要 | `server/orchestrator/promptBuilder.ts` | 快照测试 | — |
 | BE-323 | RunEventSink：AgentEvent → `run_events`、`run_steps` 投影、`run.step/run.log/run.usage` 事件（log 每 100ms 合并、内存环形缓冲） | `server/orchestrator/runEventSink.ts` | fake 脚本 1 万事件，上屏延迟测试 ≤1 秒 | 309、302 |
-| BE-324 | RunSupervisor：worktree 绑定 → createSession → 事件循环 → 权限请求走策略引擎和审批 → 超时/心跳 → 结束（自动快照提交 → 变更快照）→ 释放槽位；状态转换 `运行中⇄待人工干预` | `server/orchestrator/runSupervisor.ts`、改 `runService.ts`、`stateMachines.ts` | fake 集成：成功 / 失败 / 超时 / 用户终止 / 审批通过 / 退回 / 拒绝七条路径，**外加「进程丢失后重启恢复」一条（副作用按 BE-302 分类处理）；`approvalCallbacksAreLiveOnly=true` 的 provider 进程一死，其审批单作废**（参照 `T3CODE_REFERENCE.md` §5.5） | 304、306、321、323 |
+| BE-324 | RunSupervisor：worktree 绑定 → createSession → 事件循环 → 权限请求走策略引擎和审批 → 超时/心跳 → 结束（自动快照提交 → 变更快照）→ 释放槽位；状态转换 `运行中⇄待人工干预` | `server/orchestrator/runSupervisor.ts`、改 `runService.ts`、`stateMachines.ts` | fake 集成：成功 / 失败 / 超时 / 用户终止 / 审批通过 / 退回 / 拒绝七条路径，**外加「进程丢失后重启恢复」一条（副作用按 BE-302 分类处理）；`approvalCallbacksAreLiveOnly=true` 的 provider 进程一死，其审批单作废**（参照 `T3CODE_REFERENCE.md` §5.5）。**备注（W1 遗留，需新迁移 010，关联 BE-307/BE-324）**：`goal_messages.sender_type` 允许 `'system'`；`runs.outcome` 增加 `'interrupted'` / `'start_failed'`；`runs` 增加 `cwd` 列 | 304、306、321、323 |
 | BE-325 | Dispatcher：派发前校验（git、执行者启用+登录[网关模式免本地登录]、预算、网关、**启动前零消耗校验模型在 `/v1/models`**、能力门禁 → `42210/42230`：**VR-212 Codex 通过前暂停向 Codex 派发所有会执行命令的任务，Claude 不受影响**）、槽位、队列（排位、取消、提到队首）、顺序拆分（前一个完成后派下一个） | `server/orchestrator/dispatcher.ts`、改 `slotService.ts`；`POST /goals/:id/dispatch`、`/runs/:id/cancel-queue`、`/promote` | 第 5 个运行排队且显示排位；前置任务完成后自动派发下一个；单测覆盖 Codex 命令执行任务被 42230 拦截而 Claude 正常派发、模型不在 `/v1/models` 时零消耗拦截 | 324 |
 | BE-326 | ApprovalFlow 接线：审批决策 → 回传给挂起的 hooks（allow / deny+意见 / deny+interrupt）；运行中断时待审批单的处理；USER-only 保持 | 改 `domainService.ts` 审批部分 | AC-11/12/13 自动化 | 324 |
-| BE-327 | UsageService + 价格表：`usage.delta` 入账（来源优先级、`price_known`、`local_day`；订阅来源只记 token、金额为 0、不参与预算判定）、`runs` 汇总字段、内置价格种子、`GET/PUT /pricing`、`GET /budget/today` | `server/services/usageService.ts`、`budgetService.ts` | `recordUsage` 有真实调用方；未知价格标注 | 301、323 |
+| BE-327 | UsageService + 价格表：`usage.delta` 入账（来源优先级、`price_known`、`local_day`；订阅来源只记 token、金额为 0、不参与预算判定）、`runs` 汇总字段、内置价格种子、`GET/PUT /pricing`、`GET /budget/today` | `server/services/usageService.ts`、`budgetService.ts` | `recordUsage` 有真实调用方；未知价格标注。**备注（W1 遗留）**：`usage_records.source` 已经放宽到可以写入 `agent_event` | 301、323 |
 | BE-328 | BudgetGate 运行中闸门：80% 一次性提醒、100% 软停（Q-03 可配置）、补齐拦截入口（messages/steer） | 改 `budgetService.ts`、各路由 | AC-20/21/22 自动化 | 327、325 |
 | BE-329 | GoalProjector：threadStatus 自动推导、`last_activity_at` | `server/services/goalProjector.ts` | 状态随任务/运行变化 | 324 |
 | BE-330 | 拆分规划：`classifyGoal` 移到后端 `splitPlanner`，卡片标“规则判定”；预计用量“暂无法估算”；（可选）Agent 只读规划运行 | `server/orchestrator/splitPlanner.ts` | FR-SPLIT-01/02 | 325 |
@@ -169,14 +172,14 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 
 | ID | 任务 | 内容 | 验收 | 依赖 |
 |---|---|---|---|---|
-| FE-00 | 拆分 `PlatformContext`（纯重构，不改 UI） | 按域拆成 stores/hooks；统一 `sseClient`（lastEventId、退避重连、`40903` 刷新快照、按 version 去重）；`realDataApi` 按域拆文件 | 现有测试和 e2e 全绿；UI 截图对比无变化 | — |
+| FE-00 | 拆分 `PlatformContext`（纯重构，不改 UI） | 按域拆成 stores/hooks；统一 `sseClient`（lastEventId、退避重连、`40903` 刷新快照、按 version 去重）；`realDataApi` 按域拆文件 | ✅ 已完成（2026-11-26）；现有测试和 e2e 全绿；UI 截图对比无变化 | — |
 | FE-01 | 全局 | 项目列表/刷新/归档、最近项目改用后端、引导状态改用 app-state、预算胶囊三态 + 明细、断线提示；S-07 引导第 3 步预算预填 ¥20（可改），不设上限需显式点「不设上限」 | FR-ONB、FR-BGT-02/03/06；AC-01～03 | BE-509、327 |
 | FE-02 | 任务 | 列表/详情/提交/交付物/日志、依赖图、去掉标题匹配回退、进度改“已完成 n 步 · 用时 x” | FR-TASK 全部 | BE-506、508 |
 | FE-03 | 对话 | 会话列表、消息分页、卡片渲染（真实 payload）、起始页提交 → goals、拆分确认 → dispatch、42210 原因 + 跳转、进行中追加消息（steer / 下一轮提示）、输入框权限模式选择器（完全访问 / 按需确认）接 `goals.approvalMode`；S-10 派发卡加一行摘要（项目、分支、执行者、权限、超时档、预算余额）；S-14 起始页 3 个示例目标胶囊（点击只填入，不派发） | FR-CHAT、FR-SPLIT；AC-04～08 | BE-504、505、325 |
 | FE-04 | 运行 | 列表分段、步骤时间线（虚拟列表 + 展开原始事件）、只读日志流、用量来源标注、终止确认、排位/取消/提到队首、干预框按能力门禁 | FR-RUN 全部；AC-09/10 | BE-508、325 |
 | FE-05 | 变更与合并 | 文件列表、单文件 diff（折叠/二进制）、撤销确认、合并确认框（S-15）、冲突三选项 | FR-CHG；AC-15/16 | BE-501、502 |
 | FE-06 | 审批与待我决策 | 审批卡字段齐全、退回必填、拒绝二次确认、待我决策聚合与排序、顶栏下拉（高风险只能看详情）、通知列表；S-11 高风险审批要先展开命令原文，「批准放行」才可点；S-02 涉及凭据、外网、删除的阻塞解除改走审批，只有非高危阻塞保留一键解除；**文案约束（R-13）：网络未在 OS 层拦截，S-02「外网审批」仅覆盖可识别命令，UI 文案不得表述为“隔离外网”**；S-13「被中断的运行 · 继续」入口（按能力门禁显示：**`supportsNativeResume=true` 且 VR-208 实测通过才显示**）；**Codex 命令类任务需 VR-212 Codex 通过才可派发**（门禁禁用重派发/继续按钮并处理 `42230` 提示文案：“Codex 进程树隔离尚未验证通过，暂不可派发命令类任务（42230），请改用 Claude Code 或等待 VR-212 通过”；Claude 不受影响）。`AgentsModule.tsx` 权限选项已由 P2 收尾改名（'无限制沙箱执行'→'仅保留高危审批'、'完全开放外网'→'高危命令审批放行' 等），语义已变；BE-507 接入时选项值须与后端策略枚举一一对齐，并确认是否需要恢复'完全开放'类选项。审批卡需为 `credential` 类型提供独立文案。 | FR-APV、FR-INBOX；AC-11～14；全页文案扫描无“隔离外网”表述 | BE-507、326 |
-| FE-07 | 存证 | 列表/筛选/搜索、核验弹窗、归档替代删除（S-05）、证据链总览、无图显示“无预览”、存证缺失补齐 | FR-EVD；AC-17～19 | BE-503 |
+| FE-07 | 存证 | 列表/筛选/搜索、核验弹窗、归档替代删除（S-05）、证据链总览、无图显示“无预览”、存证缺失补齐。**备注（W1 遗留）**：`EVIDENCE_TYPES` 和 `EvidenceFile['type']` 增加 `'审批记录'` | FR-EVD；AC-17～19 | BE-503 |
 | FE-08 | 设置 | 执行者检测（真实三态 + 能力门禁）、网关启停/测试、价格表、超时、worktree 列表与清理、合并策略、关闭策略 | FR-SET；AC-23～25 | BE-312、404、509 |
 | FE-09 | 编排 | real 模式加预览横幅“可浏览模板，暂不可运行”（S-03） | FR-WF | — |
 | FE-10 | real 隐藏项 | Gemini 兜底、侧边聊天、仿真入口、暂停/继续、设置里无关分区、“模拟全流转”等只在 demo/`?dev=1` 出现；走查项：'防误写 + 高危审批 + 进程可回收'口径只在设置页与派发卡完整展示，其他位置改用短说法 | AC-27：全页面文字扫描无“演示/仿真/模拟” | — |
@@ -202,7 +205,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 | APP-601 | `electron/main.ts`：选端口、fork 后端、健康检查、窗口、崩溃重启 | 双击启动可用 |
 | APP-602 | 托盘 + 关闭三选一（可记住）+ `POST /system/shutdown` 优雅退出 | AC-28 |
 | APP-603 | 原生通知（审批、待干预、运行失败、预算 80%/100%，可关闭，S-09） | 点通知能定位到原线程 |
-| APP-604 | 打包：electron-builder NSIS、`better-sqlite3` 重编或回退 `node:sqlite`、Magpie 资源、Rust `nexus-procguard.exe`；**卸载流程挂载 BE-310b 清理托管目录/worktree 残留能力 SID ACE** | 干净机器能安装并干净卸载 |
+| APP-604 | 打包：electron-builder NSIS、`better-sqlite3` 重编或回退 `node:sqlite`、Magpie 资源、Rust `nexus-procguard.exe`；**卸载流程挂载 BE-310b 清理托管目录/worktree 残留能力 SID ACE** | 干净机器能安装并干净卸载。**备注（W1 遗留）**：打包 `acl-cleanup-uninstall.ps1` 和 `win32Acl.ps1`；`%TEMP%` 历史残留由用户确认后删除 |
 | APP-605 | ACL 收紧（数据目录、master.key、magpie）、DPAPI 评估 | 其他用户读不到 |
 | APP-606 | 签名与自更新策略（按 Q-07） | 决策记录 |
 | APP-607 | AC-29：干净 Windows 机器上 Codex 和 Claude 各走一遍旅程 B | MVP 完成 |

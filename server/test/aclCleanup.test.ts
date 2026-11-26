@@ -583,12 +583,20 @@ test('Windows 本机集成：卸载脚本 -ConfirmOrphanSids 默认只列出不�
 });
 
 test('Windows 本机集成（真实 Codex 样本）：清理直接能力 SID 并保留 %TEMP% 继承 SID 与其余基线 ACE', (t) => {
-  const realSampleDir = 'C:\\Users\\35647\\AppData\\Local\\Temp\\nexus-procguard-codex-test-LNIv0f\\ws';
+  const realSampleDir = process.env.NEXUS_ACL_REAL_SAMPLE_DIR?.trim();
   const realDirectSid = 'S-1-5-21-595098483-1794192258-4285465261-3290296018';
   const inheritedTempSid = 'S-1-5-21-3897464148-4067248002-2703028278-4130367285';
 
-  if (process.platform !== 'win32' || !fs.existsSync(realSampleDir)) {
-    t.skip(`Real Codex sample directory not present: ${realSampleDir}`);
+  if (process.platform !== 'win32') {
+    t.skip('仅在 Windows 平台运行真实 Codex 样本集成测试');
+    return;
+  }
+  if (!realSampleDir) {
+    t.skip('未设置环境变量 NEXUS_ACL_REAL_SAMPLE_DIR，跳过真实 Codex 样本集成测试');
+    return;
+  }
+  if (!fs.existsSync(realSampleDir)) {
+    t.skip(`NEXUS_ACL_REAL_SAMPLE_DIR 指向的目录不存在：${realSampleDir}`);
     return;
   }
 

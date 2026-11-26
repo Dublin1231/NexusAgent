@@ -485,7 +485,7 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 
 ### 6.2 GitService
 
-统一用 `spawn('git', args, {cwd, env:{GIT_TERMINAL_PROMPT:'0', LC_ALL:'C'}})` 调用，解析 porcelain 输出。提供 `isRepo / currentBranch / headCommit / isDirty / resolveBaseRef / diffSummary（--numstat -M + --name-status）/ diffFile / log / mergeCheck`。合并冲突预检用 `git merge-tree --write-tree`，不会改动工作区。**要求 Git ≥ 2.38**，启动时检测，版本不够就提示升级。
+统一用 `spawn('git', args, {cwd, env:{GIT_TERMINAL_PROMPT:'0', LC_ALL:'C'}})` 调用，解析 porcelain 输出。提供 `isRepo / branch / head / dirty / resolveBaseRef / diffSummary（--numstat -M + --name-status）/ diffFile / log / mergeTree`。合并冲突预检用 `git merge-tree --write-tree`，不会改动工作区。**要求 Git ≥ 2.38**，启动时检测，版本不够就提示升级。
 
 ### 6.3 变更（FR-CHG）
 
@@ -528,7 +528,8 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
   3. **沙箱能力 SID ACL 清理（挂载到 worktree 回收与卸载流程）**：Codex 沙箱写入的临时能力 SID（`S-1-5-21-...`）在 LSA 中无账号映射，`icacls /remove:g *SID` 会固定返回 `exit=1332`（`ERROR_NONE_MAPPED`）且无法移除 ACE。产品卸载或 worktree/托管目录回收时须按以下流程清理：
      1. 先导出目标路径当前 SDDL 作为回滚备份；
      2. 仅针对**产品/本次运行记录的沙箱 SID**（禁止触碰基线已有 ACE），通过 Win32 ACL API（`SetNamedSecurityInfoW` / `.NET SecurityIdentifier`）按二进制 SID 移除 `AccessRule`；
-     3. 清理后重新读取目标 DACL 校验该 SID ACE 已为 0。
+     3. 清理后重新读取目标 DACL 校验该 SID ACE 已为 0；
+     4. 卸载兜底清理默认只列出孤儿能力 SID，用户确认后才删除（`-ConfirmOrphanSids`）；`%TEMP%` 上已检出的历史残留 `S-1-5-21-3897464148-4067248002-2703028278-4130367285` 暂不删除，留作 APP-604 验收样本。
   4. 非 Windows 环境（开发、CI）：`detached` + `process.kill(-pid)`。
 - procguard 的交付形态（**已决，2026-11-25**）：**交付形态为独立 Rust `nexus-procguard.exe`**，用法 `nexus-procguard.exe -- <agent.exe> <args...>`，stdio 直接继承，Node 照常 spawn 它。**`scripts/p2/p2b-job-host.ps1`（PowerShell + `Add-Type`）仅作机制验证，不得作为产品交付。**另外 procguard 要检测父进程（后端）是否还活着，后端崩溃时自己退出，Job 随之关闭。不选 C#，因为要带 .NET 运行时。签名和安装包一起处理（Q-07）。
 - 优雅停止：先在协议层中断，等 5 秒，再强杀整棵进程树，15 秒内确认全部退出（FR-RUN-05）。
@@ -683,7 +684,7 @@ FE                 Flow                 Dispatcher       RunSupervisor     Agent
 
 - **UI 不改**，只换数据源。`PlatformContext` 按 `dataMode` 分流；P5 结束后 demo 也由 fake adapter 驱动。
 - **FE-00 先拆 store**：`PlatformContext.tsx` 已有 3027 行，先按域拆出 `useGoalsStore / useRunsStore / useEvidenceStore / useInboxStore / useBudgetStore`。这是纯重构，目的是减少后面并行开发时的冲突。
-- **统一 `sseClient`**：只用一个 EventSource，记录 `lastEventId`；断线按 1→2→5→10→30 秒退避重连，不限次数；收到 `40903` 时重新拉 bootstrap 快照，并提示“已同步最新状态”；按 `version` 去重。
+- **统一 `sseClient`**：`sseClient` 用 `fetch` 流式读取 `text/event-stream`，不用原生 `EventSource`。原因：原生 `EventSource` 读不到 409 响应体，识别不出 `40903`；手动退避重连时也不会重新带上 `Last-Event-ID`。断线按 1→2→5→10→30s 退避重连，不限次数；收到 `40903` 时重新拉 bootstrap 快照，并提示“已同步最新状态”；按 `version` 去重。
 - 只有纯 UI 状态做乐观更新，领域状态一律以服务端为准；遇到 `40003` 刷新对象并 toast。
 
 ### 11.2 Mock → 真实（按 OQ-12 顺序）
@@ -709,20 +710,40 @@ FE                 Flow                 Dispatcher       RunSupervisor     Agent
 
 ### 12.1 开发期一条命令启动
 
+**P1 现状**（当前 `package.json` 实际脚本）：
+
+```json
+{
+  "dev": "tsx server.ts",
+  "dev:real": "cross-env NEXUS_DATA_MODE=real NEXUS_FS_MODE=real NEXUS_ADAPTER=none tsx server.ts",
+  "dev:fake": "cross-env NEXUS_DATA_MODE=real NEXUS_FS_MODE=real NEXUS_ADAPTER=fake tsx server.ts",
+  "doctor": "tsx scripts/doctor.ts",
+  "test:real-agents": "node scripts/verify-agent-adapters.mjs",
+  "build:procguard": "node tools/procguard/build.mjs",
+  "test:procguard": "cargo test --manifest-path tools/procguard/Cargo.toml"
+}
+```
+
+**P2 目标**（接入真实适配器与 Magpie 后）：
+
 ```json
 {
   "dev": "tsx server.ts",
   "dev:real": "cross-env NEXUS_DATA_MODE=real NEXUS_FS_MODE=real NEXUS_ADAPTER=auto tsx watch server.ts",
   "dev:fake": "cross-env NEXUS_DATA_MODE=real NEXUS_FS_MODE=real NEXUS_ADAPTER=fake tsx server.ts",
   "doctor": "tsx scripts/doctor.ts",
-  "test:real-agents": "node --import tsx --test server/test/real/*.test.ts"
+  "test:real-agents": "node --import tsx --test server/test/real/*.test.ts",
+  "build:procguard": "node tools/procguard/build.mjs",
+  "test:procguard": "cargo test --manifest-path tools/procguard/Cargo.toml"
 }
 ```
 
-- `NEXUS_ADAPTER` 扩展为 `fake | none | codex-cli | claude-code | auto`，同时放开 `config.ts` 里“真实适配器尚未接入”的限制。
+- `build:procguard` / `test:procguard`：用于构建和测试 Rust `nexus-procguard.exe`，**需要 Rust stable（MSVC 工具链）**。
+- `NEXUS_ADAPTER`：**P1 现状**中 `dev:real` 使用 `NEXUS_ADAPTER=none`；**P2 目标**为扩展为 `fake | none | codex-cli | claude-code | auto`（`dev:real` 切为 `auto`），同时放开 `config.ts` 里“真实适配器尚未接入”的限制。
+- `test:real-agents`：**P1 现状**为 `node scripts/verify-agent-adapters.mjs`（检测本机 CLI 入口与版本）；**P2 目标**为 `node --import tsx --test server/test/real/*.test.ts`。
 - real 模式下 `NEXUS_ALLOWED_ROOTS` 默认取用户主目录。
 - `.env.example` 改为 NexusAgent 自己的变量，删除 AI Studio 的 `GEMINI_API_KEY`、`APP_URL`。
-- `doctor` 输出就绪检查表：Node、Git ≥2.38、codex、claude、Magpie、端口、数据目录。
+- `doctor` 检查项：**P1 现状**输出 6 项就绪检查表（`Node.js`、`Git`、`Codex（codex）`、`Claude Code（claude）`、`数据目录可写`、`端口可用`，**不含 Magpie**）；**P2 目标**输出就绪检查表：Node、Git ≥2.38、codex、claude、Magpie、端口、数据目录。
 
 ### 12.2 数据目录（OQ-01）
 

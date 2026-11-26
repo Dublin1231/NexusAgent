@@ -15,7 +15,9 @@
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test \"src/**/*.test.ts\" \"src/**/*.test.tsx\" \"server/**/*.test.ts\"",
     "test:e2e": "playwright test",
-    "test:real-agents": "node scripts/verify-agent-adapters.mjs"
+    "test:real-agents": "node scripts/verify-agent-adapters.mjs",
+    "build:procguard": "node tools/procguard/build.mjs",
+    "test:procguard": "cargo test --manifest-path tools/procguard/Cargo.toml"
   },
   "dependencies": {
     "@dicebear/collection": "^9.4.2",
