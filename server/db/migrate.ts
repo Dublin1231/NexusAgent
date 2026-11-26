@@ -75,9 +75,22 @@ export function runMigrations(
       skipped.push(m.version);
       continue;
     }
+    const needsFkOff = /^\s*--\s*nexus:foreign_keys=off\b/im.test(m.sql);
+    const prevFk = needsFkOff
+      ? Number(db.prepare('PRAGMA foreign_keys').get<{ foreign_keys: number }>()?.foreign_keys ?? 1)
+      : 0;
+    if (needsFkOff && prevFk === 1) {
+      db.exec('PRAGMA foreign_keys = OFF');
+    }
     try {
       db.transaction(() => {
         db.exec(m.sql);
+        if (needsFkOff) {
+          const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
+          if (fkViolations.length > 0) {
+            throw new Error(`外键完整性校验失败：${JSON.stringify(fkViolations)}`);
+          }
+        }
         db.prepare('INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)').run(
           m.version,
           m.name,
@@ -87,6 +100,10 @@ export function runMigrations(
       });
     } catch (err) {
       throw new MigrationError(`迁移 ${m.version}_${m.name} 执行失败，已回滚：${(err as Error).message}`);
+    } finally {
+      if (needsFkOff && prevFk === 1) {
+        db.exec('PRAGMA foreign_keys = ON');
+      }
     }
     applied.push(m.version);
   }

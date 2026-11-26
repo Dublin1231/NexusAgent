@@ -94,6 +94,221 @@ for (const driver of drivers) {
     assert.throws(() => appendStateEvent(db, 'projects; DROP TABLE x', { aggregateId: 'p1', eventType: 'a', actorType: 'USER' }));
     db.close();
   });
+
+  test(`[${driver}] 空库从 001 迁到 009：新表、新列、索引、触发器与幂等性`, () => {
+    const db = openDatabase(':memory:', driver);
+    const first = runMigrations(db);
+    assert.deepEqual(first.applied, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(first.skipped, []);
+
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all<{ name: string }>()
+      .map((r) => r.name);
+    for (const t of ['worktrees', 'worktree_state_events', 'changes', 'merges', 'notifications', 'pricing', 'run_steps', 'app_state']) {
+      assert.ok(tables.includes(t), `缺少新表 ${t}`);
+    }
+
+    const colNames = (table: string) =>
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all<{ name: string }>()
+        .map((c) => c.name);
+
+    for (const col of ['kind', 'ref_type', 'ref_id', 'payload_json']) {
+      assert.ok(colNames('goal_messages').includes(col), `goal_messages 缺少 ${col}`);
+    }
+    for (const col of ['pinned', 'archived', 'last_activity_at', 'approval_mode']) {
+      assert.ok(colNames('goals').includes(col), `goals 缺少 ${col}`);
+    }
+    for (const col of [
+      'approval_mode',
+      'session_ref',
+      'timeout_class',
+      'last_output_at',
+      'paused_ms',
+      'worktree_id',
+      'input_tokens',
+      'output_tokens',
+      'cost_rmb',
+      'usage_source',
+    ]) {
+      assert.ok(colNames('runs').includes(col), `runs 缺少 ${col}`);
+    }
+    for (const col of ['run_id', 'pending_call_id', 'action_kind', 'command_text', 'impact_json']) {
+      assert.ok(colNames('approvals').includes(col), `approvals 缺少 ${col}`);
+    }
+    for (const col of ['block_kind', 'block_detail']) {
+      assert.ok(colNames('tasks').includes(col), `tasks 缺少 ${col}`);
+    }
+    for (const col of ['run_id', 'goal_id', 'executor_id', 'vendor_id', 'model', 'input_tokens', 'cached_input_tokens', 'output_tokens', 'source', 'price_known', 'local_day']) {
+      assert.ok(colNames('usage_records').includes(col), `usage_records 缺少 ${col}`);
+    }
+    for (const col of ['is_git', 'archived', 'last_opened_at', 'head_branch', 'head_commit', 'dirty']) {
+      assert.ok(colNames('projects').includes(col), `projects 缺少 ${col}`);
+    }
+    for (const col of ['archived_at', 'file_path']) {
+      assert.ok(colNames('evidence').includes(col), `evidence 缺少 ${col}`);
+    }
+
+    // 重复执行幂等
+    const second = runMigrations(db);
+    assert.deepEqual(second.applied, []);
+    assert.deepEqual(second.skipped, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    db.close();
+  });
+
+  test(`[${driver}] 004 已有库带样本数据升级到 009：数据不丢、evidence 旧行类型与索引/触发器完整`, () => {
+    const dir = makeTempDir('nexus-mig-upgrade-');
+    try {
+      const file = path.join(dir, 'upgrade.db');
+      const db = openDatabase(file, driver);
+      const allMigrations = loadMigrations();
+      const upTo4 = allMigrations.filter((m) => m.version <= 4);
+      assert.deepEqual(runMigrations(db, upTo4).applied, [1, 2, 3, 4]);
+
+      const now = '2026-11-26T10:00:00.000Z';
+      const hash = 'a'.repeat(64);
+      db.prepare(
+        `INSERT INTO projects (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit, created_at, updated_at)
+         VALUES ('p1', 'demo', '/repo', 1, 'main', 'abc123', 'cand', 'def456', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status, goal_kind, pinned, created_at, updated_at)
+         VALUES ('g1', 'p1', '目标1', '做点事', 'single', 'claude', 'sonnet', 'single', 'claude', 'idle', 'single', 1, ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO goal_messages (id, goal_id, seq, sender_type, message_json, created_at)
+         VALUES ('gm1', 'g1', 1, 'user', '{"text":"hi"}', ?)`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO tasks (id, goal_id, project_id, number, title, status, branch, created_at, updated_at)
+         VALUES ('t1', 'g1', 'p1', '1.', '任务1', '进行中', 'nexus/t1', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, created_at, updated_at)
+         VALUES ('r1', 't1', 'g1', 'fake', '已完成', 'abc123', ?, ?, ?)`
+      ).run(now, now, now);
+      db.prepare(
+        `INSERT INTO approvals (id, goal_id, task_id, title, type, requester_actor_type, requester_id, requester_name, status, action_summary, commit_hash, created_at, updated_at)
+         VALUES ('ap1', 'g1', 't1', '审批1', '敏感发布', 'AGENT', 'claude', 'Claude', '待审批', 'publish', 'abc123', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO usage_records (id, run_id, project_id, provider_id, model, input_tokens, output_tokens, total_tokens, cost_rmb, source, local_date, recorded_at)
+         VALUES ('u1', 'r1', 'p1', 'claude', 'sonnet', 100, 50, 150, 0.12, 'gateway', '2026-11-26', ?)`
+      ).run(now);
+
+      const oldTypes = ['设计稿', '代码Diff', '测试日志', '运行报告', '截屏存证', '客户回复'] as const;
+      oldTypes.forEach((t, idx) => {
+        db.prepare(
+          `INSERT INTO evidence (id, task_id, goal_id, run_id, name, type, status, branch, commit_ref, sha256, size_bytes, content,
+             submitter_actor_type, submitter_id, submitter_name, display_json, chain_json, version, created_at, updated_at)
+           VALUES (?, 't1', 'g1', ?, ?, ?, '已核验', 'nexus/t1', 'abc123', ?, 12, 'sample-body', 'AGENT', 'claude', 'Claude', '{"k":1}', '[{"id":"c1"}]', 1, ?, ?)`
+        ).run(`ev-${idx + 1}`, idx === 0 ? null : 'r1', `file-${idx + 1}`, t, hash, now, now);
+      });
+      // 带子表外键引用的历史记录，验证 009 重建 evidence 表时不会误删或破坏外键
+      db.prepare(
+        `INSERT INTO evidence_verifications (evidence_id, from_status, to_status, verified_by, verified_at, note, sha256_at_verify, integrity_checked)
+         VALUES ('ev-1', '存证中', '已核验', 'u1', ?, 'ok', ?, 1)`
+      ).run(now, hash);
+      db.prepare(
+        `INSERT INTO evidence_state_events (aggregate_id, sequence, event_type, actor_type, actor_id, created_at)
+         VALUES ('ev-1', 1, 'evidence.created', 'AGENT', 'claude', ?)`
+      ).run(now);
+      db.close();
+
+      // 重新打开并升级到 009
+      const dbUpgraded = openDatabase(file, driver);
+      const upgraded = runMigrations(dbUpgraded);
+      assert.deepEqual(upgraded.skipped, [1, 2, 3, 4]);
+      assert.deepEqual(upgraded.applied, [5, 6, 7, 8, 9]);
+
+      // 外键开关恢复开启且全库外键无损坏
+      assert.equal(Number(dbUpgraded.prepare('PRAGMA foreign_keys').get<{ foreign_keys: number }>()?.foreign_keys), 1);
+      assert.deepEqual(dbUpgraded.prepare('PRAGMA foreign_key_check').all(), []);
+
+      // 断言已有表样本数据完整且新列默认值正确
+      const goal = dbUpgraded.prepare('SELECT id, pinned, archived, approval_mode FROM goals WHERE id = ?').get<any>('g1');
+      assert.equal(Number(goal.pinned), 1);
+      assert.equal(Number(goal.archived), 0);
+      assert.equal(goal.approval_mode, 'on_request');
+
+      const gm = dbUpgraded.prepare('SELECT kind, payload_json FROM goal_messages WHERE id = ?').get<any>('gm1');
+      assert.equal(gm.kind, 'text');
+      assert.equal(gm.payload_json, '{}');
+
+      const usage = dbUpgraded.prepare('SELECT model, input_tokens, price_known, local_date FROM usage_records WHERE id = ?').get<any>('u1');
+      assert.equal(usage.model, 'sonnet');
+      assert.equal(Number(usage.input_tokens), 100);
+      assert.equal(Number(usage.price_known), 1);
+      assert.equal(usage.local_date, '2026-11-26');
+
+      // 断言 evidence 全部旧行保留且 type 原样正确
+      const evRows = dbUpgraded
+        .prepare('SELECT id, run_id, name, type, status, content, archived_at, file_path FROM evidence ORDER BY id')
+        .all<any>();
+      assert.equal(evRows.length, oldTypes.length);
+      oldTypes.forEach((t, idx) => {
+        assert.equal(evRows[idx].id, `ev-${idx + 1}`);
+        assert.equal(evRows[idx].type, t);
+        assert.equal(evRows[idx].content, 'sample-body');
+        assert.equal(evRows[idx].archived_at, null);
+        assert.equal(evRows[idx].file_path, null);
+      });
+      assert.equal(dbUpgraded.prepare('SELECT COUNT(*) AS n FROM evidence_verifications').get<any>()!.n, 1);
+      assert.equal(dbUpgraded.prepare('SELECT COUNT(*) AS n FROM evidence_state_events').get<any>()!.n, 1);
+
+      // 断言索引与触发器已保留
+      const evIndexes = dbUpgraded
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'evidence' AND sql IS NOT NULL ORDER BY name")
+        .all<{ name: string }>()
+        .map((r) => r.name);
+      assert.deepEqual(evIndexes, ['ix_evidence_task', 'ux_evidence_run_name_type']);
+
+      assert.throws(() => dbUpgraded.prepare("DELETE FROM evidence WHERE id = 'ev-1'").run(), /永久保留/);
+      assert.throws(() => dbUpgraded.prepare("UPDATE evidence SET content = 'tampered' WHERE id = 'ev-1'").run(), /不可修改/);
+
+      // 断言新类型「审批记录」可写入，且非法类型仍被拒绝，唯一索引继续生效
+      dbUpgraded
+        .prepare(
+          `INSERT INTO evidence (id, task_id, goal_id, run_id, name, type, status, branch, commit_ref, sha256,
+             submitter_actor_type, submitter_id, submitter_name, created_at, updated_at)
+           VALUES ('ev-apv', 't1', 'g1', 'r1', 'approval-snapshot.json', '审批记录', '存证中', 'nexus/t1', 'abc123', ?,
+             'SYSTEM', 'apv-svc', '审批服务', ?, ?)`
+        )
+        .run(hash, now, now);
+      assert.equal(dbUpgraded.prepare("SELECT type FROM evidence WHERE id = 'ev-apv'").get<any>()?.type, '审批记录');
+
+      assert.throws(() =>
+        dbUpgraded
+          .prepare(
+            `INSERT INTO evidence (id, task_id, goal_id, run_id, name, type, status, branch, commit_ref, sha256,
+               submitter_actor_type, submitter_id, submitter_name, created_at, updated_at)
+             VALUES ('ev-dup', 't1', 'g1', 'r1', 'approval-snapshot.json', '审批记录', '存证中', 'nexus/t1', 'abc123', ?,
+               'SYSTEM', 'apv-svc', '审批服务', ?, ?)`
+          )
+          .run(hash, now, now)
+      );
+      assert.throws(() =>
+        dbUpgraded
+          .prepare(
+            `INSERT INTO evidence (id, task_id, goal_id, run_id, name, type, status, branch, commit_ref, sha256,
+               submitter_actor_type, submitter_id, submitter_name, created_at, updated_at)
+             VALUES ('ev-bad', 't1', 'g1', 'r1', 'bad.txt', '未知类型', '存证中', 'nexus/t1', 'abc123', ?,
+               'SYSTEM', 'apv-svc', '审批服务', ?, ?)`
+          )
+          .run(hash, now, now)
+      );
+
+      // 升级后再次执行迁移幂等
+      const again = runMigrations(dbUpgraded);
+      assert.deepEqual(again.applied, []);
+      assert.deepEqual(again.skipped, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      dbUpgraded.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }
 
 test('迁移文件按序号命名且校验和忽略换行差异', () => {
