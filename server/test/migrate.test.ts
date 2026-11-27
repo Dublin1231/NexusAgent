@@ -14,6 +14,8 @@ function mig(version: number, name: string, sql: string): Migration {
 const drivers: SqliteDriverName[] = (['better-sqlite3', 'node:sqlite'] as SqliteDriverName[]).filter(
   isDriverAvailable
 );
+/** 当前仓库里的全部迁移序号；009 之后新增迁移时无需再改断言里的硬编码列表 */
+const ALL_VERSIONS = loadMigrations().map((m) => m.version);
 
 test('至少有一个 SQLite 驱动可用', () => {
   assert.ok(drivers.length > 0, '没有可用的 SQLite 驱动');
@@ -95,10 +97,10 @@ for (const driver of drivers) {
     db.close();
   });
 
-  test(`[${driver}] 空库从 001 迁到 009：新表、新列、索引、触发器与幂等性`, () => {
+  test(`[${driver}] 空库从 001 迁到最新：新表、新列、索引、触发器与幂等性`, () => {
     const db = openDatabase(':memory:', driver);
     const first = runMigrations(db);
-    assert.deepEqual(first.applied, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(first.applied, ALL_VERSIONS);
     assert.deepEqual(first.skipped, []);
 
     const tables = db
@@ -197,11 +199,11 @@ for (const driver of drivers) {
     // 重复执行幂等
     const second = runMigrations(db);
     assert.deepEqual(second.applied, []);
-    assert.deepEqual(second.skipped, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(second.skipped, ALL_VERSIONS);
     db.close();
   });
 
-  test(`[${driver}] 004 已有库带样本数据升级到 009：数据不丢、usage_records/evidence 旧行与索引/触发器完整`, () => {
+  test(`[${driver}] 004 已有库带样本数据升级到最新：数据不丢、usage_records/evidence 旧行与索引/触发器完整`, () => {
     const dir = makeTempDir('nexus-mig-upgrade-');
     try {
       const file = path.join(dir, 'upgrade.db');
@@ -268,7 +270,7 @@ for (const driver of drivers) {
       const dbUpgraded = openDatabase(file, driver);
       const upgraded = runMigrations(dbUpgraded);
       assert.deepEqual(upgraded.skipped, [1, 2, 3, 4]);
-      assert.deepEqual(upgraded.applied, [5, 6, 7, 8, 9]);
+      assert.deepEqual(upgraded.applied, ALL_VERSIONS.filter((v) => v > 4));
 
       // 外键开关恢复开启且全库外键无损坏
       assert.equal(Number(dbUpgraded.prepare('PRAGMA foreign_keys').get<{ foreign_keys: number }>()?.foreign_keys), 1);
@@ -454,7 +456,7 @@ for (const driver of drivers) {
       // 升级后再次执行迁移幂等
       const again = runMigrations(dbUpgraded);
       assert.deepEqual(again.applied, []);
-      assert.deepEqual(again.skipped, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      assert.deepEqual(again.skipped, ALL_VERSIONS);
       dbUpgraded.close();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

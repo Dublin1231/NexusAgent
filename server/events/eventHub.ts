@@ -1,8 +1,9 @@
 import type { SqlDatabase } from '../db/driver';
+import type { Outbox } from './outbox';
 
 /**
  * SSE 事件中心（OQ-07）：
- * - 每条领域状态事件在同一事务内写入 sse_log（id = revision），提交后推入内存窗口并通知订阅者；
+ * - 每条领域状态事件在同一事务内写入 sse_log（published = 0），由 Outbox 在提交后发布并置 published = 1；
  * - 内存窗口：最近 5 分钟或 2048 条（先到为准）；磁盘 sse_log 保留 7 天；
  * - 续传：Last-Event-ID 在内存窗口内 → 内存重放；在磁盘保留期内 → 磁盘重放；更早 → 40903 REVISION_GAP。
  * 只推送“哪个聚合发生了什么”，不推送业务数据本身；前端收到后按需重新拉取。
@@ -45,6 +46,7 @@ type Listener = (e: StreamEvent) => void;
 export class EventHub {
   private memory: StreamEvent[] = [];
   private listeners = new Set<Listener>();
+  private outbox: Outbox | null = null;
   readonly memoryWindowMs: number;
   readonly memoryMaxEvents: number;
   readonly diskRetentionMs: number;
@@ -65,7 +67,12 @@ export class EventHub {
     return this.memory.length;
   }
 
-  /** 由 appendStateEvent 在事务内调用 */
+  /** 由 createOutbox 接线；没有 Outbox 时 record 直接抛错，避免事件静默丢失 */
+  attachOutbox(outbox: Outbox) {
+    this.outbox = outbox;
+  }
+
+  /** 由 appendStateEvent 在事务内调用：只写库，不做 I/O、不发布 */
   record(table: string, input: { aggregateId: string; eventType: string; sequence: number; actorType: string }) {
     const meta = AGGREGATE_BY_TABLE[table];
     if (!meta) return;
@@ -73,23 +80,17 @@ export class EventHub {
       ? (this.db.prepare(meta.goalSql).get<{ goal_id: string | null }>(input.aggregateId)?.goal_id ?? null)
       : null;
     const createdAt = new Date(this.now()).toISOString();
-    const res = this.db
-      .prepare('INSERT INTO sse_log (aggregate_type, aggregate_id, goal_id, event_type, sequence, actor_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    this.db
+      .prepare(
+        'INSERT INTO sse_log (aggregate_type, aggregate_id, goal_id, event_type, sequence, actor_type, created_at, published) VALUES (?, ?, ?, ?, ?, ?, ?, 0)'
+      )
       .run(meta.type, input.aggregateId, goalId, input.eventType, input.sequence, input.actorType, createdAt);
-    const ev: StreamEvent = {
-      revision: Number(res.lastInsertRowid),
-      aggregateType: meta.type,
-      aggregateId: input.aggregateId,
-      goalId,
-      eventType: input.eventType,
-      sequence: input.sequence,
-      actorType: input.actorType,
-      createdAt,
-    };
-    this.db.afterCommit(() => this.publish(ev));
+    if (!this.outbox) throw new Error('EventHub 未接入 Outbox，状态事件无法发布');
+    this.outbox.scheduleAfterCommit();
   }
 
-  private publish(ev: StreamEvent) {
+  /** 只允许 Outbox 在事务提交后调用；SSE 事件 ID 即 sse_log.id */
+  publish(ev: StreamEvent) {
     this.memory.push(ev);
     this.trimMemory();
     for (const l of this.listeners) l(ev);
