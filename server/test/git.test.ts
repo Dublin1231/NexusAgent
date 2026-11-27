@@ -572,3 +572,57 @@ test('mergeTree：覆盖无冲突与有冲突两种情况且不改动工作区',
     );
   });
 });
+
+// ---------------------------------------------------------------- worktree 原语与分支/未合并检测（BE-304 新增）
+
+test('worktreeAdd / worktreeList / branchExists / hasUnmergedCommits / worktreeRemove / worktreePrune', async () => {
+  const git = await createGitService();
+  await withTempDir(async (tmp) => {
+    const repo = path.join(tmp, 'repo');
+    const wt1 = path.join(tmp, 'wt-1');
+    const wt2 = path.join(tmp, 'wt-中文 目录');
+    fs.mkdirSync(repo, { recursive: true });
+    initRepo(repo, 'main');
+    writeRepoFile(repo, 'init.txt', 'base\n');
+    rawGit(repo, ['add', '.']);
+    rawGit(repo, ['commit', '-m', 'base']);
+    const baseSha = (await git.head(repo))!;
+
+    assert.equal(await git.branchExists(repo, 'main'), true);
+    assert.equal(await git.branchExists(repo, 'refs/heads/main'), true);
+    assert.equal(await git.branchExists(repo, 'nexus/not-exist'), false);
+
+    await git.worktreeAdd(repo, { path: wt1, branch: 'nexus/wt1', baseCommit: baseSha });
+    await git.worktreeAdd(repo, { path: wt2, branch: 'nexus/wt2', baseCommit: baseSha });
+
+    assert.equal(await git.branchExists(repo, 'nexus/wt1'), true);
+    assert.equal((await git.hasUnmergedCommits(repo, 'nexus/wt1', 'refs/heads/main')).hasUnmerged, false);
+
+    // 在 wt1 提交一次，应检出未合并提交
+    writeRepoFile(wt1, 'feat.txt', 'new commit\n');
+    rawGit(wt1, ['add', '.']);
+    rawGit(wt1, ['commit', '-m', 'ahead']);
+    const unmerged = await git.hasUnmergedCommits(repo, 'nexus/wt1', 'refs/heads/main');
+    assert.deepEqual(unmerged, { hasUnmerged: true, aheadCount: 1 });
+
+    const list = await git.worktreeList(repo);
+    assert.equal(list.length, 3);
+    assert.ok(list.some((e) => path.resolve(e.path) === path.resolve(wt2) && e.branch === 'refs/heads/nexus/wt2'));
+
+    // 正常移除 wt1，然后物理删掉 wt2 再 worktreePrune
+    await git.worktreeRemove(repo, wt1);
+    assert.equal(fs.existsSync(wt1), false);
+    await removeTempDirWithRetry(wt2);
+    await git.worktreePrune(repo);
+
+    const listAfter = await git.worktreeList(repo);
+    assert.equal(listAfter.length, 1);
+    assert.equal(path.resolve(listAfter[0].path), path.resolve(repo));
+
+    // 参数注入拦截
+    await assert.rejects(
+      git.worktreeAdd(repo, { path: '-bad', branch: 'nexus/x', baseCommit: baseSha }),
+      GitValidationError
+    );
+  });
+});

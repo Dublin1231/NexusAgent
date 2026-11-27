@@ -7,7 +7,7 @@ import { GoogleGenAI } from '@google/genai';
 import { loadServerConfig } from './server/config';
 import { openDatabase, type SqlDatabase } from './server/db/driver';
 import { runMigrations } from './server/db/migrate';
-import { createApp, attachErrorHandler } from './server/app';
+import { createApp, attachErrorHandler, checkStartupGitVersion } from './server/app';
 
 dotenv.config();
 
@@ -136,6 +136,8 @@ attachErrorHandler(app);
 process.on('unhandledRejection', (reason) => {
   console.error('[NexusAgent unhandledRejection]', reason);
 });
+
+await checkStartupGitVersion();
 
 const httpServer = app.listen(port, config.bindHost, () => {
   console.log(

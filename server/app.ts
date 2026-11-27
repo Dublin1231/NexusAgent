@@ -31,6 +31,7 @@ import { createRunService, type RunService } from './services/runService';
 import { FakeAgentAdapter, type FakeScript } from './agents/fakeAgentAdapter';
 import { EventHub, startPruneSchedule, type EventHubOptions } from './events/eventHub';
 import { createOutbox, type Outbox } from './events/outbox';
+import { createGitService, GitVersionError, type GitService, type GitServiceOptions } from './git';
 import { createStreamRouter } from './routes/streamRoutes';
 
 export interface AppContext {
@@ -54,6 +55,36 @@ export interface CreatedApp {
   sqliteDriver: SqliteDriverName;
   stopPruneSchedule: () => void;
   injectLocalTokenIntoHtml: (html: string, req: express.Request, res: express.Response) => string;
+}
+
+export interface StartupGitCheckResult {
+  ok: boolean;
+  version: string | null;
+  warning: string | null;
+  git: GitService | null;
+}
+
+/**
+ * 架构 §6.2 / BE-304：在开始监听端口前检测 Git >= 2.38；
+ * 版本不足或未安装时按「提示升级」处理（输出明确升级提示，不阻塞非 Git 页面启动，实际 Git/Worktree 操作仍 fail-closed）。
+ */
+export async function checkStartupGitVersion(
+  options: GitServiceOptions & { log?: (msg: string) => void; warn?: (msg: string) => void } = {}
+): Promise<StartupGitCheckResult> {
+  const log = options.log ?? console.log;
+  const warn = options.warn ?? console.warn;
+  try {
+    const git = await createGitService(options);
+    const info = await git.assertVersion();
+    log(`[NexusAgent] Git 版本就绪：${info.raw}`);
+    return { ok: true, version: info.formatted, warning: null, git };
+  } catch (err) {
+    const version = err instanceof GitVersionError ? err.detectedVersion : null;
+    const detail = err instanceof Error ? err.message : String(err);
+    const warning = `Git 版本未满足最低要求（需 Git >= 2.38），worktree 与 merge-tree 功能受限，请升级 Git：${detail}`;
+    warn(`[NexusAgent] ${warning}`);
+    return { ok: false, version, warning, git: null };
+  }
 }
 
 /**

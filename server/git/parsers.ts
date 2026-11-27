@@ -321,6 +321,79 @@ export function parseLogZ(output: string): GitLogEntry[] {
   return entries;
 }
 
+export interface ParsedWorktreeEntry {
+  path: string;
+  head: string | null;
+  branch: string | null;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  lockedReason?: string;
+  prunable: boolean;
+  prunableReason?: string;
+}
+
+/**
+ * 解析 `git worktree list --porcelain -z` 输出。
+ * 每条记录字段由 `\0` 分隔，记录间由空串 `\0\0` 分隔。
+ */
+export function parseWorktreeListPorcelainZ(output: string): ParsedWorktreeEntry[] {
+  if (!output) return [];
+  const tokens = output.split('\0');
+  const entries: ParsedWorktreeEntry[] = [];
+  let current: ParsedWorktreeEntry | null = null;
+
+  const flush = () => {
+    if (current) {
+      entries.push(current);
+      current = null;
+    }
+  };
+
+  for (const token of tokens) {
+    if (token === '') {
+      flush();
+      continue;
+    }
+    if (token.startsWith('worktree ')) {
+      flush();
+      current = {
+        path: token.slice('worktree '.length),
+        head: null,
+        branch: null,
+        detached: false,
+        bare: false,
+        locked: false,
+        prunable: false,
+      };
+      continue;
+    }
+    if (!current) continue;
+
+    if (token.startsWith('HEAD ')) {
+      current.head = token.slice('HEAD '.length);
+    } else if (token.startsWith('branch ')) {
+      current.branch = token.slice('branch '.length);
+    } else if (token === 'detached') {
+      current.detached = true;
+    } else if (token === 'bare') {
+      current.bare = true;
+    } else if (token === 'locked') {
+      current.locked = true;
+    } else if (token.startsWith('locked ')) {
+      current.locked = true;
+      current.lockedReason = token.slice('locked '.length);
+    } else if (token === 'prunable') {
+      current.prunable = true;
+    } else if (token.startsWith('prunable ')) {
+      current.prunable = true;
+      current.prunableReason = token.slice('prunable '.length);
+    }
+  }
+  flush();
+  return entries;
+}
+
 /**
  * 解析 `git merge-tree --write-tree --name-only -z` 输出：
  * - 无冲突（exit 0）：`<tree>\0`
