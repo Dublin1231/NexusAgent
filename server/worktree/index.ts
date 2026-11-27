@@ -21,12 +21,18 @@ export {
 
 export {
   DEFAULT_REMOVE_RETRY_DELAYS_MS,
+  computeNextRetryDelayMs,
   precheckWorktreeRemoval,
   removeWorktreeWithBackoff,
   type RemoveWorktreeOutcome,
   type WorktreeAclInjectOptions,
   type WorktreeAclReport,
 } from './removal';
+
+export {
+  WorktreeRemovalScheduler,
+  type WorktreeRemovalSchedulerOptions,
+} from './scheduler';
 
 export {
   WorktreeService,
@@ -36,6 +42,7 @@ export {
   type EnsureWorktreeInput,
   type EnsureWorktreeResult,
   type OrphanedDiskWorktree,
+  type RecoverWorktreeErrorItem,
   type RecoverWorktreesOptions,
   type RecoverWorktreesReport,
   type RemoveWorktreeOptions,

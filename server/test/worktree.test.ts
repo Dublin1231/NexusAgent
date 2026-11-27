@@ -24,6 +24,7 @@ import {
   WorktreeCreationError,
   WorktreePathSecurityError,
   WorktreePrecheckError,
+  WorktreeRemovalScheduler,
   WorktreeService,
   WorktreeStateConflictError,
   assertPathInsideRoot,
@@ -450,7 +451,7 @@ for (const driver of drivers) {
     });
   });
 
-  test(`[${driver}] W8 删除失败重试：removing → 退避重试 → 原生删除 + prune，分支仍保留`, async () => {
+  test(`[${driver}] W8 删除失败重试：立即返回 removing → 后台调度器退避重试 → 原生删除 + prune，分支仍保留`, async () => {
     await withTempDir(async (tmp) => {
       const repo = path.join(tmp, 'repo');
       const rootDir = path.join(tmp, 'wts');
@@ -464,12 +465,20 @@ for (const driver of drivers) {
         throw new GitError('EPERM: resource busy or locked');
       };
 
+      let currentMs = Date.parse('2026-11-27T12:00:00.000Z');
       const sleepCalls: number[] = [];
       const rig = openTestRig(path.join(tmp, 'db.sqlite'), driver, rootDir, {
         git: lockedGit,
         retryDelaysMs: [5, 10, 15, 15, 15],
+        now: () => new Date(currentMs),
+      });
+      const scheduler = new WorktreeRemovalScheduler({
+        service: rig.service,
+        retryDelaysMs: [5, 10, 15, 15, 15],
+        now: () => new Date(currentMs),
         sleepFn: async (ms) => {
           sleepCalls.push(ms);
+          currentMs += ms;
         },
       });
       try {
@@ -484,10 +493,22 @@ for (const driver of drivers) {
         });
 
         const outcome = await rig.service.remove({ id: worktree.id, repoPath: repo });
+        assert.equal(outcome.status, 'removing');
+        assert.equal(outcome.attempts, 1);
+        assert.equal(outcome.nextRetryAt, new Date(currentMs + 5).toISOString());
+        assert.equal(removeCalls, 1, '首次 remove 失败后立即返回 removing，不在调用内 sleep 重试');
+        assert.deepEqual(sleepCalls, []);
+        assert.equal(rig.service.getById(worktree.id)?.status, 'removing');
+
+        scheduler.start();
+        const deadline = Date.now() + 5_000;
+        while (rig.service.getById(worktree.id)?.status !== 'removed' && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        await scheduler.stop();
+
         assert.equal(removeCalls, 6, '初次失败 + 最多 5 次退避重试');
         assert.deepEqual(sleepCalls, [5, 10, 15, 15, 15]);
-        assert.equal(outcome.usedNativeFallback, true);
-        assert.equal(outcome.pruned, true);
         assert.equal(fs.existsSync(worktree.path), false);
         assert.equal(rig.service.getById(worktree.id)?.status, 'removed');
 
@@ -495,12 +516,13 @@ for (const driver of drivers) {
         assert.equal(listAfter.some((w) => path.resolve(w.path) === path.resolve(worktree.path)), false);
         assert.equal(await realGit.branchExists(repo, worktree.branch), true);
       } finally {
+        await scheduler.stop();
         rig.close();
       }
     });
   });
 
-  test(`[${driver}] W9 崩溃恢复：removing 继续删 / creating 目录在与不在 / 库外孤儿 worktree`, async () => {
+  test(`[${driver}] W9 崩溃恢复：removing 交调度器继续删 / creating 目录在与不在 / 库外孤儿 worktree`, async () => {
     await withTempDir(async (tmp) => {
       const repo = path.join(tmp, 'repo');
       const rootDir = path.join(tmp, 'wts');
@@ -559,7 +581,12 @@ for (const driver of drivers) {
         await git.worktreeAdd(repo, { path: orphanPath, branch: 'nexus/orphan-ext', baseCommit: baseSha });
 
         const report = await rig.service.recover();
-        assert.deepEqual(report.removedFromRemoving, [wtRem.worktree.id]);
+        assert.deepEqual(report.removedFromRemoving, []);
+        assert.deepEqual(report.pendingRemoving, [wtRem.worktree.id]);
+        assert.equal(rig.service.getById(wtRem.worktree.id)?.status, 'removing');
+
+        const scheduler = new WorktreeRemovalScheduler({ service: rig.service });
+        await scheduler.runDue();
         assert.equal(rig.service.getById(wtRem.worktree.id)?.status, 'removed');
 
         assert.deepEqual(report.recoveredReadyFromCreating, ['wt_cre_ok']);
@@ -628,7 +655,7 @@ for (const driver of drivers) {
           )
           .run(tenDaysAgo, tenDaysAgo);
 
-        // t_s13 有成功的 merges 记录，但绑定了一条 S-13 可续接中断运行
+        // t_s13 有成功的 merges 记录，但绑定了一条 S-13 可续接中断运行（011 迁移后收紧为 outcome='interrupted'）
         rig.db
           .prepare(
             `INSERT INTO merges (id, task_id, target_branch, strategy, status, merge_commit, created_at, finished_at)
@@ -638,7 +665,7 @@ for (const driver of drivers) {
         rig.db
           .prepare(
             `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, outcome, commit_ref, session_ref, worktree_id, queued_at, created_at, updated_at)
-             VALUES ('r_s13', 't_s13', 'g1', 'claude-code', '已终止', 'cancelled', ?, 'sess-xyz', ?, ?, ?, ?)`
+             VALUES ('r_s13', 't_s13', 'g1', 'claude-code', '已终止', 'interrupted', ?, 'sess-xyz', ?, ?, ?, ?)`
           )
           .run(baseSha, s13Wt.id, tenDaysAgo, tenDaysAgo, tenDaysAgo);
 

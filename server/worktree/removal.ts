@@ -46,6 +46,7 @@ export interface RemoveWorktreeInternalOptions {
     base_commit: string;
     status: string;
     removal_attempts: number;
+    updated_at?: string;
   };
   /** 显式确认放弃未合并提交；默认 false */
   discardUnmerged?: boolean;
@@ -54,7 +55,8 @@ export interface RemoveWorktreeInternalOptions {
   actorType?: 'USER' | 'AGENT' | 'SYSTEM';
   actorId?: string | null;
   retryDelaysMs?: readonly number[];
-  sleepFn?: (ms: number) => Promise<void>;
+  /** 可注入 rmSync（用于测试原生删除遇 EPERM/EBUSY） */
+  rmSyncFn?: typeof fs.rmSync;
   acl?: WorktreeAclInjectOptions;
   /** 测试可注入自定义平台，默认 process.platform */
   platform?: NodeJS.Platform;
@@ -66,19 +68,34 @@ export interface RemoveWorktreeOutcome {
   path: string;
   branch: string;
   branchPreserved: true;
+  status: 'removed' | 'removing';
   attempts: number;
+  nextRetryAt: string | null;
   usedNativeFallback: boolean;
   pruned: boolean;
   acl: WorktreeAclReport;
 }
 
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+const RETRYABLE_NATIVE_REMOVE_CODES = new Set(['EPERM', 'EBUSY']);
+
+function isRetryableNativeRemoveError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && RETRYABLE_NATIVE_REMOVE_CODES.has(code);
 }
 
-function normalizeCompare(p: string): string {
+function normalizeCompare(p: string, platform: NodeJS.Platform = process.platform): string {
   const resolved = path.resolve(p).replace(/[\\/]+$/, '');
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function computeNextRetryDelayMs(
+  attempts: number,
+  delays: readonly number[] = DEFAULT_REMOVE_RETRY_DELAYS_MS
+): number {
+  if (delays.length === 0) return 0;
+  if (attempts <= 0) return 0;
+  const idx = Math.min(attempts - 1, delays.length - 1);
+  return Math.max(0, delays[idx]);
 }
 
 function runAclHook(
@@ -142,9 +159,10 @@ export async function precheckWorktreeRemoval(opts: {
   branch: string;
   compareBaseRef: string;
   discardUnmerged?: boolean;
+  platform?: NodeJS.Platform;
 }): Promise<void> {
   const safePath = assertPathInsideRoot(opts.worktreePath, opts.rootDir);
-  if (normalizeCompare(safePath) === normalizeCompare(opts.mainRepoPath)) {
+  if (normalizeCompare(safePath, opts.platform) === normalizeCompare(opts.mainRepoPath, opts.platform)) {
     throw new WorktreePrecheckError('dirty', `禁止删除主仓库目录：${safePath}`, { path: safePath });
   }
 
@@ -174,7 +192,11 @@ export async function precheckWorktreeRemoval(opts: {
 }
 
 /**
- * 执行 worktree 删除（带 ACL 衔接、退避重试、原生目录兜底 + git worktree prune；分支始终保留）。
+ * 单步执行 worktree 删除（不阻塞 sleep 重试）：
+ * - 首次 `git worktree remove` 失败时，在事务内置 `removing` 并写 `worktree.removing` 事件后立即返回；
+ * - 后续由调度器按 `DEFAULT_REMOVE_RETRY_DELAYS_MS` 逐轮推进，用尽后走原生 `rmSync` + `git worktree prune`；
+ * - 原生兜底删除遇到 `EPERM`/`EBUSY` 时不抛错，保持 `removing` 并记录 `last_error`；
+ * - 前后 ACL 衔接不变，分支始终保留。
  */
 export async function removeWorktreeWithBackoff(
   opts: RemoveWorktreeInternalOptions
@@ -183,20 +205,29 @@ export async function removeWorktreeWithBackoff(
   const now = opts.now ?? (() => new Date());
   const actorType = opts.actorType ?? 'SYSTEM';
   const actorId = opts.actorId ?? 'worktree-service';
-  const sleep = opts.sleepFn ?? defaultSleep;
   const delays = opts.retryDelaysMs ?? DEFAULT_REMOVE_RETRY_DELAYS_MS;
+  const rmSyncFn = opts.rmSyncFn ?? fs.rmSync;
+  const platform = opts.platform ?? process.platform;
   const compareBase = opts.compareBaseRef || worktree.base_ref || worktree.base_commit;
+  const isRetry = worktree.status === 'removing';
 
   const safePath = assertPathInsideRoot(worktree.path, rootDir);
-  await precheckWorktreeRemoval({
-    git,
-    rootDir,
-    mainRepoPath,
-    worktreePath: safePath,
-    branch: worktree.branch,
-    compareBaseRef: compareBase,
-    discardUnmerged: opts.discardUnmerged,
-  });
+  if (normalizeCompare(safePath, platform) === normalizeCompare(mainRepoPath, platform)) {
+    throw new WorktreePrecheckError('dirty', `禁止删除主仓库目录：${safePath}`, { path: safePath });
+  }
+
+  if (!isRetry) {
+    await precheckWorktreeRemoval({
+      git,
+      rootDir,
+      mainRepoPath,
+      worktreePath: safePath,
+      branch: worktree.branch,
+      compareBaseRef: compareBase,
+      discardUnmerged: opts.discardUnmerged,
+      platform,
+    });
+  }
 
   // 回收前 ACL 清理；失败不删备份、不假装成功
   let beforeAcl: { results: CleanupTargetResult[]; skippedNonWindows: boolean };
@@ -211,83 +242,102 @@ export async function removeWorktreeWithBackoff(
   let usedNativeFallback = false;
   let pruned = false;
 
-  const tryGitRemove = async (): Promise<boolean> => {
-    if (!fs.existsSync(safePath)) {
-      await git.worktreePrune(mainRepoPath);
-      pruned = true;
-      return true;
-    }
-    await git.worktreeRemove(mainRepoPath, safePath);
-    return true;
-  };
-
-  let removedOk = false;
-  let lastError: unknown;
-  try {
-    removedOk = await tryGitRemove();
-  } catch (err) {
-    lastError = err;
-  }
-
-  if (!removedOk) {
-    const errMsg = lastError instanceof Error ? lastError.message : String(lastError);
-    attempts += 1;
-    if (worktree.status !== 'removing') {
+  const persistRemoving = (errMsg: string, nextAttempts: number, nextRetryAt: string) => {
+    const ts = now().toISOString();
+    if (!isRetry) {
       db.transaction(() => {
         db.prepare(
           `UPDATE worktrees SET status = 'removing', removal_attempts = ?, last_error = ?, version = version + 1, updated_at = ? WHERE id = ?`
-        ).run(attempts, errMsg, now().toISOString(), worktree.id);
+        ).run(nextAttempts, errMsg, ts, worktree.id);
         appendStateEvent(db, 'worktree_state_events', {
           aggregateId: worktree.id,
           eventType: 'worktree.removing',
           actorType,
           actorId,
-          payload: { path: safePath, attempts, error: errMsg },
+          payload: { path: safePath, attempts: nextAttempts, nextRetryAt, error: errMsg },
         });
       });
     } else {
       db.prepare('UPDATE worktrees SET removal_attempts = ?, last_error = ?, updated_at = ? WHERE id = ?').run(
-        attempts,
+        nextAttempts,
         errMsg,
-        now().toISOString(),
+        ts,
         worktree.id
       );
     }
+  };
 
-    for (const delayMs of delays) {
-      if (delayMs > 0) await sleep(delayMs);
-      attempts += 1;
+  if (fs.existsSync(safePath)) {
+    const retriesExhausted = isRetry && attempts > delays.length;
+
+    if (!retriesExhausted) {
       try {
-        removedOk = await tryGitRemove();
-        break;
+        await git.worktreeRemove(mainRepoPath, safePath);
       } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        db.prepare('UPDATE worktrees SET removal_attempts = ?, last_error = ?, updated_at = ? WHERE id = ?').run(
-          attempts,
-          msg,
-          now().toISOString(),
-          worktree.id
-        );
+        const errMsg = err instanceof Error ? err.message : String(err);
+        attempts += 1;
+
+        if (!isRetry || attempts <= delays.length) {
+          const delayMs = computeNextRetryDelayMs(attempts, delays);
+          const nextRetryAt = new Date(now().getTime() + delayMs).toISOString();
+          persistRemoving(errMsg, attempts, nextRetryAt);
+          return {
+            worktreeId: worktree.id,
+            path: safePath,
+            branch: worktree.branch,
+            branchPreserved: true,
+            status: 'removing',
+            attempts,
+            nextRetryAt,
+            usedNativeFallback: false,
+            pruned: false,
+            acl: {
+              before: beforeAcl.results,
+              after: [],
+              skippedNonWindows: beforeAcl.skippedNonWindows,
+            },
+          };
+        }
+        // 已用尽全部退避次数（1 次初始 + delays.length 次重试），本轮直接落入原生删除兜底
       }
     }
 
-    if (!removedOk) {
+    if (fs.existsSync(safePath)) {
       usedNativeFallback = true;
-      if (fs.existsSync(safePath)) {
-        // 再次确认路径严格位于 rootDir 内再执行原生删除
+      try {
         const verifiedPath = assertPathInsideRoot(safePath, rootDir);
-        fs.rmSync(verifiedPath, { recursive: true, force: true });
+        rmSyncFn(verifiedPath, { recursive: true, force: true });
+      } catch (nativeErr) {
+        if (isRetryableNativeRemoveError(nativeErr)) {
+          const msg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr);
+          const delayMs = delays.length > 0 ? delays[delays.length - 1] : 30_000;
+          const nextRetryAt = new Date(now().getTime() + delayMs).toISOString();
+          const recordedAttempts = retriesExhausted ? attempts + 1 : attempts;
+          persistRemoving(msg, recordedAttempts, nextRetryAt);
+          return {
+            worktreeId: worktree.id,
+            path: safePath,
+            branch: worktree.branch,
+            branchPreserved: true,
+            status: 'removing',
+            attempts: recordedAttempts,
+            nextRetryAt,
+            usedNativeFallback: true,
+            pruned: false,
+            acl: {
+              before: beforeAcl.results,
+              after: [],
+              skippedNonWindows: beforeAcl.skippedNonWindows,
+            },
+          };
+        }
+        throw nativeErr;
       }
-      await git.worktreePrune(mainRepoPath);
-      pruned = true;
     }
   }
 
-  if (!pruned) {
-    await git.worktreePrune(mainRepoPath);
-    pruned = true;
-  }
+  await git.worktreePrune(mainRepoPath);
+  pruned = true;
 
   // 回收后 ACL 清理（清理主仓库 .git/worktrees/<name> 等残余）
   let afterAcl: { results: CleanupTargetResult[]; skippedNonWindows: boolean };
@@ -322,7 +372,9 @@ export async function removeWorktreeWithBackoff(
     path: safePath,
     branch: worktree.branch,
     branchPreserved: true,
+    status: 'removed',
     attempts,
+    nextRetryAt: null,
     usedNativeFallback,
     pruned,
     acl: {

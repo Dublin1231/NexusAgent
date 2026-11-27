@@ -41,6 +41,10 @@ export class SlotService {
     return this.queue.map((w) => w.id);
   }
 
+  has(id: string): boolean {
+    return this.active.has(id) || this.queue.some((w) => w.id === id);
+  }
+
   acquire(id: string, opts: { priority?: number; timeoutMs?: number } = {}): Promise<SlotLease> {
     if (this.active.has(id) || this.queue.some((w) => w.id === id)) {
       return Promise.reject(new Error(`重复申请槽位：${id}`));
