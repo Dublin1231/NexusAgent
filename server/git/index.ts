@@ -36,6 +36,7 @@ export {
   parseNumstatLines,
   parseNumstatZ,
   parseStatusPorcelainZ,
+  parseWorktreeListPorcelainZ,
   unquoteGitPath,
   type DiffFileStatus,
   type GitLogEntry,
@@ -43,6 +44,7 @@ export {
   type MergeTreeResult,
   type ParsedNameStatusEntry,
   type ParsedNumstatEntry,
+  type ParsedWorktreeEntry,
 } from './parsers';
 
 export {
@@ -57,4 +59,7 @@ export {
   type LogOptions,
   type MergeTreeOptions,
   type ResolvedBaseRef,
+  type UnmergedCommitsResult,
+  type WorktreeAddOptions,
+  type WorktreeRemoveOptions,
 } from './gitService';

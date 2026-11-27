@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
-import { startTestServer, makeTempDir, type TestServer } from './helpers';
+import { startTestServer, makeTempDir, removeTempDirWithRetry, type TestServer } from './helpers';
 import { openDatabase } from '../db/driver';
 import type { SqliteDriverPreference } from '../config';
 import { runMigrations } from '../db/migrate';
@@ -43,7 +43,7 @@ async function withReal(fn: (srv: TestServer) => Promise<void>) {
     await fn(srv);
   } finally {
     await srv.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await removeTempDirWithRetry(dir, 'stateMachinesApi.test');
   }
 }
 

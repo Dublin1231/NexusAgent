@@ -5,9 +5,11 @@ import {
   parseNameStatusZ,
   parseNumstatZ,
   parseStatusPorcelainZ,
+  parseWorktreeListPorcelainZ,
   type DiffFileStatus,
   type GitLogEntry,
   type MergeTreeResult,
+  type ParsedWorktreeEntry,
 } from './parsers';
 import {
   assertDirectoryExists,
@@ -91,6 +93,23 @@ export interface MergeTreeOptions {
   mergeBase?: string;
   allowUnrelatedHistories?: boolean;
   timeoutMs?: number;
+}
+
+export interface WorktreeAddOptions {
+  path: string;
+  branch: string;
+  baseCommit: string;
+  timeoutMs?: number;
+}
+
+export interface WorktreeRemoveOptions {
+  force?: boolean;
+  timeoutMs?: number;
+}
+
+export interface UnmergedCommitsResult {
+  hasUnmerged: boolean;
+  aheadCount: number;
 }
 
 const DEFAULT_DIFF_FILE_MAX_BYTES = 1024 * 1024;
@@ -508,6 +527,105 @@ export class GitService {
     return parsed;
   }
 
+  /** 创建独立 git worktree 并检出新分支：`git worktree add -b <branch> <path> <baseCommit>` */
+  async worktreeAdd(cwd: string, options: WorktreeAddOptions): Promise<void> {
+    await this.ensureReady();
+    await this.ensureRepo(cwd);
+
+    const branch = validateRef(stripHeadRefPrefix(options.branch), 'branch');
+    const baseCommit = validateRevision(options.baseCommit, 'baseCommit');
+    const targetPath = validateSafeFsPath(options.path, 'path');
+
+    await runGit(['worktree', 'add', '-b', branch, targetPath, baseCommit], {
+      ...this.runnerOpts,
+      cwd,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  /** 移除 git worktree：`git worktree remove [--force] <path>` */
+  async worktreeRemove(cwd: string, worktreePath: string, options: WorktreeRemoveOptions = {}): Promise<void> {
+    await this.ensureReady();
+    await this.ensureRepo(cwd);
+
+    const targetPath = validateSafeFsPath(worktreePath, 'worktreePath');
+    const args = ['worktree', 'remove', ...(options.force ? ['--force'] : []), targetPath];
+    await runGit(args, {
+      ...this.runnerOpts,
+      cwd,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  /** 枚举仓库已登记的 worktree 列表：`git worktree list --porcelain -z` */
+  async worktreeList(cwd: string, options: { timeoutMs?: number } = {}): Promise<ParsedWorktreeEntry[]> {
+    await this.ensureReady();
+    await this.ensureRepo(cwd);
+
+    const res = await runGit(['worktree', 'list', '--porcelain', '-z'], {
+      ...this.runnerOpts,
+      cwd,
+      timeoutMs: options.timeoutMs,
+    });
+    return parseWorktreeListPorcelainZ(res.stdout);
+  }
+
+  /** 清理已失效的 worktree 管理记录：`git worktree prune` */
+  async worktreePrune(cwd: string, options: { timeoutMs?: number } = {}): Promise<void> {
+    await this.ensureReady();
+    await this.ensureRepo(cwd);
+
+    await runGit(['worktree', 'prune'], {
+      ...this.runnerOpts,
+      cwd,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  /** 判断本地分支是否存在：`git show-ref --verify --quiet refs/heads/<branch>` */
+  async branchExists(cwd: string, branch: string, options: { timeoutMs?: number } = {}): Promise<boolean> {
+    await this.ensureReady();
+    await this.ensureRepo(cwd);
+
+    const shortBranch = validateRef(stripHeadRefPrefix(branch), 'branch');
+    const res = await runGit(['show-ref', '--verify', '--quiet', `refs/heads/${shortBranch}`], {
+      ...this.runnerOpts,
+      cwd,
+      timeoutMs: options.timeoutMs,
+      allowedExitCodes: [0, 1],
+    });
+    return res.exitCode === 0;
+  }
+
+  /** 判断 branch 相对 baseRef 是否存在尚未合入的提交 */
+  async hasUnmergedCommits(
+    cwd: string,
+    branch: string,
+    baseRef: string,
+    options: { timeoutMs?: number } = {}
+  ): Promise<UnmergedCommitsResult> {
+    await this.ensureReady();
+    await this.ensureRepo(cwd);
+
+    const safeBranch = validateRevision(branch, 'branch');
+    const safeBase = validateRevision(baseRef, 'baseRef');
+    const res = await runGit(['rev-list', '--count', `${safeBase}..${safeBranch}`, '--'], {
+      ...this.runnerOpts,
+      cwd,
+      timeoutMs: options.timeoutMs,
+    });
+    const count = Number.parseInt(res.stdout.trim(), 10);
+    if (!Number.isFinite(count) || count < 0) {
+      throw new GitError(`解析 git rev-list 输出失败：${res.stdout}`, {
+        stdout: res.stdout,
+        stderr: res.stderr,
+        args: res.args,
+        cwd,
+      });
+    }
+    return { hasUnmerged: count > 0, aheadCount: count };
+  }
+
   private async buildDiffRevArgs(
     cwd: string,
     options: { base?: string; head?: string; staged?: boolean }
@@ -541,6 +659,18 @@ function stripRefPrefix(fullRef: string): string {
   if (fullRef.startsWith('refs/remotes/')) return fullRef.slice('refs/remotes/'.length);
   if (fullRef.startsWith('refs/tags/')) return fullRef.slice('refs/tags/'.length);
   return fullRef;
+}
+
+function stripHeadRefPrefix(branch: string): string {
+  return branch.startsWith('refs/heads/') ? branch.slice('refs/heads/'.length) : branch;
+}
+
+function validateSafeFsPath(filePath: string, fieldName: string): string {
+  const checked = validatePathArg(filePath, fieldName);
+  if (checked.startsWith('-')) {
+    throw new GitValidationError(`${fieldName} 不能以 "-" 开头（禁止选项注入）：${checked}`);
+  }
+  return checked;
 }
 
 function sliceUtf8ByBytes(input: string, maxBytes: number): string {

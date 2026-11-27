@@ -5,7 +5,7 @@ import path from 'path';
 import { openDatabase, isDriverAvailable, type SqliteDriverName } from '../db/driver';
 import { runMigrations, loadMigrations, migrationChecksum, MigrationError, type Migration } from '../db/migrate';
 import { appendStateEvent, redactPayload } from '../events/stateEvents';
-import { makeTempDir } from './helpers';
+import { makeTempDir, removeTempDirWithRetry } from './helpers';
 
 function mig(version: number, name: string, sql: string): Migration {
   return { version, name, sql, checksum: migrationChecksum(sql) };
@@ -22,7 +22,7 @@ test('至少有一个 SQLite 驱动可用', () => {
 });
 
 for (const driver of drivers) {
-  test(`[${driver}] 迁移可重复执行：第二次全部跳过`, () => {
+  test(`[${driver}] 迁移可重复执行：第二次全部跳过`, async () => {
     const dir = makeTempDir('nexus-mig-');
     try {
       const file = path.join(dir, 'sub', 'nexus.db');
@@ -38,7 +38,7 @@ for (const driver of drivers) {
       assert.deepEqual(runMigrations(db2).applied, []);
       db2.close();
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      await removeTempDirWithRetry(dir, 'migrate.test');
     }
   });
 
@@ -203,7 +203,7 @@ for (const driver of drivers) {
     db.close();
   });
 
-  test(`[${driver}] 004 已有库带样本数据升级到最新：数据不丢、usage_records/evidence 旧行与索引/触发器完整`, () => {
+  test(`[${driver}] 004 已有库带样本数据升级到最新：数据不丢、usage_records/evidence 旧行与索引/触发器完整`, async () => {
     const dir = makeTempDir('nexus-mig-upgrade-');
     try {
       const file = path.join(dir, 'upgrade.db');
@@ -459,7 +459,7 @@ for (const driver of drivers) {
       assert.deepEqual(again.skipped, ALL_VERSIONS);
       dbUpgraded.close();
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      await removeTempDirWithRetry(dir, 'migrate.test');
     }
   });
 }

@@ -15,34 +15,7 @@ import {
   type OutboxOptions,
 } from '../events/outbox';
 import { appendStateEvent } from '../events/stateEvents';
-
-const RETRYABLE_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
-const RM_MAX_RETRIES = 20;
-const RM_RETRY_DELAY_MS = 100;
-
-async function removeTempDirWithRetry(dir: string): Promise<void> {
-  let retries = 0;
-  while (true) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
-      if (!RETRYABLE_RM_CODES.has(code)) {
-        throw err;
-      }
-      if (retries >= RM_MAX_RETRIES) {
-        const message = err instanceof Error ? err.message : String(err);
-        throw new Error(`清理临时目录失败（dir=${dir}, code=${code}, retries=${retries}）：${message}`, {
-          cause: err,
-        });
-      }
-      retries += 1;
-      console.warn(`[outbox.test] 清理临时目录遇 ${code}，第 ${retries}/${RM_MAX_RETRIES} 次重试：${dir}`);
-      await new Promise((resolve) => setTimeout(resolve, RM_RETRY_DELAY_MS));
-    }
-  }
-}
+import { removeTempDirWithRetry } from './helpers';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -152,7 +125,7 @@ for (const driver of drivers) {
         second.close();
       }
     } finally {
-      await removeTempDirWithRetry(dir);
+      await removeTempDirWithRetry(dir, 'outbox.test');
     }
   });
 
@@ -266,7 +239,7 @@ for (const driver of drivers) {
       assert.equal(Number(row2.attempt_count), 2);
       third.close();
     } finally {
-      await removeTempDirWithRetry(dir);
+      await removeTempDirWithRetry(dir, 'outbox.test');
     }
   });
 
@@ -350,7 +323,7 @@ for (const driver of drivers) {
         fourth.close();
       }
     } finally {
-      await removeTempDirWithRetry(dir);
+      await removeTempDirWithRetry(dir, 'outbox.test');
     }
   });
 

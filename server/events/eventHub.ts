@@ -33,6 +33,7 @@ const AGGREGATE_BY_TABLE: Record<string, { type: string; goalSql: string | null 
   approval_state_events: { type: 'approval', goalSql: 'SELECT goal_id FROM approvals WHERE id = ?' },
   run_state_events: { type: 'run', goalSql: 'SELECT goal_id FROM runs WHERE id = ?' },
   evidence_state_events: { type: 'evidence', goalSql: 'SELECT goal_id FROM evidence WHERE id = ?' },
+  worktree_state_events: { type: 'worktree', goalSql: 'SELECT goal_id FROM worktrees WHERE id = ?' },
 };
 
 export class RevisionGapError extends Error {

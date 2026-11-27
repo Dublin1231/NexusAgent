@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import { startTestServer, makeTempDir, TEST_TOKEN } from './helpers';
+import { startTestServer, makeTempDir, removeTempDirWithRetry, TEST_TOKEN } from './helpers';
 import { INITIAL_PROJECTS } from '../../src/data/initialData';
 
 test('demo 模式：bootstrap 返回种子数据，fs/projects 行为与迁移前一致', async () => {
@@ -104,7 +104,7 @@ test('real 模式：不夹带演示数据，打开真实目录后落库并可重
   } finally {
     await srv.close();
   }
-  fs.rmSync(projectDir, { recursive: true, force: true });
+  await removeTempDirWithRetry(projectDir, 'projectsApi.test');
 });
 
 test('real 模式：/api/v1 全部接口都要求 token，未实现接口返回 404 包络', async () => {

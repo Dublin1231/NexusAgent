@@ -26,6 +26,37 @@ export interface TestServer {
   api: (pathname: string, init?: RequestInit & { json?: unknown }) => Promise<{ status: number; body: any }>;
 }
 
+const RETRYABLE_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+const RM_MAX_RETRIES = 20;
+const RM_RETRY_DELAY_MS = 100;
+
+/**
+ * 异步退避删除临时目录：仅对 Windows 常见的 EPERM/EBUSY/ENOTEMPTY 按 100ms 退避重试，最多 20 次。
+ */
+export async function removeTempDirWithRetry(dir: string, label = 'tempDir'): Promise<void> {
+  let retries = 0;
+  while (true) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
+      if (!RETRYABLE_RM_CODES.has(code)) {
+        throw err;
+      }
+      if (retries >= RM_MAX_RETRIES) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`清理临时目录失败（dir=${dir}, code=${code}, retries=${retries}）：${message}`, {
+          cause: err,
+        });
+      }
+      retries += 1;
+      console.warn(`[${label}] 清理临时目录遇 ${code}，第 ${retries}/${RM_MAX_RETRIES} 次重试：${dir}`);
+      await new Promise((resolve) => setTimeout(resolve, RM_RETRY_DELAY_MS));
+    }
+  }
+}
+
 export function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -69,7 +100,7 @@ export async function startTestServer(
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db?.close();
-      if (!opts.keepData) fs.rmSync(dataDir, { recursive: true, force: true });
+      if (!opts.keepData) await removeTempDirWithRetry(dataDir, 'helpers');
     },
     async api(pathname, init = {}) {
       const headers: Record<string, string> = {

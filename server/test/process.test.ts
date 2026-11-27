@@ -23,6 +23,7 @@ import {
   isPidAlive,
   listWindowsProcesses,
 } from '../process/windowsProcess';
+import { removeTempDirWithRetry } from './helpers';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(TEST_DIR, '../..');
@@ -51,38 +52,12 @@ afterEach(async () => {
   }
 });
 
-const RETRYABLE_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
-const RM_MAX_RETRIES = 20;
-const RM_RETRY_DELAY_MS = 100;
-
-async function removeTempDirWithRetry(dir: string): Promise<void> {
-  let retries = 0;
-  while (true) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
-      if (!RETRYABLE_RM_CODES.has(code)) throw err;
-      if (retries >= RM_MAX_RETRIES) {
-        const message = err instanceof Error ? err.message : String(err);
-        throw new Error(
-          `清理临时目录失败（dir=${dir}, code=${code}, retries=${retries}）：${message}`,
-          { cause: err }
-        );
-      }
-      retries += 1;
-      await new Promise((resolve) => setTimeout(resolve, RM_RETRY_DELAY_MS));
-    }
-  }
-}
-
 async function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-process-test-'));
   try {
     return await fn(dir);
   } finally {
-    await removeTempDirWithRetry(dir);
+    await removeTempDirWithRetry(dir, 'process.test');
   }
 }
 

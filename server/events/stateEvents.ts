@@ -11,6 +11,7 @@ const STATE_EVENT_TABLES = new Set([
   'approval_state_events',
   'run_state_events',
   'evidence_state_events',
+  'worktree_state_events',
 ]);
 
 const SECRET_KEY_PATTERN = /(api[_-]?key|token|secret|password|authorization|cookie)/i;
