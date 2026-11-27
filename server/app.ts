@@ -1,4 +1,5 @@
 import express from 'express';
+import path from 'path';
 import type { GoogleGenAI } from '@google/genai';
 import { ApiStatusCode, okResponse, failResponse, API_CONTRACT_SPECIFICATIONS } from '../src/shared/apiContracts';
 import { isAllowedDocumentHost } from '../src/shared/localFsService';
@@ -33,6 +34,12 @@ import { EventHub, startPruneSchedule, type EventHubOptions } from './events/eve
 import { createOutbox, type Outbox } from './events/outbox';
 import { createGitService, GitVersionError, type GitService, type GitServiceOptions } from './git';
 import { createStreamRouter } from './routes/streamRoutes';
+import {
+  WorktreeRemovalScheduler,
+  createWorktreeService,
+  type WorktreeService,
+  type WorktreeServiceOptions,
+} from './worktree';
 
 export interface AppContext {
   config: ServerConfig;
@@ -44,6 +51,10 @@ export interface AppContext {
   fakeAdapter?: { script?: FakeScript; stepDelayMs?: number };
   /** 测试注入：SSE 窗口与心跳间隔 */
   stream?: EventHubOptions & { heartbeatMs?: number };
+  /** 可选自定义 worktree 根目录（测试必须隔离在临时目录） */
+  worktreesRoot?: string;
+  /** 可选注入 worktree 服务参数（测试用） */
+  worktreeOptions?: Partial<WorktreeServiceOptions>;
 }
 
 export interface CreatedApp {
@@ -52,6 +63,8 @@ export interface CreatedApp {
   slots: SlotService;
   hub: EventHub;
   outbox: Outbox;
+  worktrees: WorktreeService;
+  removalScheduler: WorktreeRemovalScheduler;
   sqliteDriver: SqliteDriverName;
   stopPruneSchedule: () => void;
   injectLocalTokenIntoHtml: (html: string, req: express.Request, res: express.Response) => string;
@@ -175,9 +188,13 @@ export function createApp(ctx: AppContext): CreatedApp {
     });
   }
 
+  const worktrees = createWorktreeService({
+    db,
+    rootDir: ctx.worktreesRoot ?? path.join(config.dataDir, 'worktrees'),
+    ...ctx.worktreeOptions,
+  });
+  const removalScheduler = new WorktreeRemovalScheduler({ service: worktrees });
   const stopPruneSchedule = startPruneSchedule(hub);
-  // 架构 §7.3 第 5 步：开始监听端口之前补发 outbox（完整 ReconcileService 由 BE-307 接入）
-  outbox.recover();
 
   // 领域接口先于 demo 旧接口挂载：同路径（POST /tasks、/approvals/:id/decision）由真实状态机处理
   app.use(createDomainRouter(db, domain));
@@ -219,7 +236,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     return `${metaTag}\n${modeTag}\n${html}`;
   }
 
-  return { app, injectLocalTokenIntoHtml, runs, slots, hub, outbox, sqliteDriver: db.driver, stopPruneSchedule };
+  return { app, injectLocalTokenIntoHtml, runs, slots, hub, outbox, worktrees, removalScheduler, sqliteDriver: db.driver, stopPruneSchedule };
 }
 
 /** 统一兜底错误处理，防止单次异常直接断开 TCP 连接或导致进程退出 */

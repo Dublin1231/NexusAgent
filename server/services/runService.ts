@@ -19,7 +19,7 @@ export interface RunDto {
   goalId: string | null;
   adapterId: string;
   status: '运行中' | '等待中' | '待人工干预' | '已完成' | '已终止';
-  outcome: 'succeeded' | 'failed' | 'cancelled' | 'timeout' | null;
+  outcome: 'succeeded' | 'failed' | 'cancelled' | 'timeout' | 'interrupted' | 'start_failed' | null;
   failureReason: string | null;
   commit: string;
   priority: number;
@@ -27,6 +27,7 @@ export interface RunDto {
   model: string | null;
   totalTokens: number | null;
   durationMs: number | null;
+  cwd: string | null;
   queuedAt: string;
   startedAt: string | null;
   endedAt: string | null;
@@ -47,6 +48,7 @@ const toDto = (r: any): RunDto => ({
   model: r.model,
   totalTokens: r.total_tokens === null ? null : Number(r.total_tokens),
   durationMs: r.duration_ms === null ? null : Number(r.duration_ms),
+  cwd: r.cwd ?? null,
   queuedAt: r.queued_at,
   startedAt: r.started_at,
   endedAt: r.ended_at,
@@ -180,7 +182,10 @@ export function createRunService(deps: {
     }
     try {
       if (getRow(runId).status !== '等待中') return; // 排队期间已被终止
-      const adapter = deps.adapterFactory!();
+      if (!deps.adapterFactory) {
+        throw new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, '当前没有可用的 Agent 适配器');
+      }
+      const adapter = deps.adapterFactory();
       const task = db.prepare('SELECT id, goal_id, title, description FROM tasks WHERE id = ?').get<any>(r.task_id);
       const started = await adapter.start({
         task: { taskId: task.id, goalId: task.goal_id ?? '', prompt: `${task.title}\n${task.description}`, workdir: '', permission: '只读' },
@@ -248,6 +253,18 @@ export function createRunService(deps: {
       const p = execute(id).catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message })).finally(() => running.delete(id));
       running.set(id, p);
       return toDto(getRow(id));
+    },
+
+    /** 启动恢复用（§7.3 第 3 步）：将已落库的「等待中」运行按原优先级重新放入内存队列，幂等跳过已在队列/执行中的运行 */
+    requeue(id: string): boolean {
+      if (running.has(id) || slots.has(id)) return false;
+      const r = getRow(id);
+      if (r.status !== '等待中') return false;
+      const p = execute(id)
+        .catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message }))
+        .finally(() => running.delete(id));
+      running.set(id, p);
+      return true;
     },
 
     /** 终止：排队中直接取消；运行中标记终止，适配器在下一条事件前 stop（真实进程树终止未实现） */

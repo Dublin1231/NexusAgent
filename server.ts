@@ -7,7 +7,8 @@ import { GoogleGenAI } from '@google/genai';
 import { loadServerConfig } from './server/config';
 import { openDatabase, type SqlDatabase } from './server/db/driver';
 import { runMigrations } from './server/db/migrate';
-import { createApp, attachErrorHandler, checkStartupGitVersion } from './server/app';
+import { createApp, attachErrorHandler } from './server/app';
+import { prepareServerBeforeListen } from './server/startup';
 
 dotenv.config();
 
@@ -49,7 +50,8 @@ if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_
   });
 }
 
-const { app, injectLocalTokenIntoHtml, sqliteDriver, stopPruneSchedule } = createApp({ config, db, ai });
+const { app, injectLocalTokenIntoHtml, runs, outbox, worktrees, removalScheduler, sqliteDriver, stopPruneSchedule } =
+  createApp({ config, db, ai });
 console.log(`[NexusAgent] SQLite 驱动：${sqliteDriver}`);
 
 // 动态提供用户放入 public/assets/agents/（及生产 dist/assets/agents/）的 Agent 图标：
@@ -137,7 +139,22 @@ process.on('unhandledRejection', (reason) => {
   console.error('[NexusAgent unhandledRejection]', reason);
 });
 
-await checkStartupGitVersion();
+try {
+  await prepareServerBeforeListen({
+    config,
+    db,
+    outbox,
+    runs,
+    worktrees,
+    removalScheduler,
+  });
+} catch (err) {
+  console.error('[NexusAgent] 启动前恢复失败，服务退出（不进入端口监听）：', err instanceof Error ? err.message : err);
+  await removalScheduler.stop().catch(() => {});
+  stopPruneSchedule();
+  db?.close();
+  process.exit(1);
+}
 
 const httpServer = app.listen(port, config.bindHost, () => {
   console.log(
@@ -149,12 +166,21 @@ const httpServer = app.listen(port, config.bindHost, () => {
 httpServer.keepAliveTimeout = 65_000;
 httpServer.headersTimeout = 66_000;
 
+let shuttingDown = false;
 const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   httpServer.close(() => {
-    stopPruneSchedule();
-    db?.close();
-    process.exit(0);
+    void removalScheduler
+      .stop()
+      .catch((err) => console.error('[NexusAgent] 停止 worktree 删除调度器失败', err))
+      .finally(() => {
+        stopPruneSchedule();
+        db?.close();
+        process.exit(0);
+      });
   });
+  httpServer.closeAllConnections?.();
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

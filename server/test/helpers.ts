@@ -7,9 +7,11 @@ import { loadServerConfig, type ServerConfig } from '../config';
 import { openDatabase, type SqlDatabase } from '../db/driver';
 import { runMigrations } from '../db/migrate';
 import { createApp, attachErrorHandler, type AppContext } from '../app';
+import { reconcile } from '../services/reconcileService';
 import type { RunService } from '../services/runService';
 import type { SlotService } from '../services/slotService';
 import type { EventHub } from '../events/eventHub';
+import type { WorktreeRemovalScheduler, WorktreeService } from '../worktree';
 
 export const TEST_TOKEN = 'test-token-placeholder';
 
@@ -21,6 +23,8 @@ export interface TestServer {
   runs: RunService;
   slots: SlotService;
   hub: EventHub;
+  worktrees: WorktreeService;
+  removalScheduler: WorktreeRemovalScheduler;
   close: (opts?: { keepData?: boolean }) => Promise<void>;
   /** 带本机 token 与回环 Host 的请求 */
   api: (pathname: string, init?: RequestInit & { json?: unknown }) => Promise<{ status: number; body: any }>;
@@ -78,8 +82,20 @@ export async function startTestServer(
     db = openDatabase(config.dbFile, config.sqliteDriver);
     runMigrations(db);
   }
-  const { app, runs, slots, hub, stopPruneSchedule } = createApp({ config, db, ...extra });
+  const { app, runs, slots, hub, outbox, worktrees, removalScheduler, stopPruneSchedule } = createApp({
+    config,
+    db,
+    worktreesRoot: path.join(dataDir, 'worktrees'),
+    ...extra,
+  });
   attachErrorHandler(app);
+  if (config.dataMode === 'real' && db) {
+    const report = await reconcile({ db, config, outbox, runs, worktrees });
+    if (report.hasFailure) {
+      throw new Error(`测试服务启动恢复失败：${JSON.stringify(report)}`);
+    }
+    removalScheduler.start();
+  }
   const server: Server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -94,8 +110,11 @@ export async function startTestServer(
     runs,
     slots,
     hub,
+    worktrees,
+    removalScheduler,
     async close(opts = {}) {
       await runs.drain();
+      await removalScheduler.stop();
       stopPruneSchedule();
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));

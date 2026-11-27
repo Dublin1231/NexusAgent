@@ -67,3 +67,16 @@ export function canVerifyEvidence(from: EvidenceStatus, to: EvidenceVerifyTarget
 
 export type RunStatus = '运行中' | '等待中' | '待人工干预' | '已完成' | '已终止';
 export const RUN_TERMINAL: readonly RunStatus[] = ['已完成', '已终止'];
+
+/** 运行状态机（架构 §4.3）：运行中 ⇄ 待人工干预；运行中 / 待人工干预 / 等待中 → 已终止 */
+export const RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
+  等待中: ['运行中', '已终止'],
+  运行中: ['待人工干预', '已完成', '已终止'],
+  待人工干预: ['运行中', '已终止'],
+  已完成: [],
+  已终止: [],
+};
+
+export function canTransitionRun(from: RunStatus, to: RunStatus): boolean {
+  return RUN_TRANSITIONS[from]?.includes(to) ?? false;
+}
