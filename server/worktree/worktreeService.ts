@@ -17,6 +17,8 @@ import {
   resolveUniqueBranchName,
 } from './naming';
 import {
+  DEFAULT_REMOVE_RETRY_DELAYS_MS,
+  computeNextRetryDelayMs,
   removeWorktreeWithBackoff,
   type RemoveWorktreeOutcome,
   type WorktreeAclInjectOptions,
@@ -60,7 +62,7 @@ export interface WorktreeServiceOptions {
   /** 可注入根目录，测试必须传 os.tmpdir() 下路径，禁止写入真实 %LOCALAPPDATA% */
   rootDir?: string;
   retryDelaysMs?: readonly number[];
-  sleepFn?: (ms: number) => Promise<void>;
+  rmSyncFn?: typeof fs.rmSync;
   platform?: NodeJS.Platform;
   now?: () => Date;
   capabilitiesPath?: string;
@@ -114,6 +116,7 @@ export interface RecoverWorktreesOptions {
 
 export interface RecoverWorktreesReport {
   removedFromRemoving: string[];
+  pendingRemoving: string[];
   recoveredReadyFromCreating: string[];
   markedFailedFromCreating: string[];
   markedOrphanedRows: string[];
@@ -130,7 +133,7 @@ export interface AutoCleanItem {
   worktreeId: string;
   taskId: string;
   path: string;
-  action: 'removed' | 'skipped';
+  action: 'removed' | 'removing' | 'skipped';
   reason: string;
 }
 
@@ -208,22 +211,38 @@ export class WorktreeService {
   readonly db: SqlDatabase;
   readonly rootDir: string;
   private gitInstance: GitService | null;
-  private readonly retryDelaysMs?: readonly number[];
-  private readonly sleepFn?: (ms: number) => Promise<void>;
+  readonly configuredRetryDelaysMs?: readonly number[];
+  private readonly rmSyncFn?: typeof fs.rmSync;
   private readonly platform: NodeJS.Platform;
   private readonly now: () => Date;
   private readonly supportsResume: (adapterId: string) => boolean;
+  private readonly inFlightRemovals = new Set<string>();
+  private readonly removingListeners = new Set<(worktreeId: string, nextRetryAtMs: number) => void>();
 
   constructor(options: WorktreeServiceOptions) {
     this.db = options.db;
     this.gitInstance = options.git ?? null;
     this.platform = options.platform ?? process.platform;
     this.rootDir = path.resolve(options.rootDir ?? resolveDefaultWorktreesRoot(process.env, this.platform));
-    this.retryDelaysMs = options.retryDelaysMs;
-    this.sleepFn = options.sleepFn;
+    this.configuredRetryDelaysMs = options.retryDelaysMs;
+    this.rmSyncFn = options.rmSyncFn;
     this.now = options.now ?? (() => new Date());
     this.supportsResume =
       options.supportsResume ?? loadDefaultResumeChecker(options.capabilitiesPath ?? DEFAULT_CAPABILITIES_PATH);
+  }
+
+  onRemoving(listener: (worktreeId: string, nextRetryAtMs: number) => void): () => void {
+    this.removingListeners.add(listener);
+    return () => this.removingListeners.delete(listener);
+  }
+
+  private emitRemoving(worktreeId: string, nextRetryAt: string | null): void {
+    if (!nextRetryAt) return;
+    const ms = Date.parse(nextRetryAt);
+    const targetMs = Number.isFinite(ms) ? ms : this.now().getTime();
+    for (const listener of this.removingListeners) {
+      listener(worktreeId, targetMs);
+    }
   }
 
   private async getGit(): Promise<GitService> {
@@ -448,11 +467,34 @@ export class WorktreeService {
     }
   }
 
+  private buildRemovingOutcome(row: WorktreeRow): RemoveWorktreeOutcome {
+    const delays = this.configuredRetryDelaysMs ?? DEFAULT_REMOVE_RETRY_DELAYS_MS;
+    const attempts = Number(row.removal_attempts ?? 0);
+    const delayMs = computeNextRetryDelayMs(attempts, delays);
+    const updatedMs = Date.parse(row.updated_at);
+    const baseMs = Number.isFinite(updatedMs) ? updatedMs : this.now().getTime();
+    return {
+      worktreeId: row.id,
+      path: row.path,
+      branch: row.branch,
+      branchPreserved: true,
+      status: 'removing',
+      attempts,
+      nextRetryAt: new Date(baseMs + delayMs).toISOString(),
+      usedNativeFallback: false,
+      pruned: false,
+      acl: {
+        before: [],
+        after: [],
+        skippedNonWindows: this.platform !== 'win32',
+      },
+    };
+  }
+
   /**
-   * 删除 worktree（带预检、ACL 衔接、退避重试、原生兜底 + prune，保留分支）。
+   * 删除 worktree（带预检、ACL 衔接、进程内互斥、立即返回 removing 交后台调度器重试，分支保留）。
    */
   async remove(options: RemoveWorktreeOptions): Promise<RemoveWorktreeOutcome> {
-    const git = await this.getGit();
     const row = options.id
       ? this.db.prepare('SELECT * FROM worktrees WHERE id = ?').get<WorktreeRow>(options.id)
       : options.taskId
@@ -462,27 +504,92 @@ export class WorktreeService {
       throw new WorktreeNotFoundError(options.id ?? options.taskId ?? '(empty)');
     }
 
-    return removeWorktreeWithBackoff({
-      db: this.db,
-      git,
-      rootDir: this.rootDir,
-      mainRepoPath: options.repoPath,
-      worktree: row,
-      discardUnmerged: options.discardUnmerged,
-      compareBaseRef: options.compareBaseRef,
-      actorType: options.actorType,
-      actorId: options.actorId,
-      retryDelaysMs: this.retryDelaysMs,
-      sleepFn: this.sleepFn,
-      acl: options.acl,
-      platform: this.platform,
-      now: this.now,
-    });
+    if (this.inFlightRemovals.has(row.id) || row.status === 'removing') {
+      return this.buildRemovingOutcome(row);
+    }
+
+    this.inFlightRemovals.add(row.id);
+    try {
+      const git = await this.getGit();
+      const fresh = this.db.prepare('SELECT * FROM worktrees WHERE id = ?').get<WorktreeRow>(row.id);
+      if (!fresh) {
+        throw new WorktreeNotFoundError(row.id);
+      }
+      if (fresh.status === 'removing') {
+        return this.buildRemovingOutcome(fresh);
+      }
+
+      const outcome = await removeWorktreeWithBackoff({
+        db: this.db,
+        git,
+        rootDir: this.rootDir,
+        mainRepoPath: options.repoPath,
+        worktree: fresh,
+        discardUnmerged: options.discardUnmerged,
+        compareBaseRef: options.compareBaseRef,
+        actorType: options.actorType,
+        actorId: options.actorId,
+        retryDelaysMs: this.configuredRetryDelaysMs,
+        rmSyncFn: this.rmSyncFn,
+        acl: options.acl,
+        platform: this.platform,
+        now: this.now,
+      });
+      if (outcome.status === 'removing') {
+        this.emitRemoving(outcome.worktreeId, outcome.nextRetryAt);
+      }
+      return outcome;
+    } finally {
+      this.inFlightRemovals.delete(row.id);
+    }
   }
 
   /**
-   * 崩溃恢复（§6.1 / §7.3，只提供函数，启动接线留给 BE-307）：
-   * 1. removing → 继续删除；
+   * 由后台调度器调用：对处于 `removing` 状态的 worktree 执行单次退避重试或原生兜底删除（进程内互斥）。
+   */
+  async processScheduledRemoval(
+    worktreeId: string,
+    options: { repoPath: string; acl?: WorktreeAclInjectOptions }
+  ): Promise<RemoveWorktreeOutcome | null> {
+    const row = this.db.prepare('SELECT * FROM worktrees WHERE id = ?').get<WorktreeRow>(worktreeId);
+    if (!row || row.status !== 'removing') {
+      return null;
+    }
+    if (this.inFlightRemovals.has(row.id)) {
+      return this.buildRemovingOutcome(row);
+    }
+
+    this.inFlightRemovals.add(row.id);
+    try {
+      const git = await this.getGit();
+      const fresh = this.db.prepare('SELECT * FROM worktrees WHERE id = ?').get<WorktreeRow>(row.id);
+      if (!fresh || fresh.status !== 'removing') {
+        return null;
+      }
+
+      return await removeWorktreeWithBackoff({
+        db: this.db,
+        git,
+        rootDir: this.rootDir,
+        mainRepoPath: options.repoPath,
+        worktree: fresh,
+        discardUnmerged: true,
+        actorType: 'SYSTEM',
+        actorId: 'worktree-removal-scheduler',
+        retryDelaysMs: this.configuredRetryDelaysMs,
+        rmSyncFn: this.rmSyncFn,
+        acl: options.acl,
+        platform: this.platform,
+        now: this.now,
+      });
+    } finally {
+      this.inFlightRemovals.delete(row.id);
+    }
+  }
+
+  /**
+   * 崩溃恢复（§6.1 / §7.3）：
+   * 1. removing → 登记进 pendingRemoving，交给 WorktreeRemovalScheduler 继续退避重试；
    * 2. creating → 目录有效则补登记为 ready，无效则清半成品并置 failed；
    * 3. 用 git worktree list --porcelain 与库对账：
    *    - 库中 ready/in_use 但磁盘丢失 → 标 orphaned；
@@ -492,6 +599,7 @@ export class WorktreeService {
     const git = await this.getGit();
     const report: RecoverWorktreesReport = {
       removedFromRemoving: [],
+      pendingRemoving: [],
       recoveredReadyFromCreating: [],
       markedFailedFromCreating: [],
       markedOrphanedRows: [],
@@ -506,27 +614,12 @@ export class WorktreeService {
       return p?.directory_path ?? null;
     };
 
-    // 1. 继续清理 removing
-    const removingRows = this.db.prepare("SELECT * FROM worktrees WHERE status = 'removing'").all<WorktreeRow>();
+    // 1. 盘点 removing（不阻塞同步删，交给后台 WorktreeRemovalScheduler 继续推进）
+    const removingRows = this.db
+      .prepare("SELECT id FROM worktrees WHERE status = 'removing' ORDER BY updated_at ASC, id ASC")
+      .all<{ id: string }>();
     for (const row of removingRows) {
-      const repoPath = resolveRepoPath(row.project_id);
-      if (!repoPath) continue;
-      await removeWorktreeWithBackoff({
-        db: this.db,
-        git,
-        rootDir: this.rootDir,
-        mainRepoPath: repoPath,
-        worktree: row,
-        discardUnmerged: true,
-        actorType: 'SYSTEM',
-        actorId: 'reconcile-worktree',
-        retryDelaysMs: this.retryDelaysMs,
-        sleepFn: this.sleepFn,
-        acl: options.acl,
-        platform: this.platform,
-        now: this.now,
-      });
-      report.removedFromRemoving.push(row.id);
+      report.pendingRemoving.push(row.id);
     }
 
     // 2. 处理中断的 creating
@@ -581,9 +674,9 @@ export class WorktreeService {
       }
     }
 
-    // 3. 库内外对账
+    // 3. 库内外对账（removing 仍在等待调度器删除，不应被误判为库外孤儿目录）
     const activeRows = this.db
-      .prepare("SELECT * FROM worktrees WHERE status IN ('ready', 'in_use', 'merged')")
+      .prepare("SELECT * FROM worktrees WHERE status IN ('ready', 'in_use', 'merged', 'removing')")
       .all<WorktreeRow>();
     const activeByNormPath = new Map<string, WorktreeRow>();
     for (const r of activeRows) {
@@ -622,7 +715,7 @@ export class WorktreeService {
 
     // 库内 ready / in_use 但磁盘丢失 → 标 orphaned
     for (const row of activeRows) {
-      if (row.status === 'merged') continue;
+      if (row.status === 'merged' || row.status === 'removing') continue;
       const normPath = normalizeCompare(row.path, this.platform);
       const existsOnDisk = fs.existsSync(row.path) && (await git.isRepo(row.path));
       if (!existsOnDisk || (diskKnownPaths.size > 0 && !diskKnownPaths.has(normPath))) {
@@ -670,7 +763,7 @@ export class WorktreeService {
 
     const r = runs[0];
     if (!r.session_ref || !r.session_ref.trim()) return false;
-    if (r.status !== '已终止' || r.outcome === 'succeeded') return false;
+    if (r.status !== '已终止' || r.outcome !== 'interrupted') return false;
     return this.supportsResume(r.adapter_id);
   }
 
@@ -683,7 +776,7 @@ export class WorktreeService {
   async autoCleanMerged(options: AutoCleanOptions = {}): Promise<AutoCleanItem[]> {
     const retentionDays = options.retentionDays ?? 7;
     const cutoffMs = this.now().getTime() - retentionDays * 86_400_000;
-    const git = await this.getGit();
+    await this.getGit();
 
     const rows = this.db.prepare("SELECT * FROM worktrees WHERE status = 'merged'").all<WorktreeRow>();
     const results: AutoCleanItem[] = [];
@@ -748,28 +841,24 @@ export class WorktreeService {
         continue;
       }
 
-      await removeWorktreeWithBackoff({
-        db: this.db,
-        git,
-        rootDir: this.rootDir,
-        mainRepoPath: repoPath,
-        worktree: row,
+      const outcome = await this.remove({
+        id: row.id,
+        repoPath,
         discardUnmerged: true,
         actorType: 'SYSTEM',
         actorId: 'auto-clean-worktree',
-        retryDelaysMs: this.retryDelaysMs,
-        sleepFn: this.sleepFn,
         acl: options.acl,
-        platform: this.platform,
-        now: this.now,
       });
 
       results.push({
         worktreeId: row.id,
         taskId: row.task_id,
         path: row.path,
-        action: 'removed',
-        reason: `已合并超过 ${retentionDays} 天，已删除目录并保留分支`,
+        action: outcome.status === 'removing' ? 'removing' : 'removed',
+        reason:
+          outcome.status === 'removing'
+            ? `已合并超过 ${retentionDays} 天，已进入后台重试删除队列`
+            : `已合并超过 ${retentionDays} 天，已删除目录并保留分支`,
       });
     }
 
