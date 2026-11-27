@@ -485,6 +485,8 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 | 自动清理 | 合并后 N 天（默认 7 天）删除目录，分支保留。**有可续接的中断运行（S-13）的 worktree 不清理**，手动清理时也跳过并写明原因（FR-SET-07） |
 | 沙箱兼容 | Agent 只写 worktree 工作区，提交由平台完成（§5.6）；在真实 `git worktree add` 目录下的读写与平台提交，待补测 VR-210 确认 |
 
+> **实现对齐（BE-304，2026-11-27）**：自动清理只认 `merges.finished_at`（且 `merges.status = 'succeeded'`），不用 `worktrees.updated_at` 兜底；库外孤儿目录只出现在盘点结果（`orphanedDiskWorktrees`）里，不写入 `worktrees` 表（`task_id` 为 `NOT NULL UNIQUE REFERENCES tasks(id)`）；`40920` 由 `WorktreePrecheckError` 携带并用 `reason` 区分 `'dirty'` 和 `'unmerged_commits'`；启动时在 `server.ts` 监听前调 `checkStartupGitVersion()` 检测 Git 版本，不足时只警告提示升级，不阻塞非 Git 页面启动（实际 Git/Worktree 操作仍 fail-closed）。
+
 ### 6.2 GitService
 
 统一用 `spawn('git', args, {cwd, env:{GIT_TERMINAL_PROMPT:'0', LC_ALL:'C'}})` 调用，解析 porcelain 输出。提供 `isRepo / branch / head / dirty / resolveBaseRef / diffSummary（--numstat -M + --name-status）/ diffFile / log / mergeTree`。合并冲突预检用 `git merge-tree --write-tree`，不会改动工作区。**要求 Git ≥ 2.38**，启动时检测，版本不够就提示升级。
