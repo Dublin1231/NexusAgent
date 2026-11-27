@@ -352,6 +352,7 @@ for (const driver of drivers) {
     try {
       const all = loadMigrations();
       const upTo9 = all.filter((m) => m.version <= 9);
+      const upTo10 = all.filter((m) => m.version <= 10);
       assert.deepEqual(runMigrations(db, upTo9).applied, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
       insertProject(db);
@@ -361,7 +362,7 @@ for (const driver of drivers) {
          VALUES ('project', 'p1', NULL, 'project.created', 1, 'USER', ?)`
       ).run(oldAt);
 
-      const upgraded = runMigrations(db, all);
+      const upgraded = runMigrations(db, upTo10);
       assert.deepEqual(upgraded.skipped, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
       assert.deepEqual(upgraded.applied, [10]);
 

@@ -134,6 +134,7 @@ for (const driver of drivers) {
       'output_tokens',
       'cost_rmb',
       'usage_source',
+      'cwd',
     ]) {
       assert.ok(colNames('runs').includes(col), `runs 缺少 ${col}`);
     }
@@ -458,6 +459,226 @@ for (const driver of drivers) {
       assert.deepEqual(again.applied, []);
       assert.deepEqual(again.skipped, ALL_VERSIONS);
       dbUpgraded.close();
+    } finally {
+      await removeTempDirWithRetry(dir, 'migrate.test');
+    }
+  });
+
+  test(`[${driver}] 010 → 011 升级：runs/goal_messages 重建不丢数据、索引触发器外键一致、允许 interrupted/start_failed/system`, async () => {
+    const dir = makeTempDir('nexus-mig-011-');
+    try {
+      const file = path.join(dir, 'upgrade-011.db');
+      const db = openDatabase(file, driver);
+      const allMigrations = loadMigrations();
+      const upTo10 = allMigrations.filter((m) => m.version <= 10);
+      assert.deepEqual(runMigrations(db, upTo10).applied, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+      const now = '2026-11-27T10:00:00.000Z';
+      db.prepare(
+        `INSERT INTO projects (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit, created_at, updated_at)
+         VALUES ('p1', 'demo', '/repo', 1, 'main', 'abc123', 'main', 'abc123', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status, goal_kind, approval_mode, created_at, updated_at)
+         VALUES ('g1', 'p1', '目标1', '做点事', 'single', 'claude', 'sonnet', 'single', 'claude', 'idle', 'single', 'on_request', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO tasks (id, goal_id, project_id, number, title, status, branch, created_at, updated_at)
+         VALUES ('t1', 'g1', 'p1', '1.', '任务1', '进行中', 'nexus/t1', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO goal_messages (id, goal_id, seq, sender_type, message_json, created_at, kind, ref_type, ref_id, payload_json)
+         VALUES ('gm1', 'g1', 1, 'user', '{"text":"hi"}', ?, 'text', NULL, NULL, '{}')`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO goal_messages (id, goal_id, seq, sender_type, message_json, created_at, kind, ref_type, ref_id, payload_json)
+         VALUES ('gm2', 'g1', 2, 'agent', '{"text":"ok"}', ?, 'dispatch_card', 'run', 'r1', '{"ok":true}')`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO runs (
+           id, task_id, goal_id, executor_id, adapter_id, status, outcome, failure_reason, commit_ref, priority,
+           pid, exit_code, model, total_tokens, duration_ms, queued_at, started_at, ended_at, version, created_at, updated_at,
+           approval_mode, session_ref, timeout_class, last_output_at, paused_ms, worktree_id, input_tokens, output_tokens, cost_rmb, usage_source
+         ) VALUES (
+           'r1', 't1', 'g1', 'ex1', 'claude-code', '已完成', 'succeeded', NULL, 'abc123', 5,
+           12345, 0, 'claude-sonnet-4', 150, 3200, ?, ?, ?, 2, ?, ?,
+           'full_access', 'sess-1', 'coding', ?, 200, 'wt-1', 100, 50, 0.05, 'agent_event'
+         )`
+      ).run(now, now, now, now, now, now);
+      db.prepare(
+        `INSERT INTO runs (
+           id, task_id, goal_id, adapter_id, status, outcome, failure_reason, commit_ref, priority,
+           queued_at, version, created_at, updated_at
+         ) VALUES ('r2', 't1', 'g1', 'codex-cli', '已终止', 'failed', 'err', 'abc123', 1, ?, 1, ?, ?)`
+      ).run(now, now, now);
+
+      // 外键子表引用 runs
+      db.prepare(
+        `INSERT INTO run_events (run_id, sequence, event_type, payload_json, received_at)
+         VALUES ('r1', 1, 'turn.status', '{"status":"completed"}', ?)`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO run_state_events (aggregate_id, sequence, event_type, actor_type, actor_id, created_at)
+         VALUES ('r1', 1, 'run.succeeded', 'SYSTEM', 'orch', ?)`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO run_steps (run_id, seq, kind, title, status, detail_json, started_at)
+         VALUES ('r1', 1, 'tool', 'step', 'done', '{}', ?)`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO approvals (id, goal_id, task_id, run_id, title, type, requester_actor_type, requester_id, requester_name, status, action_summary, commit_hash, created_at, updated_at)
+         VALUES ('ap1', 'g1', 't1', 'r1', '审批', '高危脚本', 'AGENT', 'claude', 'Claude', '待审批', 'rm', 'abc123', ?, ?)`
+      ).run(now, now);
+      db.close();
+
+      const dbUp = openDatabase(file, driver);
+      const upgraded = runMigrations(dbUp);
+      assert.deepEqual(upgraded.skipped, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      assert.deepEqual(upgraded.applied, [11]);
+
+      assert.equal(Number(dbUp.prepare('PRAGMA foreign_keys').get<{ foreign_keys: number }>()?.foreign_keys), 1);
+      assert.deepEqual(dbUp.prepare('PRAGMA foreign_key_check').all(), []);
+
+      // 逐列比对 goal_messages
+      const gms = dbUp
+        .prepare('SELECT id, goal_id, seq, sender_type, message_json, created_at, kind, ref_type, ref_id, payload_json FROM goal_messages ORDER BY seq')
+        .all<any>();
+      assert.deepEqual(
+        gms.map((r) => ({ ...r, seq: Number(r.seq) })),
+        [
+          {
+            id: 'gm1',
+            goal_id: 'g1',
+            seq: 1,
+            sender_type: 'user',
+            message_json: '{"text":"hi"}',
+            created_at: now,
+            kind: 'text',
+            ref_type: null,
+            ref_id: null,
+            payload_json: '{}',
+          },
+          {
+            id: 'gm2',
+            goal_id: 'g1',
+            seq: 2,
+            sender_type: 'agent',
+            message_json: '{"text":"ok"}',
+            created_at: now,
+            kind: 'dispatch_card',
+            ref_type: 'run',
+            ref_id: 'r1',
+            payload_json: '{"ok":true}',
+          },
+        ]
+      );
+
+      // 逐列比对 runs
+      const runRows = dbUp.prepare('SELECT * FROM runs ORDER BY id').all<any>();
+      assert.equal(runRows.length, 2);
+      assert.deepEqual(
+        {
+          ...runRows[0],
+          priority: Number(runRows[0].priority),
+          pid: Number(runRows[0].pid),
+          exit_code: Number(runRows[0].exit_code),
+          total_tokens: Number(runRows[0].total_tokens),
+          duration_ms: Number(runRows[0].duration_ms),
+          version: Number(runRows[0].version),
+          paused_ms: Number(runRows[0].paused_ms),
+          input_tokens: Number(runRows[0].input_tokens),
+          output_tokens: Number(runRows[0].output_tokens),
+          cost_rmb: Number(runRows[0].cost_rmb),
+        },
+        {
+          id: 'r1',
+          task_id: 't1',
+          goal_id: 'g1',
+          executor_id: 'ex1',
+          adapter_id: 'claude-code',
+          status: '已完成',
+          outcome: 'succeeded',
+          failure_reason: null,
+          commit_ref: 'abc123',
+          priority: 5,
+          pid: 12345,
+          exit_code: 0,
+          model: 'claude-sonnet-4',
+          total_tokens: 150,
+          duration_ms: 3200,
+          queued_at: now,
+          started_at: now,
+          ended_at: now,
+          version: 2,
+          created_at: now,
+          updated_at: now,
+          approval_mode: 'full_access',
+          session_ref: 'sess-1',
+          timeout_class: 'coding',
+          last_output_at: now,
+          paused_ms: 200,
+          worktree_id: 'wt-1',
+          input_tokens: 100,
+          output_tokens: 50,
+          cost_rmb: 0.05,
+          usage_source: 'agent_event',
+          cwd: null,
+        }
+      );
+      assert.equal(runRows[1].id, 'r2');
+      assert.equal(runRows[1].outcome, 'failed');
+      assert.equal(runRows[1].cwd, null);
+
+      // 索引与触发器完整
+      const runIndexes = dbUp
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'runs' AND sql IS NOT NULL ORDER BY name")
+        .all<{ name: string }>()
+        .map((r) => r.name);
+      assert.deepEqual(runIndexes, ['ix_runs_task']);
+      assert.throws(() => dbUp.prepare("DELETE FROM runs WHERE id = 'r1'").run(), /不能物理删除/);
+      assert.throws(() => dbUp.prepare("DELETE FROM goal_messages WHERE id = 'gm1'").run(), /不能物理删除/);
+
+      // 允许写入新枚举值与 cwd，非法值仍拒绝
+      dbUp
+        .prepare(
+          `INSERT INTO goal_messages (id, goal_id, seq, sender_type, message_json, created_at)
+           VALUES ('gm3', 'g1', 3, 'system', '{"text":"sys"}', ?)`
+        )
+        .run(now);
+      assert.equal(dbUp.prepare("SELECT sender_type FROM goal_messages WHERE id = 'gm3'").get<any>()?.sender_type, 'system');
+      assert.throws(() =>
+        dbUp
+          .prepare(
+            `INSERT INTO goal_messages (id, goal_id, seq, sender_type, message_json, created_at)
+             VALUES ('gm-bad', 'g1', 4, 'bot', '{}', ?)`
+          )
+          .run(now)
+      );
+
+      dbUp
+        .prepare(
+          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, outcome, commit_ref, queued_at, created_at, updated_at, cwd)
+           VALUES ('r3', 't1', 'g1', 'claude-code', '已终止', 'interrupted', 'abc123', ?, ?, ?, 'H:\\wt\\t1')`
+        )
+        .run(now, now, now);
+      dbUp
+        .prepare(
+          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, outcome, commit_ref, queued_at, created_at, updated_at)
+           VALUES ('r4', 't1', 'g1', 'claude-code', '已终止', 'start_failed', 'abc123', ?, ?, ?)`
+        )
+        .run(now, now, now);
+      assert.equal(dbUp.prepare("SELECT outcome, cwd FROM runs WHERE id = 'r3'").get<any>()?.outcome, 'interrupted');
+      assert.equal(dbUp.prepare("SELECT cwd FROM runs WHERE id = 'r3'").get<any>()?.cwd, 'H:\\wt\\t1');
+      assert.equal(dbUp.prepare("SELECT outcome FROM runs WHERE id = 'r4'").get<any>()?.outcome, 'start_failed');
+      assert.throws(() =>
+        dbUp
+          .prepare(
+            `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, outcome, commit_ref, queued_at, created_at, updated_at)
+             VALUES ('r-bad', 't1', 'g1', 'claude-code', '已终止', 'unknown_outcome', 'abc123', ?, ?, ?)`
+          )
+          .run(now, now, now)
+      );
+      dbUp.close();
     } finally {
       await removeTempDirWithRetry(dir, 'migrate.test');
     }
