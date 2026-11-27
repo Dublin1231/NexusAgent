@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
-import { startTestServer, openStream, makeTempDir, type TestServer } from './helpers';
+import { startTestServer, openStream, makeTempDir, removeTempDirWithRetry, type TestServer } from './helpers';
 import { sha256Hex } from '../services/evidenceService';
 import { localDateOf } from '../services/budgetService';
 import type { FakeScript } from '../agents/fakeAgentAdapter';
@@ -22,7 +22,7 @@ async function withServer(env: Record<string, string>, fn: (srv: TestServer, pro
     await fn(srv, projectId);
   } finally {
     await srv.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await removeTempDirWithRetry(dir, 'm3Api.test');
   }
 }
 

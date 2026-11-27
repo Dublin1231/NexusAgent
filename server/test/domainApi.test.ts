@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
-import { startTestServer, makeTempDir, type TestServer } from './helpers';
+import { startTestServer, makeTempDir, removeTempDirWithRetry, type TestServer } from './helpers';
 
 const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
 const COMPLEX_PROMPT = '重构 SSE 流式协议并补齐断网重连回归测试';
@@ -16,7 +16,7 @@ async function withReal(fn: (srv: TestServer, projectId: string) => Promise<void
     await fn(srv, opened.body.data.id);
   } finally {
     await srv.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await removeTempDirWithRetry(dir, 'domainApi.test');
   }
 }
 
@@ -295,7 +295,7 @@ test('数据持久化：real 模式重启后仍能读到目标、任务、审批
     assert.equal(boot.approvals.length, 1);
   } finally {
     await srv2.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await removeTempDirWithRetry(dir, 'domainApi.test');
   }
 });
 
@@ -330,7 +330,7 @@ for (const mode of ['demo', 'real'] as const) {
       // 存证核验在 M3 接入
     } finally {
       await srv.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      await removeTempDirWithRetry(dir, 'domainApi.test');
     }
   });
 }

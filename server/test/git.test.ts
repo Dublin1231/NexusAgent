@@ -21,42 +21,14 @@ import {
   parseNumstatLines,
   runGit,
 } from '../git';
-
-const RETRYABLE_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
-const RM_MAX_RETRIES = 20;
-const RM_RETRY_DELAY_MS = 100;
-
-async function removeTempDirWithRetry(dir: string): Promise<void> {
-  let retries = 0;
-  while (true) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
-      if (!RETRYABLE_RM_CODES.has(code)) {
-        throw err;
-      }
-      if (retries >= RM_MAX_RETRIES) {
-        const message = err instanceof Error ? err.message : String(err);
-        throw new Error(
-          `清理临时目录失败（dir=${dir}, code=${code}, retries=${retries}）：${message}`,
-          { cause: err }
-        );
-      }
-      retries += 1;
-      console.warn(`[git.test] 清理临时目录遇 ${code}，第 ${retries}/${RM_MAX_RETRIES} 次重试：${dir}`);
-      await new Promise((resolve) => setTimeout(resolve, RM_RETRY_DELAY_MS));
-    }
-  }
-}
+import { removeTempDirWithRetry } from './helpers';
 
 async function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-git-test-'));
   try {
     return await fn(dir);
   } finally {
-    await removeTempDirWithRetry(dir);
+    await removeTempDirWithRetry(dir, 'git.test');
   }
 }
 
