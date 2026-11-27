@@ -159,7 +159,7 @@ server/
 
 命令回执（API 返回成功）只表示意图已提交，不表示副作用已完成；完成与否以后续状态事件为准。
 
-> **实现对齐（BE-302，2026-11-27）**：新增 `010_outbox.sql`（仅含 `sse_log.published` 与副作用持久化表 `outbox_effects`）；当前由 `server/app.ts` 在监听端口前直调 `outbox.recover()`（若库中存在未决 `process_bound` 副作用且未传入 `cancelProcessBound` 回调会 fail-fast 抛 `EffectRecoveryError`），完整 6 步恢复与终结回调留待 `BE-307` 接入 `ReconcileService`。
+> **实现对齐（BE-302 / BE-307，2026-11-27）**：新增 `010_outbox.sql`（仅含 `sse_log.published` 与副作用持久化表 `outbox_effects`）；由 `ReconcileService` 第 2 步调用 `outbox.recover({ cancelProcessBound })`（若库中存在未决 `process_bound` 副作用且未传入 `cancelProcessBound` 回调会 fail-fast 抛 `EffectRecoveryError`），第 5 步在监听后异步补发 SSE 与可重放副作用。
 
 ### 3.4 SSE 事件目录（统一流 `/api/v1/stream`，可按 `goalId` 过滤）
 
@@ -485,7 +485,7 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 | 自动清理 | 合并后 N 天（默认 7 天）删除目录，分支保留。**有可续接的中断运行（S-13）的 worktree 不清理**，手动清理时也跳过并写明原因（FR-SET-07） |
 | 沙箱兼容 | Agent 只写 worktree 工作区，提交由平台完成（§5.6）；在真实 `git worktree add` 目录下的读写与平台提交，待补测 VR-210 确认 |
 
-> **实现对齐（BE-304，2026-11-27）**：自动清理只认 `merges.finished_at`（且 `merges.status = 'succeeded'`），不用 `worktrees.updated_at` 兜底；库外孤儿目录只出现在盘点结果（`orphanedDiskWorktrees`）里，不写入 `worktrees` 表（`task_id` 为 `NOT NULL UNIQUE REFERENCES tasks(id)`）；`40920` 由 `WorktreePrecheckError` 携带并用 `reason` 区分 `'dirty'` 和 `'unmerged_commits'`；启动时在 `server.ts` 监听前调 `checkStartupGitVersion()` 检测 Git 版本，不足时只警告提示升级，不阻塞非 Git 页面启动（实际 Git/Worktree 操作仍 fail-closed）。
+> **实现对齐（BE-304，2026-11-27）**：自动清理只认 `merges.finished_at`（且 `merges.status = 'succeeded'`），不用 `worktrees.updated_at` 兜底；库外孤儿目录只出现在盘点结果（`orphanedDiskWorktrees`）里，不写入 `worktrees` 表（`task_id` 为 `NOT NULL UNIQUE REFERENCES tasks(id)`）；`40920` 由 `WorktreePrecheckError` 携带并用 `reason` 区分 `'dirty'` 和 `'unmerged_commits'`；启动时在 `server.ts` 监听前调 `checkStartupGitVersion()` 检测 Git 版本，不足时只警告提示升级，不阻塞非 Git 页面启动（实际 Git/Worktree 操作仍 fail-closed）。删除首次失败立即返回 `removing`，后台由 `WorktreeRemovalScheduler` 按 `1s`/`5s`/`30s` 退避重试，原生删除遇 `EPERM` 时保持 `removing`。
 
 ### 6.2 GitService
 
@@ -562,6 +562,8 @@ S-13（VR-208 已验证，进入 MVP）：同时满足以下条件时，待我�
 ```sql
 ALTER TABLE runs ADD COLUMN cwd TEXT;   -- 派发时写入 worktree 绝对路径；续接时原样传给 Agent
 ```
+
+> **实现对齐（BE-307，2026-11-27）**：只有第 1、2 步失败时 fail-closed，不监听；第 4、5、6 步失败时降级告警（`status=degraded`），照常监听；第 4 步按项目或仓库逐个隔离错误；第 6 步网关在 P4 之前固定为 `skipped`；迁移 `011_reconcile_runs.sql` 给 `runs.outcome` 新增 `'interrupted'`、`'start_failed'`，给 `goal_messages.sender_type` 新增 `'system'`，并新增 `runs.cwd` 列。
 
 ---
 
