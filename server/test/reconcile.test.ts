@@ -20,6 +20,7 @@ import { createEvidenceService } from '../services/evidenceService';
 import {
   RECONCILE_APPROVAL_COMMENT,
   RECONCILE_INTERRUPTED_REASON,
+  formatReconcileSummary,
   reconcile,
 } from '../services/reconcileService';
 import { createRunService } from '../services/runService';
@@ -547,6 +548,8 @@ for (const driver of drivers) {
           },
           (err: unknown) => {
             assert.ok(err instanceof ReconcileStartupError);
+            assert.equal(err.report.blocking, true);
+            assert.equal(err.report.hasFailure, true);
             assert.equal(err.report.steps.runs.status, 'failed');
             assert.equal(err.report.steps.queue.status, 'skipped');
             assert.equal(err.report.steps.worktree.status, 'ok');
@@ -559,8 +562,294 @@ for (const driver of drivers) {
         assert.equal(scheduler.running, false, '失败时不得启动调度器');
         assert.equal(rig.slots.activeCount, 0);
         assert.deepEqual(rig.slots.queuedIds, []);
+
+        // 第 1 步（process）失败同样触发 blocking=true / fail-closed
+        await assert.rejects(
+          async () => {
+            await prepareServerBeforeListen({
+              config: rig.config,
+              db: rig.db,
+              outbox: rig.outbox,
+              runs: rig.runs,
+              worktrees: rig.worktrees,
+              removalScheduler: scheduler,
+              checkGitFn: async () => ({ ok: true, version: '2.53.0', warning: null, git: null }),
+              log: () => {},
+              reconcileExtra: {
+                reconcilePidsFn: async () => {
+                  throw new Error('第 1 步 PID 扫描失败');
+                },
+              },
+            });
+          },
+          (err: unknown) => {
+            assert.ok(err instanceof ReconcileStartupError);
+            assert.equal(err.report.blocking, true);
+            assert.equal(err.report.steps.process.status, 'failed');
+            return true;
+          }
+        );
       } finally {
         await scheduler.stop();
+        await rig.close();
+      }
+    });
+  });
+
+  test(`[${driver}] R11 第 4/5/6 步失败降级为警告：blocking=false、status=degraded、console.warn 并照常监听`, async () => {
+    await withTempDir(async (tmp) => {
+      const dataDir = path.join(tmp, 'data');
+      const rig = createRig(dataDir, driver, { withAdapter: false });
+      const scheduler = new WorktreeRemovalScheduler({ service: rig.worktrees });
+
+      // 构造第 4 步失败
+      const origRecover = rig.worktrees.recover.bind(rig.worktrees);
+      rig.worktrees.recover = async () => {
+        throw new Error('git 二进制不可用');
+      };
+
+      // 构造第 5 步失败
+      const origFlush = rig.outbox.flush.bind(rig.outbox);
+      let failOutboxFlush = true;
+      rig.outbox.flush = () => {
+        if (failOutboxFlush) {
+          throw new Error('outbox 补发异常');
+        }
+        return origFlush();
+      };
+
+      const logs: string[] = [];
+      const warns: string[] = [];
+      try {
+        // outbox.recover() 在第 2 步也会调 flush()，因此先只让第 4 步和第 6 步失败测试一次，再单独测第 5 步
+        failOutboxFlush = false;
+        const res46 = await prepareServerBeforeListen({
+          config: rig.config,
+          db: rig.db,
+          outbox: rig.outbox,
+          runs: rig.runs,
+          worktrees: rig.worktrees,
+          removalScheduler: scheduler,
+          checkGitFn: async () => ({ ok: true, version: '2.53.0', warning: null, git: null }),
+          log: (m) => logs.push(m),
+          warn: (m) => warns.push(m),
+          reconcileExtra: {
+            startGatewayIfConfigured: async () => {
+              throw new Error('Magpie 端口被占用');
+            },
+          },
+        });
+        assert.equal(res46.reconcileReport?.blocking, false);
+        assert.equal(res46.reconcileReport?.hasFailure, true);
+        assert.equal(res46.reconcileReport?.steps.worktree.status, 'failed');
+        assert.equal(res46.reconcileReport?.steps.gateway.status, 'failed');
+        assert.equal(scheduler.running, true, '非阻塞降级应继续启动调度器并进入监听');
+        assert.match(logs[0], /status=degraded/);
+        assert.match(warns[0], /worktree: git 二进制不可用/);
+        assert.match(warns[0], /gateway: Magpie 端口被占用/);
+        await scheduler.stop();
+
+        // 再单独测第 5 步（outbox.flush 在第 2 步 recover 之后、第 5 步抛错）
+        rig.worktrees.recover = origRecover;
+        let flushCalls = 0;
+        rig.outbox.flush = () => {
+          flushCalls += 1;
+          if (flushCalls === 2) throw new Error('第 5 步补发失败');
+          return origFlush();
+        };
+        const logs5: string[] = [];
+        const warns5: string[] = [];
+        const res5 = await prepareServerBeforeListen({
+          config: rig.config,
+          db: rig.db,
+          outbox: rig.outbox,
+          runs: rig.runs,
+          worktrees: rig.worktrees,
+          removalScheduler: scheduler,
+          checkGitFn: async () => ({ ok: true, version: '2.53.0', warning: null, git: null }),
+          log: (m) => logs5.push(m),
+          warn: (m) => warns5.push(m),
+        });
+        assert.equal(res5.reconcileReport?.blocking, false);
+        assert.equal(res5.reconcileReport?.hasFailure, true);
+        assert.equal(res5.reconcileReport?.steps.outbox.status, 'failed');
+        assert.match(formatReconcileSummary(res5.reconcileReport!), /status=degraded/);
+        assert.match(warns5[0], /outbox: 第 5 步补发失败/);
+      } finally {
+        await scheduler.stop();
+        await rig.close();
+      }
+    });
+  });
+
+  test(`[${driver}] R12 第 4 步单项目/仓库错误隔离：缺目录、非 git、git 异常不影响其他项目恢复与自动清理`, async () => {
+    await withTempDir(async (tmp) => {
+      const dataDir = path.join(tmp, 'data');
+      const goodRepo = path.join(tmp, 'repo-good');
+      const gitErrRepo = path.join(tmp, 'repo-git-err');
+      const nonGitDir = path.join(tmp, 'dir-not-git');
+      const deletedRepo = path.join(tmp, 'repo-deleted');
+      const shaGood = initRepo(goodRepo, 'main');
+      initRepo(gitErrRepo, 'main');
+      fs.mkdirSync(nonGitDir, { recursive: true });
+
+      const realGit = await createGitService();
+      const faultGit = Object.create(realGit) as GitService;
+      faultGit.worktreeList = async (cwd: string) => {
+        if (path.resolve(cwd).toLowerCase() === path.resolve(gitErrRepo).toLowerCase()) {
+          throw new GitError('模拟该仓库 git worktree list 失败');
+        }
+        return realGit.worktreeList(cwd);
+      };
+
+      const fixedNow = new Date('2026-11-27T12:00:00.000Z');
+      const rig = createRig(dataDir, driver, {
+        withAdapter: false,
+        git: faultGit,
+        now: () => fixedNow,
+      });
+
+      try {
+        const now = '2026-11-27T10:00:00.000Z';
+        const tenDaysAgo = '2026-11-17T12:00:00.000Z';
+        // 4 个项目：已删除、非 git、git 抛错、健康仓库
+        for (const [id, dirPath] of [
+          ['p_del', deletedRepo],
+          ['p_nongit', nonGitDir],
+          ['p_giterr', gitErrRepo],
+          ['p_good', goodRepo],
+        ]) {
+          rig.db
+            .prepare(
+              `INSERT INTO projects (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit, created_at, updated_at)
+               VALUES (?, ?, ?, 1, 'main', 'abc', 'main', 'abc', ?, ?)`
+            )
+            .run(id, id, dirPath, now, now);
+          rig.db
+            .prepare(
+              `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status, goal_kind, created_at, updated_at)
+               VALUES (?, ?, 'Goal', 'Work', 'single', 'claude-code', 'sonnet', 'single', 'claude-code', 'idle', 'single', ?, ?)`
+            )
+            .run(`g_${id}`, id, now, now);
+        }
+
+        // p_giterr 拥有一个磁盘上健康存在的 ready worktree（不得因 repo_scan 失败被误标 orphaned）
+        rig.db
+          .prepare(
+            `INSERT INTO tasks (id, goal_id, project_id, number, title, status, branch, created_at, updated_at)
+             VALUES ('t_giterr', 'g_p_giterr', 'p_giterr', '1.', 'giterr task', '进行中', 'nexus/giterr', ?, ?)`
+          )
+          .run(now, now);
+        const gitErrWt = (
+          await rig.worktrees.ensureForTask({
+            projectId: 'p_giterr',
+            projectSlug: 'giterr',
+            repoPath: gitErrRepo,
+            taskId: 't_giterr',
+            taskShort: 'giterr',
+            goalId: 'g_p_giterr',
+          })
+        ).worktree;
+        assert.equal(gitErrWt.status, 'ready');
+
+        // p_good 拥有：1) creating 但已登记的 worktree；2) 库外孤儿目录；3) 10 天前合并可自动清理的 worktree
+        rig.db
+          .prepare(
+            `INSERT INTO tasks (id, goal_id, project_id, number, title, status, branch, created_at, updated_at)
+             VALUES
+               ('t_good_cre', 'g_p_good', 'p_good', '1.', 'good cre', '进行中', 'nexus/good-cre', ?, ?),
+               ('t_good_merged', 'g_p_good', 'p_good', '2.', 'good merged', '已完成', 'nexus/good-merged', ?, ?)`
+          )
+          .run(now, now, now, now);
+
+        const goodCrePath = path.join(rig.worktrees.rootDir, 'good-cre');
+        await realGit.worktreeAdd(goodRepo, { path: goodCrePath, branch: 'nexus/good-cre', baseCommit: shaGood });
+        rig.db
+          .prepare(
+            `INSERT INTO worktrees (id, task_id, goal_id, project_id, path, branch, base_ref, base_commit, status, created_at, updated_at)
+             VALUES ('wt_good_cre', 't_good_cre', 'g_p_good', 'p_good', ?, 'nexus/good-cre', 'refs/heads/main', ?, 'creating', ?, ?)`
+          )
+          .run(goodCrePath, shaGood, now, now);
+
+        const goodOrphanPath = path.join(rig.worktrees.rootDir, 'good-orphan');
+        await realGit.worktreeAdd(goodRepo, { path: goodOrphanPath, branch: 'nexus/good-orphan', baseCommit: shaGood });
+
+        const goodMergedWt = (
+          await rig.worktrees.ensureForTask({
+            projectId: 'p_good',
+            projectSlug: 'good',
+            repoPath: goodRepo,
+            taskId: 't_good_merged',
+            taskShort: 'gmerged',
+            goalId: 'g_p_good',
+          })
+        ).worktree;
+        rig.db.prepare("UPDATE worktrees SET status = 'merged' WHERE id = ?").run(goodMergedWt.id);
+        rig.db
+          .prepare(
+            `INSERT INTO merges (id, task_id, target_branch, strategy, status, merge_commit, created_at, finished_at)
+             VALUES ('m_good', 't_good_merged', 'main', 'merge', 'succeeded', ?, ?, ?)`
+          )
+          .run(shaGood, tenDaysAgo, tenDaysAgo);
+
+        // 同时造一条 p_del 下的 merged worktree，验证 autoCleanMerged 单项目失败也不影响 p_good 清理
+        rig.db
+          .prepare(
+            `INSERT INTO tasks (id, goal_id, project_id, number, title, status, branch, created_at, updated_at)
+             VALUES ('t_del_merged', 'g_p_del', 'p_del', '1.', 'del merged', '已完成', 'nexus/del-merged', ?, ?)`
+          )
+          .run(now, now);
+        rig.db
+          .prepare(
+            `INSERT INTO worktrees (id, task_id, goal_id, project_id, path, branch, base_ref, base_commit, status, created_at, updated_at)
+             VALUES ('wt_del_merged', 't_del_merged', 'g_p_del', 'p_del', ?, 'nexus/del-merged', 'refs/heads/main', ?, 'merged', ?, ?)`
+          )
+          .run(path.join(rig.worktrees.rootDir, 'del-wt'), shaGood, now, now);
+        rig.db
+          .prepare(
+            `INSERT INTO merges (id, task_id, target_branch, strategy, status, merge_commit, created_at, finished_at)
+             VALUES ('m_del', 't_del_merged', 'main', 'merge', 'succeeded', ?, ?, ?)`
+          )
+          .run(shaGood, tenDaysAgo, tenDaysAgo);
+
+        const warns: string[] = [];
+        const scheduler = new WorktreeRemovalScheduler({ service: rig.worktrees });
+        const { reconcileReport } = await prepareServerBeforeListen({
+          config: rig.config,
+          db: rig.db,
+          outbox: rig.outbox,
+          runs: rig.runs,
+          worktrees: rig.worktrees,
+          removalScheduler: scheduler,
+          checkGitFn: async () => ({ ok: true, version: '2.53.0', warning: null, git: null }),
+          log: () => {},
+          warn: (m) => warns.push(m),
+        });
+        await scheduler.stop();
+
+        assert.equal(reconcileReport?.blocking, false);
+        assert.equal(reconcileReport?.hasFailure, false);
+        assert.equal(reconcileReport?.steps.worktree.status, 'ok');
+
+        const wtReport = reconcileReport!.steps.worktree.data!.recover;
+        assert.equal(wtReport.errors.length, 3, JSON.stringify(wtReport.errors));
+        assert.ok(wtReport.errors.some((e) => e.projectId === 'p_del' && /不存在/.test(e.error)));
+        assert.ok(wtReport.errors.some((e) => e.projectId === 'p_nongit' && /不是 git/.test(e.error)));
+        assert.ok(wtReport.errors.some((e) => e.projectId === 'p_giterr' && /git worktree list 失败/.test(e.error)));
+        assert.equal(warns.length, 1);
+        assert.match(warns[0], /已隔离 3 个项目\/仓库错误/);
+
+        // p_giterr 的健康 worktree 未被误标 orphaned
+        assert.equal(rig.worktrees.getById(gitErrWt.id)?.status, 'ready');
+        // p_good 的恢复与自动清理照常完成
+        assert.deepEqual(wtReport.recoveredReadyFromCreating, ['wt_good_cre']);
+        assert.equal(rig.worktrees.getById('wt_good_cre')?.status, 'ready');
+        assert.equal(wtReport.orphanedDiskWorktrees.length, 1);
+        assert.equal(path.resolve(wtReport.orphanedDiskWorktrees[0].path), path.resolve(goodOrphanPath));
+        assert.equal(rig.worktrees.getById(goodMergedWt.id)?.status, 'removed');
+
+        await realGit.worktreeRemove(goodRepo, goodOrphanPath);
+      } finally {
         await rig.close();
       }
     });

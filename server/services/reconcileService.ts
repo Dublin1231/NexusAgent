@@ -68,6 +68,9 @@ export interface GatewayStepData {
 }
 
 export interface ReconcileReport {
+  /** 第 1 步（process）或第 2 步（runs）失败时为 true，必须 fail-closed 拒绝监听端口 */
+  blocking: boolean;
+  /** 任意一步（含第 4/5/6 步）失败时为 true */
   hasFailure: boolean;
   steps: {
     process: ReconcileStepReport<ProcessStepData>;
@@ -382,9 +385,10 @@ export async function reconcile(options: ReconcileServiceOptions): Promise<Recon
     outbox: outboxStep,
     gateway: gatewayStep,
   };
+  const blocking = processStep.status === 'failed' || runsStep.status === 'failed';
   const hasFailure = Object.values(steps).some((s) => s.status === 'failed');
 
-  return { hasFailure, steps };
+  return { blocking, hasFailure, steps };
 }
 
 export function formatReconcileSummary(report: ReconcileReport): string {
@@ -403,7 +407,7 @@ export function formatReconcileSummary(report: ReconcileReport): string {
       : `${q.status}(${q.error ?? q.skippedReason ?? ''})`;
   const wSummary =
     w.status === 'ok' && w.data
-      ? `ok(pendingRemoving=${w.data.recover.pendingRemoving.length},creatingReady=${w.data.recover.recoveredReadyFromCreating.length},creatingFailed=${w.data.recover.markedFailedFromCreating.length},orphanedDisk=${w.data.recover.orphanedDiskWorktrees.length},autoCleaned=${w.data.autoClean.filter((x) => x.action !== 'skipped').length})`
+      ? `ok(pendingRemoving=${w.data.recover.pendingRemoving.length},creatingReady=${w.data.recover.recoveredReadyFromCreating.length},creatingFailed=${w.data.recover.markedFailedFromCreating.length},orphanedDisk=${w.data.recover.orphanedDiskWorktrees.length},autoCleaned=${w.data.autoClean.filter((x) => x.action !== 'skipped').length},repoErrors=${w.data.recover.errors.length})`
       : `${w.status}(${w.error ?? w.skippedReason ?? ''})`;
   const oSummary =
     o.status === 'ok' && o.data
@@ -414,5 +418,6 @@ export function formatReconcileSummary(report: ReconcileReport): string {
       ? `ok(${g.data?.detail ?? 'started'})`
       : `${g.status}(${g.error ?? g.skippedReason ?? ''})`;
 
-  return `[NexusAgent reconcile] status=${report.hasFailure ? 'failed' : 'ok'} process=${pSummary} runs=${rSummary} queue=${qSummary} worktree=${wSummary} outbox=${oSummary} gateway=${gSummary}`;
+  const overallStatus = report.blocking ? 'failed' : report.hasFailure ? 'degraded' : 'ok';
+  return `[NexusAgent reconcile] status=${overallStatus} process=${pSummary} runs=${rSummary} queue=${qSummary} worktree=${wSummary} outbox=${oSummary} gateway=${gSummary}`;
 }

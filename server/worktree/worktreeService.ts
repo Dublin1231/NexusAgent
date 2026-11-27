@@ -114,6 +114,14 @@ export interface RecoverWorktreesOptions {
   acl?: WorktreeAclInjectOptions;
 }
 
+export interface RecoverWorktreeErrorItem {
+  stage: 'creating' | 'repo_scan' | 'active_check';
+  projectId?: string;
+  worktreeId?: string;
+  repoPath?: string;
+  error: string;
+}
+
 export interface RecoverWorktreesReport {
   removedFromRemoving: string[];
   pendingRemoving: string[];
@@ -121,6 +129,7 @@ export interface RecoverWorktreesReport {
   markedFailedFromCreating: string[];
   markedOrphanedRows: string[];
   orphanedDiskWorktrees: OrphanedDiskWorktree[];
+  errors: RecoverWorktreeErrorItem[];
 }
 
 export interface AutoCleanOptions {
@@ -604,6 +613,7 @@ export class WorktreeService {
       markedFailedFromCreating: [],
       markedOrphanedRows: [],
       orphanedDiskWorktrees: [],
+      errors: [],
     };
 
     const resolveRepoPath = (projectId: string): string | null => {
@@ -622,59 +632,69 @@ export class WorktreeService {
       report.pendingRemoving.push(row.id);
     }
 
-    // 2. 处理中断的 creating
+    // 2. 处理中断的 creating（单项目/仓库异常时记录并继续处理下一个）
     const creatingRows = this.db.prepare("SELECT * FROM worktrees WHERE status = 'creating'").all<WorktreeRow>();
     for (const row of creatingRows) {
       const repoPath = resolveRepoPath(row.project_id);
-      let registered = false;
-      if (repoPath && fs.existsSync(repoPath)) {
-        const list = await git.worktreeList(repoPath);
-        registered = list.some(
-          (item) => normalizeCompare(item.path, this.platform) === normalizeCompare(row.path, this.platform)
-        );
-      }
-
-      if (registered && fs.existsSync(row.path) && (await git.isRepo(row.path))) {
-        const headCommit = (await git.head(row.path)) ?? row.base_commit;
-        this.db.transaction(() => {
-          this.db
-            .prepare(
-              `UPDATE worktrees SET status = 'ready', head_commit = ?, last_error = NULL, version = version + 1, updated_at = ? WHERE id = ?`
-            )
-            .run(headCommit, this.now().toISOString(), row.id);
-          appendStateEvent(this.db, 'worktree_state_events', {
-            aggregateId: row.id,
-            eventType: 'worktree.ready',
-            actorType: 'SYSTEM',
-            actorId: 'reconcile-worktree',
-            payload: { recoveredFrom: 'creating', path: row.path, headCommit },
-          });
-        });
-        report.recoveredReadyFromCreating.push(row.id);
-      } else {
-        this.cleanupPartialDirectory(row.path);
-        if (repoPath && fs.existsSync(repoPath)) {
-          await git.worktreePrune(repoPath).catch(() => {});
+      try {
+        let registered = false;
+        if (repoPath && fs.existsSync(repoPath) && (await git.isRepo(repoPath))) {
+          const list = await git.worktreeList(repoPath);
+          registered = list.some(
+            (item) => normalizeCompare(item.path, this.platform) === normalizeCompare(row.path, this.platform)
+          );
         }
-        this.db.transaction(() => {
-          this.db
-            .prepare(
-              `UPDATE worktrees SET status = 'failed', last_error = ?, version = version + 1, updated_at = ? WHERE id = ?`
-            )
-            .run('创建过程崩溃且目录不存在或未完成登记', this.now().toISOString(), row.id);
-          appendStateEvent(this.db, 'worktree_state_events', {
-            aggregateId: row.id,
-            eventType: 'worktree.failed',
-            actorType: 'SYSTEM',
-            actorId: 'reconcile-worktree',
-            payload: { recoveredFrom: 'creating', path: row.path },
+
+        if (registered && fs.existsSync(row.path) && (await git.isRepo(row.path))) {
+          const headCommit = (await git.head(row.path)) ?? row.base_commit;
+          this.db.transaction(() => {
+            this.db
+              .prepare(
+                `UPDATE worktrees SET status = 'ready', head_commit = ?, last_error = NULL, version = version + 1, updated_at = ? WHERE id = ?`
+              )
+              .run(headCommit, this.now().toISOString(), row.id);
+            appendStateEvent(this.db, 'worktree_state_events', {
+              aggregateId: row.id,
+              eventType: 'worktree.ready',
+              actorType: 'SYSTEM',
+              actorId: 'reconcile-worktree',
+              payload: { recoveredFrom: 'creating', path: row.path, headCommit },
+            });
           });
+          report.recoveredReadyFromCreating.push(row.id);
+        } else {
+          this.cleanupPartialDirectory(row.path);
+          if (repoPath && fs.existsSync(repoPath)) {
+            await git.worktreePrune(repoPath).catch(() => {});
+          }
+          this.db.transaction(() => {
+            this.db
+              .prepare(
+                `UPDATE worktrees SET status = 'failed', last_error = ?, version = version + 1, updated_at = ? WHERE id = ?`
+              )
+              .run('创建过程崩溃且目录不存在或未完成登记', this.now().toISOString(), row.id);
+            appendStateEvent(this.db, 'worktree_state_events', {
+              aggregateId: row.id,
+              eventType: 'worktree.failed',
+              actorType: 'SYSTEM',
+              actorId: 'reconcile-worktree',
+              payload: { recoveredFrom: 'creating', path: row.path },
+            });
+          });
+          report.markedFailedFromCreating.push(row.id);
+        }
+      } catch (err) {
+        report.errors.push({
+          stage: 'creating',
+          projectId: row.project_id,
+          worktreeId: row.id,
+          repoPath: repoPath ?? undefined,
+          error: err instanceof Error ? err.message : String(err),
         });
-        report.markedFailedFromCreating.push(row.id);
       }
     }
 
-    // 3. 库内外对账（removing 仍在等待调度器删除，不应被误判为库外孤儿目录）
+    // 3. 库内外对账（removing 仍在等待调度器删除，不应被误判为库外孤儿目录；单个仓库异常单独隔离）
     const activeRows = this.db
       .prepare("SELECT * FROM worktrees WHERE status IN ('ready', 'in_use', 'merged', 'removing')")
       .all<WorktreeRow>();
@@ -686,39 +706,81 @@ export class WorktreeService {
     const repoPaths = new Set<string>();
     for (const p of Object.values(options.repoPathsByProjectId ?? {})) repoPaths.add(p);
     for (const p of options.extraRepoPaths ?? []) repoPaths.add(p);
-    const dbProjects = this.db.prepare('SELECT directory_path, is_git FROM projects WHERE is_git = 1').all<{ directory_path: string; is_git: number }>();
-    for (const p of dbProjects) repoPaths.add(p.directory_path);
+    const dbProjects = this.db
+      .prepare('SELECT id, directory_path, is_git FROM projects WHERE is_git = 1')
+      .all<{ id: string; directory_path: string; is_git: number }>();
+    const projectIdByNormRepo = new Map<string, string>();
+    for (const p of dbProjects) {
+      repoPaths.add(p.directory_path);
+      projectIdByNormRepo.set(normalizeCompare(p.directory_path, this.platform), p.id);
+    }
 
     const diskKnownPaths = new Set<string>();
     const seenOrphanPaths = new Set<string>();
+    const scannedRepoPaths = new Set<string>();
 
     for (const repoPath of repoPaths) {
-      if (!repoPath || !fs.existsSync(repoPath) || !(await git.isRepo(repoPath))) continue;
-      const entries = await git.worktreeList(repoPath);
+      if (!repoPath) continue;
       const normMain = normalizeCompare(repoPath, this.platform);
-
-      for (const entry of entries) {
-        const normEntry = normalizeCompare(entry.path, this.platform);
-        diskKnownPaths.add(normEntry);
-        if (normEntry === normMain) continue;
-        if (!activeByNormPath.has(normEntry) && !seenOrphanPaths.has(normEntry)) {
-          seenOrphanPaths.add(normEntry);
-          report.orphanedDiskWorktrees.push({
-            repoPath,
-            path: entry.path,
-            branch: entry.branch,
-            head: entry.head,
-          });
+      const projectId = projectIdByNormRepo.get(normMain);
+      try {
+        if (!fs.existsSync(repoPath)) {
+          report.errors.push({ stage: 'repo_scan', projectId, repoPath, error: `项目目录不存在：${repoPath}` });
+          continue;
         }
+        if (!(await git.isRepo(repoPath))) {
+          report.errors.push({ stage: 'repo_scan', projectId, repoPath, error: `目录不是 git 仓库：${repoPath}` });
+          continue;
+        }
+        const entries = await git.worktreeList(repoPath);
+        scannedRepoPaths.add(normMain);
+
+        for (const entry of entries) {
+          const normEntry = normalizeCompare(entry.path, this.platform);
+          diskKnownPaths.add(normEntry);
+          if (normEntry === normMain) continue;
+          if (!activeByNormPath.has(normEntry) && !seenOrphanPaths.has(normEntry)) {
+            seenOrphanPaths.add(normEntry);
+            report.orphanedDiskWorktrees.push({
+              repoPath,
+              path: entry.path,
+              branch: entry.branch,
+              head: entry.head,
+            });
+          }
+        }
+      } catch (err) {
+        report.errors.push({
+          stage: 'repo_scan',
+          projectId,
+          repoPath,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
-    // 库内 ready / in_use 但磁盘丢失 → 标 orphaned
+    // 库内 ready / in_use 但磁盘丢失 → 标 orphaned（所属仓库扫描失败时不按 diskKnownPaths 误判）
     for (const row of activeRows) {
       if (row.status === 'merged' || row.status === 'removing') continue;
       const normPath = normalizeCompare(row.path, this.platform);
-      const existsOnDisk = fs.existsSync(row.path) && (await git.isRepo(row.path));
-      if (!existsOnDisk || (diskKnownPaths.size > 0 && !diskKnownPaths.has(normPath))) {
+      let existsOnDisk = false;
+      try {
+        existsOnDisk = fs.existsSync(row.path) && (await git.isRepo(row.path));
+      } catch (err) {
+        report.errors.push({
+          stage: 'active_check',
+          projectId: row.project_id,
+          worktreeId: row.id,
+          repoPath: row.path,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        continue;
+      }
+
+      const repoPath = resolveRepoPath(row.project_id);
+      const normRepo = repoPath ? normalizeCompare(repoPath, this.platform) : null;
+      const repoScannedOk = normRepo ? scannedRepoPaths.has(normRepo) : diskKnownPaths.size > 0;
+      if (!existsOnDisk || (repoScannedOk && diskKnownPaths.size > 0 && !diskKnownPaths.has(normPath))) {
         this.db.transaction(() => {
           this.db
             .prepare(
@@ -841,25 +903,35 @@ export class WorktreeService {
         continue;
       }
 
-      const outcome = await this.remove({
-        id: row.id,
-        repoPath,
-        discardUnmerged: true,
-        actorType: 'SYSTEM',
-        actorId: 'auto-clean-worktree',
-        acl: options.acl,
-      });
+      try {
+        const outcome = await this.remove({
+          id: row.id,
+          repoPath,
+          discardUnmerged: true,
+          actorType: 'SYSTEM',
+          actorId: 'auto-clean-worktree',
+          acl: options.acl,
+        });
 
-      results.push({
-        worktreeId: row.id,
-        taskId: row.task_id,
-        path: row.path,
-        action: outcome.status === 'removing' ? 'removing' : 'removed',
-        reason:
-          outcome.status === 'removing'
-            ? `已合并超过 ${retentionDays} 天，已进入后台重试删除队列`
-            : `已合并超过 ${retentionDays} 天，已删除目录并保留分支`,
-      });
+        results.push({
+          worktreeId: row.id,
+          taskId: row.task_id,
+          path: row.path,
+          action: outcome.status === 'removing' ? 'removing' : 'removed',
+          reason:
+            outcome.status === 'removing'
+              ? `已合并超过 ${retentionDays} 天，已进入后台重试删除队列`
+              : `已合并超过 ${retentionDays} 天，已删除目录并保留分支`,
+        });
+      } catch (err) {
+        results.push({
+          worktreeId: row.id,
+          taskId: row.task_id,
+          path: row.path,
+          action: 'skipped',
+          reason: `自动清理失败已跳过：${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
     }
 
     return results;

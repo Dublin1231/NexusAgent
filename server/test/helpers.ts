@@ -91,8 +91,11 @@ export async function startTestServer(
   attachErrorHandler(app);
   if (config.dataMode === 'real' && db) {
     const report = await reconcile({ db, config, outbox, runs, worktrees });
+    if (report.blocking) {
+      throw new Error(`测试服务启动恢复阻塞失败：${JSON.stringify(report)}`);
+    }
     if (report.hasFailure) {
-      throw new Error(`测试服务启动恢复失败：${JSON.stringify(report)}`);
+      console.warn('[NexusAgent test helper] 非阻塞启动恢复步骤失败，降级继续：', JSON.stringify(report));
     }
     removalScheduler.start();
   }

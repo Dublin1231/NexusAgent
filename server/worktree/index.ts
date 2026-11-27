@@ -42,6 +42,7 @@ export {
   type EnsureWorktreeInput,
   type EnsureWorktreeResult,
   type OrphanedDiskWorktree,
+  type RecoverWorktreeErrorItem,
   type RecoverWorktreesOptions,
   type RecoverWorktreesReport,
   type RemoveWorktreeOptions,
