@@ -159,6 +159,8 @@ server/
 
 命令回执（API 返回成功）只表示意图已提交，不表示副作用已完成；完成与否以后续状态事件为准。
 
+> **实现对齐（BE-302，2026-11-27）**：新增 `010_outbox.sql`（仅含 `sse_log.published` 与副作用持久化表 `outbox_effects`）；当前由 `server/app.ts` 在监听端口前直调 `outbox.recover()`（若库中存在未决 `process_bound` 副作用且未传入 `cancelProcessBound` 回调会 fail-fast 抛 `EffectRecoveryError`），完整 6 步恢复与终结回调留待 `BE-307` 接入 `ReconcileService`。
+
 ### 3.4 SSE 事件目录（统一流 `/api/v1/stream`，可按 `goalId` 过滤）
 
 | event | 关键字段 | 消费方 |
@@ -520,11 +522,11 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 
 ### 7.1 ProcessManager
 
-- 统一 spawn：`windowsHide`、`shell:false`、env 白名单。pid、启动时间和命令行哈希写入 `runs.pid`，同时落盘到 `pids\<runId>.json`。
-- **可执行文件解析**：Windows 下 `codex` / `claude` 在 PATH 里通常是 npm 的 `.cmd` shim，`shell:false` 拉不起来。启动前要解析到底层原生的 `codex.exe` / `claude.exe`，解析结果缓存在执行者记录里；解析失败时执行者显示“已安装但无法定位可执行文件”，**不回退到 `shell:true`**。
+- 统一 spawn：`windowsHide`、`shell:false`、env 白名单。pid 写入 `runs.pid`，完整记录（`pid`、`guardPid`、`startedAt`、`commandHash`）落盘到 `pids\<runId>.json`（`runs` 表当前仅有 `pid` 列，未额外增加启动时间/哈希列）。
+- **可执行文件解析**：Windows 下 `codex` / `claude` 在 PATH 里通常是 npm 的 `.cmd` shim，`shell:false` 拉不起来。启动前要解析到底层原生的 `codex.exe` / `claude.exe`，解析结果可缓存（运行期 `resolveExecutable.ts` 内存缓存，后续执行者检测记录同步）；解析失败时返回“已安装但无法定位可执行文件”，**不回退到 `shell:true`**。
 - Windows 进程树终止（P2/P2b 已决）：
   1. **必选且禁止 `adopt`（含 setup/ACL 保护约束）**：`nexus-procguard.exe` 必须保证 **Agent 进程出生即在 Job 内**（使用 `CreateProcess(CREATE_SUSPENDED)` + `CreateJobObject(KILL_ON_JOB_CLOSE)` + `AssignProcessToJobObject` + `ResumeThread`，或 `CreateProcess` + `PROC_THREAD_ATTRIBUTE_JOB_LIST`），**严禁先 `spawn` 再 `OpenProcess + AssignProcessToJobObject` 的 `adopt` 模式**。原因：先 spawn 后接管存在竞态窗口，窗口内派生的子进程会逃逸 Job（VR-205 已证实 Claude 运行 `npm test` 时中间包装进程退出导致 PPID 断链，`taskkill /T` 漏杀 2 个进程）。**两个适配器都必须走它**，问题在 Windows 的进程模型，跟用哪个 Agent 无关。**约束（BE-310）**：Codex 沙箱 setup / ACL 写入阶段**不得被 Job 强杀**，避免宿主或工作区 ACL 半途写入；且禁止对宿主目录使用 `SetAccessRuleProtection($true,$false)`，永不触碰 Magpie（`~\.config\magpie`、进程、`127.0.0.1:3425`）、当前在用代理程序（SakuraCat 及其服务）及 `~\.config` 下任何以系统服务身份运行的程序目录。
-  2. **只用于开发期**：`taskkill /PID <pid> /T /F`，再用 `Get-CimInstance Win32_Process` 递归复核，残留写 `AGENT_PROCESS_TREE_LEAK` 诊断。procguard 不可用或未验证通过时，real 模式**不派发相关任务**（`processTreeKill=unverified` → `42230`；当前 Codex 暂停所有会执行命令的任务）。
+  2. **只用于开发期**：`taskkill /PID <pid> /T /F`，再用 `Get-CimInstance Win32_Process` 递归复核，残留写 `AGENT_PROCESS_TREE_LEAK` 诊断。procguard 不可用或未验证通过时，real 模式**不派发相关任务**（`processTreeKill=unverified` → `42230`；当前 Codex 暂停所有会执行命令的任务）。**实现对齐（BE-305，2026-11-27）**：产品代码未使用 `taskkill`，但 `spawnWithProcguard`/`stop`/`reconcilePidRecords` 使用只读 `Get-CimInstance Win32_Process` 读取命令行快照与复核残留（若后续要彻底移除运行期 CIM 调用，可改走 Job 查询接口）；当前 `nexus-procguard.exe` 尚无“优雅关 Job”控制通道，强杀 `guardPid` 触发 `KILL_ON_JOB_CLOSE` 会绕过 `--setup-grace-ms`（如需在强杀时保留 setup 宽限，后续在 `BE-310` 补充）；`42230` 目前由 `ProcessTreeUnverifiedError.code` 携带，`src/shared/apiContracts.ts` 路由映射随编排层补齐。
   3. **沙箱能力 SID ACL 清理（挂载到 worktree 回收与卸载流程）**：Codex 沙箱写入的临时能力 SID（`S-1-5-21-...`）在 LSA 中无账号映射，`icacls /remove:g *SID` 会固定返回 `exit=1332`（`ERROR_NONE_MAPPED`）且无法移除 ACE。产品卸载或 worktree/托管目录回收时须按以下流程清理：
      1. 先导出目标路径当前 SDDL 作为回滚备份；
      2. 仅针对**产品/本次运行记录的沙箱 SID**（禁止触碰基线已有 ACE），通过 Win32 ACL API（`SetNamedSecurityInfoW` / `.NET SecurityIdentifier`）按二进制 SID 移除 `AccessRule`；
