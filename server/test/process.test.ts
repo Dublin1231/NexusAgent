@@ -1,0 +1,516 @@
+import test, { afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  ProcessManager,
+  reconcilePidRecords,
+  type ManagedAgentProcess,
+  type SpawnAgentOptions,
+} from '../process/processManager';
+import { pidFilePath } from '../process/pidFile';
+import {
+  clearExecutableCache,
+  parseWindowsShim,
+  resolveNativeExecutable,
+} from '../process/resolveExecutable';
+import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../process/errors';
+import {
+  collectProcessTreePids,
+  isPidAlive,
+  listWindowsProcesses,
+} from '../process/windowsProcess';
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(TEST_DIR, '../..');
+const FAKE_AGENT = path.join(TEST_DIR, 'fixtures', 'fakeAgentTree.mjs');
+const BACKEND_HOST = path.join(TEST_DIR, 'fixtures', 'backendHost.ts');
+const PROC_GUARD = path.join(ROOT, 'tools', 'procguard', 'bin', 'nexus-procguard.exe');
+const IS_WINDOWS = process.platform === 'win32';
+
+const managedAgents: ManagedAgentProcess[] = [];
+
+async function spawnTracked(
+  manager: ProcessManager,
+  options: SpawnAgentOptions
+): Promise<ManagedAgentProcess> {
+  const agent = await manager.spawnAgent(options);
+  managedAgents.push(agent);
+  return agent;
+}
+
+afterEach(async () => {
+  for (const agent of managedAgents.splice(0)) {
+    if (agent.child.exitCode === null) {
+      await agent.forceKill();
+      await Promise.race([agent.exited, sleep(5_000)]);
+    }
+  }
+});
+
+const RETRYABLE_RM_CODES = new Set(['EPERM', 'EBUSY', 'ENOTEMPTY']);
+const RM_MAX_RETRIES = 20;
+const RM_RETRY_DELAY_MS = 100;
+
+async function removeTempDirWithRetry(dir: string): Promise<void> {
+  let retries = 0;
+  while (true) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
+      if (!RETRYABLE_RM_CODES.has(code)) throw err;
+      if (retries >= RM_MAX_RETRIES) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `清理临时目录失败（dir=${dir}, code=${code}, retries=${retries}）：${message}`,
+          { cause: err }
+        );
+      }
+      retries += 1;
+      await new Promise((resolve) => setTimeout(resolve, RM_RETRY_DELAY_MS));
+    }
+  }
+}
+
+async function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-process-test-'));
+  try {
+    return await fn(dir);
+  } finally {
+    await removeTempDirWithRetry(dir);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs: number, label: string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await sleep(50);
+  }
+  throw new Error(`等待超时：${label}`);
+}
+
+function readLoggedPids(file: string): number[] {
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, 'utf8')
+    .split(/\r?\n/)
+    .map((line) => Number(line.trim()))
+    .filter((pid) => Number.isInteger(pid) && pid > 0);
+}
+
+async function assertAllDead(pids: number[]): Promise<void> {
+  await waitFor(() => pids.every((pid) => !isPidAlive(pid)), 15_000, `进程退出：${pids.join(',')}`);
+  const rows = listWindowsProcesses();
+  const alive = rows.filter((row) => pids.includes(row.pid)).map((row) => row.pid);
+  console.log(`[CIM] 残留查询 pids=${JSON.stringify(pids)} -> ${JSON.stringify(alive)}`);
+  assert.deepEqual(alive, []);
+}
+
+function writeFakeExe(file: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, Buffer.from('MZ fake-native-pe'));
+}
+
+const NPM_CODEX_SHIM = [
+  '@ECHO off',
+  'GOTO start',
+  ':find_dp0',
+  'SET dp0=%~dp0',
+  'EXIT /b',
+  ':start',
+  'SETLOCAL',
+  'CALL :find_dp0',
+  '',
+  'IF EXIST "%dp0%\\node.exe" (',
+  '  SET "_prog=%dp0%\\node.exe"',
+  ') ELSE (',
+  '  SET "_prog=node"',
+  '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+  ')',
+  '',
+  'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+].join('\r\n');
+
+test('P1 正常退出：退出码透传且 pid 文件被删除', async () => {
+  await withTempDir(async (dir) => {
+    const pidLog = path.join(dir, 'pids.log');
+    const manager = new ProcessManager({ dataDir: dir, procguardPath: PROC_GUARD });
+    const agent = await spawnTracked(manager, {
+      runId: 'run_p1',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--pid-log', pidLog, '--exit-code', '7'],
+      cwd: ROOT,
+    });
+    assert.ok(fs.existsSync(agent.pidFilePath), 'pid 文件应在启动后存在');
+    const exit = await agent.exited;
+    assert.equal(exit.code, 7);
+    assert.equal(fs.existsSync(agent.pidFilePath), false);
+  });
+});
+
+test('P2 强杀后 0 残留（Windows，含 PPID 断链孙进程）', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（需 Windows 本机；POSIX 走 P9）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const pidLog = path.join(dir, 'pids.log');
+    const manager = new ProcessManager({ dataDir: dir, procguardPath: PROC_GUARD });
+    const agent = await spawnTracked(manager, {
+      runId: 'run_p2',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--pid-log', pidLog, '--tree', '--hold'],
+      cwd: ROOT,
+    });
+
+    await waitFor(() => readLoggedPids(pidLog).length >= 4, 15_000, '4 个测试进程启动');
+    const pids = readLoggedPids(pidLog);
+    await sleep(400);
+
+    const rows = listWindowsProcesses().filter((row) => pids.includes(row.pid));
+    const brokenChain = rows.filter(
+      (row) => !pids.includes(row.ppid) && row.ppid !== 0 && !isPidAlive(row.ppid)
+    );
+    assert.equal(brokenChain.length, 1, '应存在 1 个 PPID 已断链的孤儿子进程');
+    assert.ok(pids.includes(brokenChain[0].pid));
+
+    await agent.forceKill();
+    await agent.exited;
+    await assertAllDead(pids);
+    assert.deepEqual(
+      collectProcessTreePids(agent.pid).filter(isPidAlive),
+      [],
+      `按 ${agent.pid} 递归应无残余`
+    );
+  });
+});
+
+test('P3a 优雅停止：中断回调生效时不触发强杀', async () => {
+  await withTempDir(async (dir) => {
+    const pidLog = path.join(dir, 'pids.log');
+    const manager = new ProcessManager({ dataDir: dir, procguardPath: PROC_GUARD });
+    const agent = await spawnTracked(manager, {
+      runId: 'run_p3a',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--pid-log', pidLog, '--hold', '--stdin-interrupt'],
+      cwd: ROOT,
+    });
+    await waitFor(() => readLoggedPids(pidLog).length === 1, 10_000, 'agent 启动');
+
+    let interruptCalls = 0;
+    const result = await agent.stop({
+      interrupt: () => {
+        interruptCalls += 1;
+        agent.child.stdin?.write('interrupt\n');
+      },
+      graceMs: 5_000,
+      confirmMs: 5_000,
+    });
+
+    assert.equal(interruptCalls, 1);
+    assert.equal(result.forced, false);
+    assert.equal(result.exitCode, 0);
+    assert.equal(fs.existsSync(agent.pidFilePath), false);
+  });
+});
+
+test('P3b 优雅停止：回调无效时 grace 后强杀，confirm 内全部退出', async () => {
+  await withTempDir(async (dir) => {
+    const pidLog = path.join(dir, 'pids.log');
+    const manager = new ProcessManager({ dataDir: dir, procguardPath: PROC_GUARD });
+    const agent = await spawnTracked(manager, {
+      runId: 'run_p3b',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--pid-log', pidLog, '--tree', '--hold'],
+      cwd: ROOT,
+    });
+    await waitFor(() => readLoggedPids(pidLog).length >= 4, 15_000, '4 个测试进程启动');
+    const pids = readLoggedPids(pidLog);
+
+    const startedAt = Date.now();
+    const result = await agent.stop({
+      interrupt: () => {},
+      graceMs: 300,
+      confirmMs: 10_000,
+    });
+
+    assert.equal(result.forced, true);
+    assert.ok(Date.now() - startedAt >= 300, '应至少等待 grace 时长后才强杀');
+    await assertAllDead(pids);
+  });
+});
+
+test('P4 后端父进程消失：procguard 关闭 Job，整棵树 0 残留', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（需 Windows 本机）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const pidLog = path.join(dir, 'pids.log');
+    const host = spawn(process.execPath, ['--import', 'tsx', BACKEND_HOST], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        NEXUS_TEST_DATA_DIR: dir,
+        NEXUS_TEST_PROCGUARD: PROC_GUARD,
+        NEXUS_TEST_PID_LOG: pidLog,
+        NEXUS_TEST_FAKE_AGENT: FAKE_AGENT,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    try {
+      const info = await new Promise<{ hostPid: number; pid: number; guardPid: number }>(
+        (resolve, reject) => {
+          let buffer = '';
+          const timer = setTimeout(() => reject(new Error(`等待后端进程输出超时：${buffer}`)), 20_000);
+          host.stdout!.on('data', (chunk) => {
+            buffer += String(chunk);
+            const line = buffer.split(/\r?\n/).find((item) => item.startsWith('{'));
+            if (!line) return;
+            clearTimeout(timer);
+            resolve(JSON.parse(line));
+          });
+          host.on('exit', (code) => {
+            clearTimeout(timer);
+            reject(new Error(`后端进程提前退出：code=${code}, output=${buffer}`));
+          });
+        }
+      );
+
+      await waitFor(() => readLoggedPids(pidLog).length >= 4, 15_000, '4 个测试进程启动');
+      const pids = readLoggedPids(pidLog);
+
+      process.kill(info.hostPid);
+      await assertAllDead(pids);
+    } finally {
+      if (host.exitCode === null) {
+        process.kill(host.pid!);
+        await Promise.race([new Promise((resolve) => host.once('exit', resolve)), sleep(5_000)]);
+      }
+    }
+  });
+});
+
+test('P5 procguard 缺失：返回 42230 且没有拉起任何子进程', async () => {
+  await withTempDir(async (dir) => {
+    const pidLog = path.join(dir, 'pids.log');
+    const manager = new ProcessManager({
+      dataDir: dir,
+      procguardPath: path.join(dir, 'missing-nexus-procguard.exe'),
+    });
+    await assert.rejects(
+      manager.spawnAgent({
+        runId: 'run_p5',
+        command: process.execPath,
+        args: [FAKE_AGENT, '--pid-log', pidLog, '--hold'],
+        cwd: ROOT,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof ProcessTreeUnverifiedError);
+        assert.equal(err.code, 42230);
+        assert.equal(err.processTreeKill, 'unverified');
+        return true;
+      }
+    );
+    assert.equal(fs.existsSync(pidLog), false, '不应拉起假 Agent');
+  });
+});
+
+test('P6 shim 解析：node 脚本 shim / 直接 exe shim / 无法解析', async () => {
+  await withTempDir(async (dir) => {
+    clearExecutableCache();
+    const npmRoot = path.join(dir, 'npm');
+    const codexRoot = path.join(npmRoot, 'node_modules', '@openai', 'codex');
+    fs.mkdirSync(path.join(codexRoot, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(codexRoot, 'bin', 'codex.js'), '// launcher placeholder');
+    const nativeCodex = path.join(
+      codexRoot,
+      'node_modules',
+      '@openai',
+      'codex-win32-x64',
+      'vendor',
+      'x86_64-pc-windows-msvc',
+      'bin',
+      'codex.exe'
+    );
+    writeFakeExe(nativeCodex);
+    const codexShim = path.join(npmRoot, 'codex.cmd');
+    fs.writeFileSync(codexShim, NPM_CODEX_SHIM);
+
+    assert.deepEqual(parseWindowsShim(NPM_CODEX_SHIM, npmRoot), {
+      kind: 'node-script',
+      path: path.win32.join(codexRoot, 'bin', 'codex.js'),
+    });
+    assert.equal(resolveNativeExecutable(codexShim, 'win32'), path.resolve(nativeCodex));
+
+    const claudeRoot = path.join(dir, 'claude');
+    writeFakeExe(path.join(claudeRoot, 'claude.exe'));
+    const claudeShim = path.join(claudeRoot, 'claude.cmd');
+    fs.writeFileSync(claudeShim, '@ECHO off\r\n"%dp0%\\claude.exe"   %*');
+    assert.deepEqual(parseWindowsShim(fs.readFileSync(claudeShim, 'utf8'), claudeRoot), {
+      kind: 'exe',
+      path: path.win32.join(claudeRoot, 'claude.exe'),
+    });
+    assert.equal(resolveNativeExecutable(claudeShim, 'win32'), path.resolve(claudeRoot, 'claude.exe'));
+
+    const brokenShim = path.join(dir, 'broken.cmd');
+    fs.writeFileSync(brokenShim, '@ECHO off\r\nrem nothing to run\r\n');
+    assert.throws(() => parseWindowsShim(fs.readFileSync(brokenShim, 'utf8'), dir), (err: unknown) => {
+      assert.ok(err instanceof ExecutableResolutionError);
+      assert.match(err.message, /已安装但无法定位可执行文件/);
+      return true;
+    });
+  });
+});
+
+test('P6b spawn 参数：shell:false / windowsHide:true / 经 procguard；解析失败不调用 spawn', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（需 Windows 本机）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const calls: { command: string; args: readonly string[]; options: Record<string, unknown> }[] = [];
+    const manager = new ProcessManager({
+      dataDir: dir,
+      procguardPath: PROC_GUARD,
+      spawnFn: (command, args, options) => {
+        calls.push({ command, args, options: options as Record<string, unknown> });
+        return spawn(command, args as string[], options);
+      },
+    });
+    const agent = await spawnTracked(manager, {
+      runId: 'run_p6b',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--exit-code', '0'],
+      cwd: ROOT,
+    });
+    await agent.exited;
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.shell, false);
+    assert.equal(calls[0].options.windowsHide, true);
+    assert.ok(calls[0].command.toLowerCase().endsWith('nexus-procguard.exe'));
+    assert.deepEqual(calls[0].args.slice(0, 2), ['--parent-pid', String(process.pid)]);
+    assert.ok(calls[0].args.includes('--'));
+
+    const brokenShim = path.join(dir, 'broken.cmd');
+    fs.writeFileSync(brokenShim, '@ECHO off\r\nrem nothing\r\n');
+    let spawned = 0;
+    const failingManager = new ProcessManager({
+      dataDir: dir,
+      procguardPath: PROC_GUARD,
+      spawnFn: (command, args, options) => {
+        spawned += 1;
+        return spawn(command, args as string[], options);
+      },
+    });
+    await assert.rejects(
+      failingManager.spawnAgent({ runId: 'run_p6c', command: brokenShim, cwd: ROOT }),
+      (err: unknown) => err instanceof ExecutableResolutionError
+    );
+    assert.equal(spawned, 0, '解析失败时不应调用 spawn（更不会 shell:true）');
+  });
+});
+
+test('P7 env 白名单：白名单外变量不进入子进程', async () => {
+  await withTempDir(async (dir) => {
+    const dump = path.join(dir, 'env.json');
+    const pidLog = path.join(dir, 'pids.log');
+    process.env.NEXUS_TEST_SECRET = 'do-not-leak';
+    try {
+      const manager = new ProcessManager({ dataDir: dir, procguardPath: PROC_GUARD });
+      const agent = await spawnTracked(manager, {
+        runId: 'run_p7',
+        command: process.execPath,
+        args: [FAKE_AGENT, '--pid-log', pidLog, '--env-dump', dump, '--exit-code', '0'],
+        cwd: ROOT,
+        env: { NEXUS_EXPLICIT_OK: 'yes' },
+      });
+      await agent.exited;
+    } finally {
+      delete process.env.NEXUS_TEST_SECRET;
+    }
+
+    const env = JSON.parse(fs.readFileSync(dump, 'utf8')) as Record<string, string>;
+    assert.equal(env.NEXUS_TEST_SECRET, undefined);
+    assert.equal(env.NEXUS_EXPLICIT_OK, 'yes');
+    assert.ok(env.PATH ?? env.Path, 'PATH 必须保留');
+  });
+});
+
+test('P8 Reconcile：pid + 哈希匹配结束整棵树；哈希不匹配只清文件', async () => {
+  if (!IS_WINDOWS) {
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const manager = new ProcessManager({ dataDir: dir, procguardPath: PROC_GUARD });
+
+    const logA = path.join(dir, 'pids-a.log');
+    const agentA = await spawnTracked(manager, {
+      runId: 'run_p8_match',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--pid-log', logA, '--tree', '--hold'],
+      cwd: ROOT,
+    });
+    await waitFor(() => readLoggedPids(logA).length >= 4, 15_000, '匹配用例 4 个进程启动');
+    const pidsA = readLoggedPids(logA);
+
+    const resultsA = await reconcilePidRecords({ dataDir: dir, confirmMs: 10_000 });
+    assert.equal(resultsA.length, 1);
+    assert.equal(resultsA[0].action, 'killed');
+    assert.equal(fs.existsSync(pidFilePath(dir, 'run_p8_match')), false);
+    await assertAllDead(pidsA);
+
+    const logB = path.join(dir, 'pids-b.log');
+    const agentB = await spawnTracked(manager, {
+      runId: 'run_p8_mismatch',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--pid-log', logB, '--tree', '--hold'],
+      cwd: ROOT,
+    });
+    await waitFor(() => readLoggedPids(logB).length >= 4, 15_000, '不匹配用例 4 个进程启动');
+    const pidsB = readLoggedPids(logB);
+
+    const recordFile = pidFilePath(dir, 'run_p8_mismatch');
+    const record = JSON.parse(fs.readFileSync(recordFile, 'utf8')) as { commandHash: string };
+    record.commandHash = '0'.repeat(64);
+    fs.writeFileSync(recordFile, `${JSON.stringify(record, null, 2)}\n`);
+
+    const resultsB = await reconcilePidRecords({ dataDir: dir, confirmMs: 1_000 });
+    assert.equal(resultsB.length, 1);
+    assert.equal(resultsB[0].action, 'cleaned');
+    assert.equal(fs.existsSync(recordFile), false);
+    assert.ok(isPidAlive(agentB.pid), '哈希不匹配时不得杀进程');
+
+    await agentB.forceKill();
+    await agentB.exited;
+    await assertAllDead(pidsB);
+  });
+});
+
+test('P9 POSIX 进程组终止（Windows 上跳过：无 POSIX 进程组）', { skip: IS_WINDOWS }, async () => {
+  await withTempDir(async (dir) => {
+    const manager = new ProcessManager({ dataDir: dir, platform: 'linux' });
+    const agent = await spawnTracked(manager, {
+      runId: 'run_p9',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--hold'],
+      cwd: ROOT,
+    });
+    const result = await agent.stop({ interrupt: () => {}, graceMs: 200, confirmMs: 5_000 });
+    assert.equal(result.forced, true);
+    assert.equal(isPidAlive(agent.pid), false);
+  });
+});
