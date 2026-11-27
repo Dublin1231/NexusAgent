@@ -29,7 +29,8 @@ import { createCatalogService } from './services/catalogService';
 import { createSecretStore } from './services/secretStore';
 import { createRunService, type RunService } from './services/runService';
 import { FakeAgentAdapter, type FakeScript } from './agents/fakeAgentAdapter';
-import { EventHub, attachEventHub, startPruneSchedule, type EventHubOptions } from './events/eventHub';
+import { EventHub, startPruneSchedule, type EventHubOptions } from './events/eventHub';
+import { createOutbox, type Outbox } from './events/outbox';
 import { createStreamRouter } from './routes/streamRoutes';
 
 export interface AppContext {
@@ -49,6 +50,7 @@ export interface CreatedApp {
   runs: RunService;
   slots: SlotService;
   hub: EventHub;
+  outbox: Outbox;
   sqliteDriver: SqliteDriverName;
   stopPruneSchedule: () => void;
   injectLocalTokenIntoHtml: (html: string, req: express.Request, res: express.Response) => string;
@@ -88,7 +90,7 @@ export function createApp(ctx: AppContext): CreatedApp {
   // demo：内存 SQLite + 种子数据；real：磁盘 SQLite。两者共用同一套领域服务与状态机
   const db = config.dataMode === 'real' ? ctx.db! : openDatabase(':memory:', config.sqliteDriver);
   const hub = new EventHub(db, ctx.stream);
-  attachEventHub(db, hub);
+  const outbox = createOutbox(db, hub);
   const settings = createSettingsService(db);
   const budget = createBudgetService(db, settings);
   const domain = createDomainService(db, { assertBudget: (a) => budget.assertNotPaused(a) });
@@ -143,6 +145,8 @@ export function createApp(ctx: AppContext): CreatedApp {
   }
 
   const stopPruneSchedule = startPruneSchedule(hub);
+  // 架构 §7.3 第 5 步：开始监听端口之前补发 outbox（完整 ReconcileService 由 BE-307 接入）
+  outbox.recover();
 
   // 领域接口先于 demo 旧接口挂载：同路径（POST /tasks、/approvals/:id/decision）由真实状态机处理
   app.use(createDomainRouter(db, domain));
@@ -184,7 +188,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     return `${metaTag}\n${modeTag}\n${html}`;
   }
 
-  return { app, injectLocalTokenIntoHtml, runs, slots, hub, sqliteDriver: db.driver, stopPruneSchedule };
+  return { app, injectLocalTokenIntoHtml, runs, slots, hub, outbox, sqliteDriver: db.driver, stopPruneSchedule };
 }
 
 /** 统一兜底错误处理，防止单次异常直接断开 TCP 连接或导致进程退出 */
