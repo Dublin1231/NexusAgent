@@ -9,7 +9,7 @@ export type SqliteDriverPreference = 'auto' | 'better-sqlite3' | 'node:sqlite';
 /**
  * fake = FakeAgentAdapter（测试与 demo）；
  * none = 不允许启动任何运行（real 默认）；
- * codex-cli / claude-code / auto = 指定或自动选择真实适配器（BE-314/BE-316 接入前仍不拉起真实进程）
+ * codex-cli / claude-code / auto = 指定或自动选择真实适配器（auto 自动选择待 BE-325）
  */
 export type AdapterMode = 'fake' | 'none' | 'codex-cli' | 'claude-code' | 'auto';
 
@@ -78,7 +78,7 @@ export function loadServerConfig(
   const validAdapters: ReadonlySet<string> = new Set(['fake', 'none', 'codex-cli', 'claude-code', 'auto']);
   if (!validAdapters.has(rawAdapter)) {
     throw new ConfigError(
-      `NEXUS_ADAPTER 只能是 fake / none / codex-cli / claude-code / auto（真实适配器尚未接入运行时拉起），当前为：${rawAdapter}`
+      `NEXUS_ADAPTER 只能是 fake / none / codex-cli / claude-code / auto，当前为：${rawAdapter}`
     );
   }
 

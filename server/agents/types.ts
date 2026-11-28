@@ -150,7 +150,7 @@ export interface UsageDeltaPayload {
   costUsd?: number;
 }
 
-export type StopReason = 'user' | 'timeout' | 'budget' | 'shutdown';
+export type StopReason = 'user' | 'timeout' | 'budget' | 'shutdown' | 'protocol_error';
 
 export interface PermissionRequest {
   callId: string;

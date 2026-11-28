@@ -30,6 +30,7 @@ import { createCatalogService } from './services/catalogService';
 import { createSecretStore } from './services/secretStore';
 import { createRunService, type RunService } from './services/runService';
 import { FakeAgentAdapter, type FakeScript } from './agents/fakeAgentAdapter';
+import { createAdapterFactory } from './agents/adapterFactory';
 import { createAdapterRegistry } from './agents/registry';
 import { createAgentRouter } from './routes/agentRoutes';
 import { EventHub, startPruneSchedule, type EventHubOptions } from './events/eventHub';
@@ -148,7 +149,11 @@ export function createApp(ctx: AppContext): CreatedApp {
     slots,
     budget,
     evidence,
-    adapterFactory: config.adapterMode === 'fake' ? () => new FakeAgentAdapter(ctx.fakeAdapter ?? {}) : null,
+    adapterFactory: createAdapterFactory({
+      mode: config.adapterMode,
+      fakeOptions: ctx.fakeAdapter ?? {},
+      dataDir: config.dataDir,
+    }),
     queueTimeoutMs: () => settings.get().runQueueTimeoutMs,
   });
   if (config.dataMode === 'real') {
