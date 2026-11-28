@@ -1,11 +1,13 @@
 import crypto from 'crypto';
 import type { SqlDatabase } from '../db/driver';
-import type { AgentAdapter, AgentEvent } from '../agents/types';
+import type { AdapterFactory } from '../agents/adapterFactory';
+import { AgentAdapterError, type AgentEvent } from '../agents/types';
 import { RunEventValidator } from '../agents/runEventValidator';
 import { appendStateEvent, redactPayload, redactText } from '../events/stateEvents';
 import { DomainError, notFound } from '../errors';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { newId, nowIso } from '../ids';
+import { ProcessTreeUnverifiedError } from '../process/errors';
 import type { Actor } from './actor';
 import type { BudgetService } from './budgetService';
 import type { EvidenceService } from './evidenceService';
@@ -65,7 +67,7 @@ export function createRunService(deps: {
   budget: BudgetService;
   evidence: EvidenceService;
   /** 返回 null 表示当前模式不允许任何适配器（real 默认） */
-  adapterFactory: (() => AgentAdapter) | null;
+  adapterFactory: AdapterFactory | null;
   /** 固定值或实时读取设置；null / undefined 表示不超时 */
   queueTimeoutMs?: number | null | (() => number | null | undefined);
 }) {
@@ -168,6 +170,13 @@ export function createRunService(deps: {
     return 'continue';
   }
 
+  function isStartFailure(err: unknown): boolean {
+    if (err instanceof ProcessTreeUnverifiedError) return true;
+    return (
+      err instanceof AgentAdapterError && (err.code === 'AGENT_NOT_INSTALLED' || err.code === 'AGENT_START_FAILED')
+    );
+  }
+
   async function execute(runId: string) {
     const r = getRow(runId);
     let lease;
@@ -180,25 +189,63 @@ export function createRunService(deps: {
       if (err instanceof SlotTimeoutError) return finish(runId, 'timeout', err.message, null);
       throw err;
     }
+    let sessionEstablished = false;
     try {
       if (getRow(runId).status !== '等待中') return; // 排队期间已被终止
       if (!deps.adapterFactory) {
         throw new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, '当前没有可用的 Agent 适配器');
       }
       const adapter = deps.adapterFactory();
-      const task = db.prepare('SELECT id, goal_id, title, description FROM tasks WHERE id = ?').get<any>(r.task_id);
+      const task = db
+        .prepare(
+          `SELECT t.id, t.goal_id, t.title, t.description, g.model AS goal_model, g.approval_mode AS goal_approval_mode
+           FROM tasks t LEFT JOIN goals g ON g.id = t.goal_id WHERE t.id = ?`
+        )
+        .get<any>(r.task_id);
+      if (!task) throw notFound('任务', r.task_id);
+      const project = task.goal_id
+        ? db
+            .prepare('SELECT p.directory_path FROM projects p JOIN goals g ON g.project_id = p.id WHERE g.id = ?')
+            .get<{ directory_path: string | null }>(task.goal_id)
+        : undefined;
+      const workdir = project?.directory_path ?? '';
+      if (task.goal_id && !workdir.trim()) {
+        finish(runId, 'start_failed', '任务未绑定工作目录，worktree 绑定待 BE-324b', null);
+        return;
+      }
+      const approvalMode: 'on_request' | 'full_access' = task.goal_approval_mode ?? 'on_request';
       const session = await adapter.createSession({
-        task: { taskId: task.id, goalId: task.goal_id ?? '', prompt: `${task.title}\n${task.description}`, workdir: '', permission: '只读' },
+        task: {
+          taskId: task.id,
+          goalId: task.goal_id ?? '',
+          prompt: `${task.title}\n${task.description}`,
+          workdir,
+          model: task.goal_model ?? undefined,
+          permission: '只读',
+        },
         env: {},
+        approvalMode,
         hooks: {
           onPermissionRequest: async () => ({
             behavior: 'deny',
-            message: '当前阶段未接入审批策略引擎',
+            message: '审批策略引擎待 BE-324c 接入',
             interrupt: false,
           }),
         },
       });
-      transition(runId, { status: '运行中', started_at: nowIso(), pid: session.pid }, 'run.started', { adapterId: adapter.id });
+      transition(
+        runId,
+        {
+          status: '运行中',
+          started_at: nowIso(),
+          pid: session.pid,
+          session_ref: session.sessionRef,
+          approval_mode: approvalMode,
+        },
+        'run.started',
+        { adapterId: adapter.id }
+      );
+      sessionEstablished = true;
       const validator = new RunEventValidator();
       for await (const ev of session.events()) {
         if (getRow(runId).status === '已终止') {
@@ -206,7 +253,7 @@ export function createRunService(deps: {
           break;
         }
         if (handleEvent(runId, r.task_id, ev, validator) === 'stop') {
-          await session.stop('shutdown', 5000);
+          await session.stop('protocol_error', 5000);
           finish(runId, 'failed', '事件序列不合法（详见运行诊断）', null);
           break;
         }
@@ -214,7 +261,11 @@ export function createRunService(deps: {
       if (!validator.hasEnded) finish(runId, 'failed', '事件流在结束事件之前中断', null);
     } catch (err) {
       diagnostic(runId, 'adapter.error', { message: (err as Error).message });
-      finish(runId, 'failed', `适配器异常：${(err as Error).message}`, null);
+      if (!sessionEstablished && isStartFailure(err)) {
+        finish(runId, 'start_failed', (err as Error).message, null);
+      } else {
+        finish(runId, 'failed', `适配器异常：${(err as Error).message}`, null);
+      }
     } finally {
       lease.release();
     }
@@ -242,9 +293,11 @@ export function createRunService(deps: {
 
     /** 创建运行并排队（不等待执行结束）；预算拦截点 = 运行指令 */
     start(input: { taskId: string; commit: string; priority?: number }, actor: Actor): RunDto {
-      if (!deps.adapterFactory) {
+      const adapterFactory = deps.adapterFactory;
+      if (!adapterFactory) {
         throw new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, '当前没有可用的 Agent 适配器（真实适配器尚未接入；FakeAgentAdapter 仅在 NEXUS_ADAPTER=fake 时启用）');
       }
+      const adapterId = adapterFactory().id;
       budget.assertNotPaused('启动运行');
       const task = db.prepare('SELECT id, goal_id FROM tasks WHERE id = ?').get<{ id: string; goal_id: string | null }>(input.taskId);
       if (!task) throw notFound('任务', input.taskId);
@@ -254,7 +307,7 @@ export function createRunService(deps: {
         db.prepare(
           `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, priority, queued_at, version, created_at, updated_at)
            VALUES (?, ?, ?, ?, '等待中', ?, ?, ?, 1, ?, ?)`
-        ).run(id, task.id, task.goal_id, 'fake', input.commit, input.priority ?? 0, now, now, now);
+        ).run(id, task.id, task.goal_id, adapterId, input.commit, input.priority ?? 0, now, now, now);
         appendStateEvent(db, 'run_state_events', { aggregateId: id, eventType: 'run.queued', actorType: actor.type, actorId: actor.id, payload: { priority: input.priority ?? 0 } });
       });
       const p = execute(id).catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message })).finally(() => running.delete(id));
