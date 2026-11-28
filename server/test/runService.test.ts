@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import type { AdapterFactory } from '../agents/adapterFactory';
+import { FakeAgentAdapter } from '../agents/fakeAgentAdapter';
 import { AgentAdapterError } from '../agents/types';
 import type {
   AgentAdapter,
@@ -93,6 +94,15 @@ class StubAdapter implements AgentAdapter {
     this.lastOpts = opts;
     if (this.behavior.kind === 'throw') throw this.behavior.error;
     return this.behavior.session;
+  }
+}
+
+class RecordingFakeAdapter extends FakeAgentAdapter {
+  lastWorkdir: string | null = null;
+
+  override async createSession(opts: AgentStartOptions & { hooks: SessionHooks }) {
+    this.lastWorkdir = opts.task.workdir;
+    return super.createSession(opts);
   }
 }
 
@@ -338,6 +348,25 @@ test('runService：goal 关联项目目录为空 → start_failed 且不调用 c
     assert.equal(stored.outcome, 'start_failed');
     assert.match(stored.failureReason ?? '', /worktree 绑定待 BE-324b/);
     assert.equal(adapter.calls, 0);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("runService：任务 goal_id 为 NULL 时 createSession 收到 workdir=''，fake 正常跑完", async () => {
+  const adapter = new RecordingFakeAdapter();
+  const rig = createRig(() => adapter);
+  try {
+    const now = '2026-11-28T00:00:00.000Z';
+    const taskId = 't-rs-goalless';
+    rig.db.prepare(
+      `INSERT INTO tasks (id, goal_id, project_id, number, title, description, status, branch, created_at, updated_at)
+       VALUES (?, NULL, NULL, '1.', 'Goal-less Task', 'desc', '进行中', 'nexus/goalless', ?, ?)`
+    ).run(taskId, now, now);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await rig.runs.waitFor(run.id);
+    assert.equal(rig.runs.get(run.id).outcome, 'succeeded');
+    assert.equal(adapter.lastWorkdir, '');
   } finally {
     await rig.close();
   }
