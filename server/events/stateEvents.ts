@@ -1,4 +1,5 @@
 import type { SqlDatabase } from '../db/driver';
+import { redact as redactValue, redactText as redactLogText } from '../logging';
 import { getEventHub } from './eventHub';
 
 export type ActorType = 'USER' | 'AGENT' | 'SYSTEM';
@@ -14,19 +15,9 @@ const STATE_EVENT_TABLES = new Set([
   'worktree_state_events',
 ]);
 
-const SECRET_KEY_PATTERN = /(api[_-]?key|token|secret|password|authorization|cookie)/i;
-
-/** payload 落库前脱敏：命中敏感字段名的值一律替换为占位符 */
+/** payload 落库前脱敏：复用 logging.redact()（保留前缀、豁免非敏感字段、支持 Error 与循环引用） */
 export function redactPayload(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactPayload);
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = SECRET_KEY_PATTERN.test(k) ? '[REDACTED]' : redactPayload(v);
-    }
-    return out;
-  }
-  return value;
+  return redactValue(value);
 }
 
 export interface AppendStateEventInput {
@@ -62,17 +53,7 @@ export function appendStateEvent(db: SqlDatabase, table: string, input: AppendSt
   return sequence;
 }
 
-const SECRET_TEXT_PATTERNS: RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{8,}/g,
-  /\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi,
-  /\b(api[_-]?key|token|secret|password|authorization)(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi,
-];
-
-/** 存证正文 / 运行日志落库前的文本脱敏；哈希按脱敏后的内容计算，保证可重新核验 */
+/** 存证正文 / 运行日志落库前的文本脱敏；复用 logging.redactText()，哈希按脱敏后的内容计算，保证可重新核验 */
 export function redactText(text: string): string {
-  let out = text;
-  out = out.replace(SECRET_TEXT_PATTERNS[0], '[REDACTED]');
-  out = out.replace(SECRET_TEXT_PATTERNS[1], 'Bearer [REDACTED]');
-  out = out.replace(SECRET_TEXT_PATTERNS[2], (_m, k, sep) => `${k}${sep}[REDACTED]`);
-  return out;
+  return redactLogText(text);
 }
