@@ -35,11 +35,7 @@ export function createAdapterFactory(options: AdapterFactoryOptions): AdapterFac
       return null;
     }
     case 'codex-cli': {
-      // CodexCliAdapterOptions 目前未声明 dataDir；此处只透传给实例，BE-324b 消费运行时目录时再收紧类型。
-      const codexOptions = { dataDir: options.dataDir } as NonNullable<
-        Parameters<typeof createCodexCliAdapter>[0]
-      > & { dataDir?: string };
-      return () => createCodexCliAdapter(codexOptions);
+      return () => createCodexCliAdapter();
     }
     case 'claude-code': {
       const { dataDir } = options;
