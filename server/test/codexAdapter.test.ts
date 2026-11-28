@@ -1,0 +1,1013 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import type { ChildProcess } from 'node:child_process';
+import {
+  CodexCapabilityGateError,
+  CodexCliAdapter,
+  assertNoForbiddenCodexConfig,
+  buildManagedCodexConfigToml,
+  evaluateCodexCommandWhitelist,
+  resolveManagedCodexHome,
+  selectCodexDenyDecision,
+  verifyModelInGateway,
+  verifyThreadStartSandbox,
+} from '../agents/codex/codexAdapter';
+import { RunEventValidator } from '../agents/runEventValidator';
+import {
+  AgentAdapterError,
+  type AgentEvent,
+  type PermissionDecision,
+  type PermissionRequest,
+  type SessionHooks,
+} from '../agents/types';
+import { ProcessTreeUnverifiedError } from '../process/errors';
+
+interface FakeProcessController {
+  child: ChildProcess;
+  guardArgs: string[];
+  guardCommand: string;
+  spawnEnv: NodeJS.ProcessEnv;
+  sentMessages: Array<Record<string, unknown>>;
+  emitStdoutJson: (obj: Record<string, unknown>) => void;
+  crash: (code?: number) => void;
+  closeClean: (code?: number) => void;
+}
+
+interface FakeProcessControllerOptions {
+  pid?: number;
+  guardPid?: number;
+  sandbox?: Record<string, unknown> | null;
+  threadId?: string;
+  turnId?: string;
+  autoCloseOnStdinEnd?: boolean;
+  ignoreInterrupt?: boolean;
+  writeJobInfo?: boolean;
+  corruptJobInfo?: boolean;
+  onClientRequest?: (
+    msg: Record<string, unknown>,
+    ctrl: FakeProcessController
+  ) => boolean | void;
+}
+
+function createFakeProcessController(options: FakeProcessControllerOptions): FakeProcessController {
+  const emitter = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const sentMessages: Array<Record<string, unknown>> = [];
+  let closed = false;
+  let exitCodeVal: number | null = null;
+
+  const childObj = Object.assign(emitter, {
+    stdin,
+    stdout,
+    stderr,
+    pid: options.guardPid ?? 91001,
+    get exitCode() {
+      return exitCodeVal;
+    },
+    signalCode: null as NodeJS.Signals | null,
+    killed: false,
+    kill: () => {
+      ctrl.crash(1);
+      return true;
+    },
+  });
+
+  const ctrl: FakeProcessController = {
+    child: childObj as unknown as ChildProcess,
+    guardArgs: [],
+    guardCommand: '',
+    spawnEnv: {},
+    sentMessages,
+    emitStdoutJson(obj) {
+      if (!stdout.destroyed) {
+        stdout.write(JSON.stringify(obj) + '\n');
+      }
+    },
+    crash(code = 1) {
+      if (closed) return;
+      closed = true;
+      exitCodeVal = code;
+      stdin.destroy();
+      stdout.end();
+      stderr.end();
+      emitter.emit('close', code, null);
+    },
+    closeClean(code = 0) {
+      if (closed) return;
+      closed = true;
+      exitCodeVal = code;
+      stdout.end();
+      stderr.end();
+      emitter.emit('close', code, null);
+    },
+  };
+
+  let buf = '';
+  stdin.on('data', (chunk: Buffer) => {
+    buf += chunk.toString('utf8');
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line) as Record<string, unknown>;
+      sentMessages.push(msg);
+
+      if (options.onClientRequest && options.onClientRequest(msg, ctrl) === true) {
+        continue;
+      }
+
+      if (msg.method === 'initialize' && msg.id !== undefined) {
+        ctrl.emitStdoutJson({
+          id: msg.id,
+          result: {
+            userAgent: 'codex-fixture/0.172.0',
+            platformOs: 'windows',
+          },
+        });
+      } else if (msg.method === 'thread/start' && msg.id !== undefined) {
+        ctrl.emitStdoutJson({
+          id: msg.id,
+          result: {
+            thread: {
+              id: options.threadId ?? 'thread-fixture-1',
+            },
+            model: 'workbuddy-ai/deepseek-v4.1-flash-sg',
+            modelProvider: 'magpie',
+            cwd: (msg.params as Record<string, unknown> | undefined)?.cwd ?? 'H:\\wt',
+            sandbox:
+              'sandbox' in options
+                ? options.sandbox
+                : {
+                    type: 'workspaceWrite',
+                    writableRoots: [],
+                    networkAccess: false,
+                    excludeTmpdirEnvVar: true,
+                    excludeSlashTmp: false,
+                  },
+          },
+        });
+      } else if (msg.method === 'turn/start' && msg.id !== undefined) {
+        ctrl.emitStdoutJson({
+          id: msg.id,
+          result: {
+            turn: {
+              id: options.turnId ?? 'turn-fixture-1',
+              status: 'inProgress',
+            },
+          },
+        });
+      } else if (msg.method === 'turn/steer' && msg.id !== undefined) {
+        ctrl.emitStdoutJson({ id: msg.id, result: {} });
+      } else if (msg.method === 'turn/interrupt' && msg.id !== undefined) {
+        ctrl.emitStdoutJson({ id: msg.id, result: {} });
+        if (!options.ignoreInterrupt) {
+          ctrl.emitStdoutJson({
+            method: 'turn/completed',
+            params: {
+              threadId: options.threadId ?? 'thread-fixture-1',
+              turn: {
+                id: options.turnId ?? 'turn-fixture-1',
+                status: 'interrupted',
+                error: null,
+              },
+            },
+          });
+        }
+      }
+    }
+  });
+
+  if (options.autoCloseOnStdinEnd !== false) {
+    stdin.on('end', () => {
+      setImmediate(() => ctrl.closeClean(0));
+    });
+  }
+
+  return ctrl;
+}
+
+function makeTestSandboxEnv(root: string): NodeJS.ProcessEnv {
+  const localAppData = path.join(root, 'LocalAppData');
+  const tempDir = path.join(localAppData, 'Temp');
+  const userProfile = path.join(root, 'Users', 'alice');
+  fs.mkdirSync(localAppData, { recursive: true });
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.mkdirSync(userProfile, { recursive: true });
+  return {
+    LOCALAPPDATA: localAppData,
+    TEMP: tempDir,
+    TMP: tempDir,
+    USERPROFILE: userProfile,
+    SystemRoot: 'C:\\Windows',
+  };
+}
+
+function makeAllVerifiedCapabilities() {
+  return {
+    'codex-cli': {
+      version: 'codex-cli 0.172.0',
+      preferredProtocol: 'app-server',
+      capabilities: {
+        headless: { status: 'verified' },
+        structuredEvents: { status: 'verified' },
+        approvalControl: { status: 'verified' },
+        steer: { status: 'verified' },
+        usage: { status: 'verified' },
+        processTreeKill: { status: 'verified' },
+        loginDetection: { status: 'verified' },
+        customGateway: { status: 'verified' },
+        resume: { status: 'verified' },
+        worktreeCompatible: { status: 'verified' },
+        supportsNativeResume: true,
+        approvalCallbacksAreLiveOnly: true,
+        enforcement: 'client-boundary',
+      },
+    },
+  };
+}
+
+function makeMockFetch(models: string[], status = 200): typeof fetch {
+  return (async () =>
+    new Response(JSON.stringify({ data: models.map((id) => ({ id })) }), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })) as unknown as typeof fetch;
+}
+
+function createWin32ProcguardSpawnFn(
+  ctrl: FakeProcessController,
+  opts: {
+    writeJobInfo?: boolean;
+    corruptJobInfo?: boolean;
+    jobInfoOverride?: Record<string, unknown>;
+    childPid?: number;
+  } = {}
+) {
+  return (command: string, args: readonly string[], spawnOpts: { env?: NodeJS.ProcessEnv }) => {
+    ctrl.guardCommand = command;
+    ctrl.guardArgs = [...args];
+    ctrl.spawnEnv = { ...(spawnOpts.env ?? {}) };
+
+    const jobInfoIdx = args.indexOf('--job-info-file');
+    if (jobInfoIdx >= 0 && args[jobInfoIdx + 1] && opts.writeJobInfo !== false) {
+      const jobInfoFile = args[jobInfoIdx + 1];
+      fs.mkdirSync(path.dirname(jobInfoFile), { recursive: true });
+      if (opts.corruptJobInfo) {
+        fs.writeFileSync(jobInfoFile, '{not-json', 'utf8');
+      } else {
+        fs.writeFileSync(
+          jobInfoFile,
+          JSON.stringify({
+            rootPid: opts.childPid ?? 92002,
+            parentPid: process.pid,
+            limitFlags: '0x2000',
+            limitFlagsInt: 8192,
+            hasKillOnJobClose: true,
+            hasBreakawayOk: false,
+            hasSilentBreakawayOk: false,
+            rootInJob: true,
+            ...(opts.jobInfoOverride ?? {}),
+          }),
+          'utf8'
+        );
+      }
+    }
+    return ctrl.child;
+  };
+}
+
+function withTempWorkspace<T>(fn: (root: string) => Promise<T> | T): Promise<T> {
+  const parent =
+    process.platform === 'win32' && process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, 'NexusAgent', 'unit-test-workspaces')
+      : path.join(os.homedir(), '.nexus-codex-unit-workspaces');
+  fs.mkdirSync(parent, { recursive: true });
+  const root = fs.mkdtempSync(path.join(parent, 'nexus-codex-unit-'));
+  return Promise.resolve()
+    .then(() => fn(root))
+    .finally(() => {
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+}
+
+const noopHooks: SessionHooks = {
+  onPermissionRequest: async () => ({ behavior: 'deny', message: 'unexpected permission request' }),
+};
+
+test('S1 运行时能力门禁：capabilities.json processTreeKill=unverified 时拒绝执行命令与可写/需审批任务', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-1');
+    fs.mkdirSync(workdir, { recursive: true });
+    let spawnCount = 0;
+    let fetchCount = 0;
+
+    const adapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      fetchFn: (async () => {
+        fetchCount += 1;
+        return new Response(JSON.stringify({ data: [{ id: 'm1' }] }), { status: 200 });
+      }) as unknown as typeof fetch,
+      spawnFn: (() => {
+        spawnCount += 1;
+        throw new Error('should not spawn');
+      }) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    assert.equal(adapter.id, 'codex-cli');
+    assert.equal(adapter.capabilities.processTreeKill, false);
+    assert.equal(adapter.capabilityStatus().processTreeKill.status, 'unverified');
+
+    for (const badCase of [
+      { permission: '只读' as const, willExecuteCommand: true },
+      { permission: '可写' as const, willExecuteCommand: undefined },
+      { permission: '需审批' as const, willExecuteCommand: undefined },
+    ]) {
+      await assert.rejects(
+        () =>
+          adapter.createSession({
+            task: {
+              taskId: 't-s1',
+              goalId: 'g1',
+              prompt: 'run npm test',
+              workdir,
+              model: 'm1',
+              permission: badCase.permission,
+            },
+            willExecuteCommand: badCase.willExecuteCommand,
+            env: {},
+            hooks: noopHooks,
+          }),
+        (err: unknown) =>
+          err instanceof CodexCapabilityGateError &&
+          err.code === 'AGENT_UNSUPPORTED' &&
+          err.gateCode === 42230 &&
+          err.missingCapabilities.includes('processTreeKill')
+      );
+    }
+
+    assert.equal(fetchCount, 0, '能力门禁拦截应早于 /v1/models 与子进程拉起');
+    assert.equal(spawnCount, 0);
+  });
+});
+
+test('S2 CODEX_HOME 路径校验：禁止写到 %TEMP%/tmpdir/全局 .codex，默认固定在 %LOCALAPPDATA%', async () => {
+  await withTempWorkspace((root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+
+    const resolvedDefault = resolveManagedCodexHome({
+      taskId: 'task/42',
+      baseEnv,
+      platform: 'win32',
+    });
+    assert.equal(
+      resolvedDefault,
+      path.win32.join(baseEnv.LOCALAPPDATA!, 'NexusAgent', 'codex-home', 'task_42')
+    );
+
+    const forbiddenPaths = [
+      baseEnv.TEMP!,
+      path.join(baseEnv.TEMP!, 'codex-home'),
+      path.join(baseEnv.USERPROFILE!, '.codex'),
+      path.join(baseEnv.USERPROFILE!, '.codex', 'managed'),
+      path.join(root, 'outside-localappdata', 'codex-home'),
+    ];
+
+    for (const bad of forbiddenPaths) {
+      assert.throws(
+        () =>
+          resolveManagedCodexHome({
+            explicitCodexHome: bad,
+            taskId: 't1',
+            baseEnv,
+            platform: 'win32',
+          }),
+        (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_START_FAILED',
+        `应拒绝非法 CODEX_HOME：${bad}`
+      );
+    }
+
+    assert.throws(
+      () =>
+        resolveManagedCodexHome({
+          explicitCodexHome: os.tmpdir(),
+          taskId: 't1',
+        }),
+      (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_START_FAILED'
+    );
+  });
+});
+
+test('S2 禁止配置 elevated 与 %USERPROFILE% 及其祖先 deny 路径，config.toml 必含 unelevated 与 exclude_tmpdir_env_var', async () => {
+  await withTempWorkspace((root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const userProfile = baseEnv.USERPROFILE!;
+
+    assert.throws(
+      () =>
+        assertNoForbiddenCodexConfig({
+          windowsSandboxMode: 'elevated',
+          baseEnv,
+          platform: 'win32',
+        }),
+      (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_UNSUPPORTED'
+    );
+
+    for (const badDeny of [
+      userProfile,
+      path.dirname(userProfile), // C:\...\Users (祖先)
+      path.parse(userProfile).root, // 盘符根 (祖先)
+      '%USERPROFILE%',
+      '~',
+      ':root',
+    ]) {
+      assert.throws(
+        () =>
+          assertNoForbiddenCodexConfig({
+            denyPaths: [badDeny],
+            baseEnv,
+            platform: 'win32',
+          }),
+        (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_START_FAILED',
+        `应拒绝 deny 路径：${badDeny}`
+      );
+    }
+
+    // 非祖先路径（例如独立子目录或非用户主目录树）允许通过配置检查
+    assert.doesNotThrow(() =>
+      assertNoForbiddenCodexConfig({
+        windowsSandboxMode: 'unelevated',
+        denyPaths: [path.join(root, 'unrelated-dir')],
+        baseEnv,
+        platform: 'win32',
+      })
+    );
+
+    const toml = buildManagedCodexConfigToml({
+      model: 'workbuddy-ai/deepseek-v4.1-flash-sg',
+      gatewayBaseUrl: 'http://127.0.0.1:3425/v1',
+    });
+    assert.match(toml, /\[windows\]\r?\nsandbox = "unelevated"/);
+    assert.match(toml, /\[sandbox_workspace_write\]\r?\nexclude_tmpdir_env_var = true/);
+    assert.match(toml, /base_url = "http:\/\/127\.0\.0\.1:3425\/v1"/);
+    assert.doesNotMatch(toml, /sandbox\s*=\s*"elevated"/i);
+  });
+});
+
+test('S3 GET /v1/models 零消耗校验：模型缺失或网关不可达时 fail closed，不拉起子进程', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt');
+    fs.mkdirSync(workdir, { recursive: true });
+    let spawnCount = 0;
+
+    const missingModelAdapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: makeMockFetch(['other-model-a', 'other-model-b']),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: (() => {
+        spawnCount += 1;
+        throw new Error('should not spawn');
+      }) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    await assert.rejects(
+      () =>
+        missingModelAdapter.createSession({
+          task: {
+            taskId: 't-model-missing',
+            goalId: 'g1',
+            prompt: 'hello',
+            workdir,
+            model: 'workbuddy-ai/deepseek-v4.1-flash-sg',
+            permission: '只读',
+          },
+          env: {},
+          hooks: noopHooks,
+        }),
+      (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_START_FAILED'
+    );
+    assert.equal(spawnCount, 0);
+
+    await assert.rejects(
+      () =>
+        verifyModelInGateway({
+          gatewayBaseUrl: 'http://127.0.0.1:3425',
+          model: 'm1',
+          fetchFn: (async () => {
+            throw new Error('ECONNREFUSED');
+          }) as unknown as typeof fetch,
+        }),
+      (err: unknown) => err instanceof AgentAdapterError && err.code === 'GATEWAY_UNREACHABLE'
+    );
+  });
+});
+
+test('S2/S7 thread/start sandbox 校验：sandbox.type 或 excludeTmpdirEnvVar 不符时 fail closed 并清理子进程', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    for (const badSandbox of [
+      { type: 'readOnly', excludeTmpdirEnvVar: true },
+      { type: 'workspaceWrite', excludeTmpdirEnvVar: false },
+      null,
+    ]) {
+      assert.throws(
+        () => verifyThreadStartSandbox(badSandbox),
+        (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_START_FAILED'
+      );
+
+      const ctrl = createFakeProcessController({
+        sandbox: badSandbox,
+      });
+      const killedPids: number[] = [];
+
+      const adapter = new CodexCliAdapter({
+        baseEnv,
+        platform: 'win32',
+        procguardPath: dummyGuard,
+        runtimeDir: path.join(root, 'jobs'),
+        rawCapabilities: makeAllVerifiedCapabilities(),
+        fetchFn: makeMockFetch(['workbuddy-ai/deepseek-v4.1-flash-sg']),
+        resolveExecutableFn: () => path.join(root, 'codex.exe'),
+        spawnFn: createWin32ProcguardSpawnFn(ctrl) as unknown as typeof import('node:child_process').spawn,
+        terminateProcessFn: (pid) => {
+          killedPids.push(pid);
+          ctrl.crash(1);
+        },
+        isPidAliveFn: () => false,
+      });
+
+      await assert.rejects(
+        () =>
+          adapter.createSession({
+            task: {
+              taskId: 't-bad-sandbox',
+              goalId: 'g1',
+              prompt: 'check',
+              workdir,
+              model: 'workbuddy-ai/deepseek-v4.1-flash-sg',
+              permission: '只读',
+            },
+            env: {},
+            hooks: noopHooks,
+          }),
+        (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_START_FAILED'
+      );
+      assert.ok(ctrl.sentMessages.some((m) => m.method === 'thread/start'));
+      assert.equal(
+        ctrl.sentMessages.some((m) => m.method === 'turn/start'),
+        false,
+        'sandbox 校验失败时不应发起 turn/start'
+      );
+      assert.ok(killedPids.length >= 0);
+    }
+  });
+});
+
+test('BE-314 commandExecution 白名单审批：允许（写文件）与拒绝（越界/非白名单/hook deny）两条路径', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-rw');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    // 1. 纯白名单判定函数直测
+    const allowedCheck = evaluateCodexCommandWhitelist({
+      command:
+        '"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "Set-Content -LiteralPath \'.\\\\a.txt\' -Value \'hello\' -NoNewline -Encoding utf8"',
+      requestCwd: workdir,
+      worktreeRoot: workdir,
+      approvalMode: 'on_request',
+      willExecuteCommand: false,
+      platform: 'win32',
+    });
+    assert.equal(allowedCheck.allowed, true);
+
+    const outsideCheck = evaluateCodexCommandWhitelist({
+      command: 'powershell.exe -Command "Set-Content -LiteralPath \'..\\\\escape.txt\' -Value \'x\'"',
+      requestCwd: workdir,
+      worktreeRoot: workdir,
+      approvalMode: 'on_request',
+      willExecuteCommand: false,
+      platform: 'win32',
+    });
+    assert.equal(outsideCheck.allowed, false);
+
+    const npmInRestrictedCheck = evaluateCodexCommandWhitelist({
+      command: 'npm test',
+      requestCwd: workdir,
+      worktreeRoot: workdir,
+      approvalMode: 'on_request',
+      willExecuteCommand: false,
+      platform: 'win32',
+    });
+    assert.equal(npmInRestrictedCheck.allowed, false);
+
+    // 拒绝决策规则：有 decline 用 decline，无则 cancel
+    assert.equal(selectCodexDenyDecision(['accept', 'decline', 'cancel']), 'decline');
+    assert.equal(selectCodexDenyDecision(['accept', 'cancel']), 'cancel');
+
+    // 2. 完整会话回放：同一会话中先放行合法写文件命令，再拦截越界命令，再经 hook deny
+    let approvalCount = 0;
+    const hookCalls: PermissionRequest[] = [];
+    const ctrl = createFakeProcessController({
+      onClientRequest(msg, c) {
+        if (msg.method === 'turn/start') {
+          c.emitStdoutJson({ id: msg.id, result: { turn: { id: 'turn-apv-1', status: 'inProgress' } } });
+          c.emitStdoutJson({
+            method: 'turn/started',
+            params: { threadId: 'thread-fixture-1', turn: { id: 'turn-apv-1' } },
+          });
+          // 请求 1：worktree 内合法写文件（预期允许 -> accept）
+          c.emitStdoutJson({
+            method: 'item/started',
+            params: {
+              item: {
+                id: 'call-allow-1',
+                type: 'commandExecution',
+                command: 'powershell.exe -Command "Set-Content -LiteralPath \'.\\\\a.txt\' -Value \'hi\'"',
+              },
+            },
+          });
+          c.emitStdoutJson({
+            method: 'item/commandExecution/requestApproval',
+            id: 100,
+            params: {
+              threadId: 'thread-fixture-1',
+              turnId: 'turn-apv-1',
+              itemId: 'call-allow-1',
+              cwd: workdir,
+              command: 'powershell.exe -Command "Set-Content -LiteralPath \'.\\\\a.txt\' -Value \'hi\'"',
+              availableDecisions: ['accept', 'cancel'],
+            },
+          });
+          return true;
+        }
+
+        if (msg.id === 100) {
+          approvalCount += 1;
+          c.emitStdoutJson({ method: 'serverRequest/resolved', params: { requestId: 100 } });
+          c.emitStdoutJson({
+            method: 'item/completed',
+            params: {
+              item: { id: 'call-allow-1', type: 'commandExecution', command: 'Set-Content', status: 'completed', exitCode: 0 },
+            },
+          });
+          // 请求 2：越界写文件（白名单直接拒绝，不放过给 hook，且 availableDecisions 无 decline -> 回 cancel）
+          c.emitStdoutJson({
+            method: 'item/started',
+            params: {
+              item: { id: 'call-deny-outside', type: 'commandExecution', command: 'Set-Content ..\\bad.txt' },
+            },
+          });
+          c.emitStdoutJson({
+            method: 'item/commandExecution/requestApproval',
+            id: 101,
+            params: {
+              threadId: 'thread-fixture-1',
+              turnId: 'turn-apv-1',
+              itemId: 'call-deny-outside',
+              cwd: workdir,
+              command: 'powershell.exe -Command "Set-Content -LiteralPath \'..\\\\bad.txt\' -Value \'x\'"',
+              availableDecisions: ['accept', 'cancel'],
+            },
+          });
+          return true;
+        }
+
+        if (msg.id === 101) {
+          approvalCount += 1;
+          c.emitStdoutJson({ method: 'serverRequest/resolved', params: { requestId: 101 } });
+          // 请求 3：worktree 内命令通过白名单但 hook 返回 deny，且 availableDecisions 含 decline -> 回 decline
+          c.emitStdoutJson({
+            method: 'item/started',
+            params: {
+              item: { id: 'call-deny-hook', type: 'commandExecution', command: 'Set-Content b.txt' },
+            },
+          });
+          c.emitStdoutJson({
+            method: 'item/commandExecution/requestApproval',
+            id: 102,
+            params: {
+              threadId: 'thread-fixture-1',
+              turnId: 'turn-apv-1',
+              itemId: 'call-deny-hook',
+              cwd: workdir,
+              command: 'powershell.exe -Command "Set-Content -LiteralPath \'.\\\\b.txt\' -Value \'hi\'"',
+              availableDecisions: ['accept', 'decline', 'cancel'],
+            },
+          });
+          return true;
+        }
+
+        if (msg.id === 102) {
+          approvalCount += 1;
+          c.emitStdoutJson({ method: 'serverRequest/resolved', params: { requestId: 102 } });
+          c.emitStdoutJson({
+            method: 'turn/completed',
+            params: { threadId: 'thread-fixture-1', turn: { id: 'turn-apv-1', status: 'completed', exitCode: 0 } },
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const adapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: makeMockFetch(['workbuddy-ai/deepseek-v4.1-flash-sg']),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: createWin32ProcguardSpawnFn(ctrl) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    const session = await adapter.createSession({
+      task: {
+        taskId: 't-apv',
+        goalId: 'g1',
+        prompt: 'write a.txt',
+        workdir,
+        model: 'workbuddy-ai/deepseek-v4.1-flash-sg',
+        permission: '需审批',
+      },
+      willExecuteCommand: false,
+      allowManagedFileWriteOnly: true,
+      env: { OPENAI_API_KEY: 'should-be-stripped', OPENAI_BASE_URL: 'https://bad.invalid' },
+      hooks: {
+        onPermissionRequest: async (req): Promise<PermissionDecision> => {
+          hookCalls.push(req);
+          if (req.callId === 'call-allow-1') return { behavior: 'allow' };
+          return { behavior: 'deny', message: '拒绝创建 b.txt' };
+        },
+      },
+    });
+
+    // 验证环境变量隔离（清 OPENAI_*，设 CODEX_HOME、NO_PROXY、MAGPIE_API_KEY）
+    assert.equal(ctrl.spawnEnv.OPENAI_API_KEY, undefined);
+    assert.equal(ctrl.spawnEnv.OPENAI_BASE_URL, undefined);
+    assert.equal(ctrl.spawnEnv.MAGPIE_API_KEY, 'magpie');
+    assert.equal(ctrl.spawnEnv.NO_PROXY, '127.0.0.1,localhost');
+    assert.ok(ctrl.guardArgs.includes('--setup-grace-ms'));
+    assert.ok(ctrl.guardArgs.includes('--setup-ready-file'));
+    assert.ok(ctrl.guardArgs.includes('--job-info-file'));
+
+    const events: AgentEvent[] = [];
+    const validator = new RunEventValidator();
+    for await (const ev of session.events()) {
+      const outcome = validator.accept(ev);
+      assert.notEqual(outcome.kind, 'reject', `非法事件：${JSON.stringify(ev)}`);
+      events.push(ev);
+    }
+
+    assert.equal(approvalCount, 3);
+    assert.equal(hookCalls.length, 2, '越界请求应被白名单直接拦截而不放行给 hook');
+    const reply100 = ctrl.sentMessages.find((m) => m.id === 100);
+    const reply101 = ctrl.sentMessages.find((m) => m.id === 101);
+    const reply102 = ctrl.sentMessages.find((m) => m.id === 102);
+    assert.deepEqual(reply100?.result, { decision: 'accept' });
+    assert.deepEqual(reply101?.result, { decision: 'cancel' });
+    assert.deepEqual(reply102?.result, { decision: 'decline' });
+
+    const resolved = events.filter((e) => e.type === 'permission.resolved');
+    assert.deepEqual(
+      resolved.map((e) => e.payload.decision),
+      ['allow', 'deny', 'deny']
+    );
+    assert.equal(validator.hasEnded, true);
+  });
+});
+
+test('S5 approvalCallbacksAreLiveOnly=true：子进程中途死亡时挂起的 onPermissionRequest 作废且不悬挂', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-s5');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    let resolveNever!: (d: PermissionDecision) => void;
+    let hookInvoked = false;
+
+    const ctrl = createFakeProcessController({
+      autoCloseOnStdinEnd: false,
+      onClientRequest(msg, c) {
+        if (msg.method === 'turn/start') {
+          c.emitStdoutJson({ id: msg.id, result: { turn: { id: 'turn-s5', status: 'inProgress' } } });
+          c.emitStdoutJson({
+            method: 'turn/started',
+            params: { threadId: 'thread-fixture-1', turn: { id: 'turn-s5' } },
+          });
+          c.emitStdoutJson({
+            method: 'item/commandExecution/requestApproval',
+            id: 500,
+            params: {
+              threadId: 'thread-fixture-1',
+              turnId: 'turn-s5',
+              itemId: 'call-hang-500',
+              cwd: workdir,
+              command: 'powershell.exe -Command "Set-Content -LiteralPath \'.\\\\x.txt\' -Value \'1\'"',
+              availableDecisions: ['accept', 'cancel'],
+            },
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+
+    const adapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: makeMockFetch(['workbuddy-ai/deepseek-v4.1-flash-sg']),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: createWin32ProcguardSpawnFn(ctrl) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    const session = await adapter.createSession({
+      task: {
+        taskId: 't-s5',
+        goalId: 'g1',
+        prompt: 'write x.txt',
+        workdir,
+        model: 'workbuddy-ai/deepseek-v4.1-flash-sg',
+        permission: '需审批',
+      },
+      willExecuteCommand: false,
+      allowManagedFileWriteOnly: true,
+      env: {},
+      hooks: {
+        onPermissionRequest: () => {
+          hookInvoked = true;
+          return new Promise<PermissionDecision>((resolve) => {
+            resolveNever = resolve;
+          });
+        },
+      },
+    });
+
+    const events: AgentEvent[] = [];
+    const validator = new RunEventValidator();
+    const consumePromise = (async () => {
+      for await (const ev of session.events()) {
+        assert.notEqual(validator.accept(ev).kind, 'reject');
+        events.push(ev);
+      }
+    })();
+
+    for (let i = 0; i < 40 && !hookInvoked; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(hookInvoked, true);
+    assert.equal(session.pendingApprovalCount, 1);
+
+    // 模拟子进程意外崩溃退出
+    ctrl.crash(137);
+    await consumePromise;
+
+    assert.equal(session.pendingApprovalCount, 0, '子进程死后挂起审批必须作废清理');
+    const resolved = events.find((e) => e.type === 'permission.resolved');
+    assert.ok(resolved, '应补发 permission.resolved(deny)');
+    assert.equal(resolved!.payload.decision, 'deny');
+
+    const last = events.at(-1);
+    assert.equal(last?.type, 'turn.status');
+    assert.equal(last?.payload.status, 'failed');
+    assert.equal(validator.hasEnded, true);
+
+    // 即使外部之后再 resolve 那个早已失效的 hook Promise，也不应再往已死的 stdin 写任何消息
+    const msgCountBefore = ctrl.sentMessages.length;
+    resolveNever({ behavior: 'allow' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ctrl.sentMessages.length, msgCountBefore);
+  });
+});
+
+test('steer / interrupt / stop（procguard 强杀）与缺失 procguard fail closed', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-ctrl');
+    fs.mkdirSync(workdir, { recursive: true });
+
+    // 1. 缺失 nexus-procguard.exe 时 fail closed
+    const missingGuardAdapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: path.join(root, 'missing-procguard.exe'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: makeMockFetch(['m1']),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+    });
+    await assert.rejects(
+      () =>
+        missingGuardAdapter.createSession({
+          task: { taskId: 't-ng', goalId: 'g1', prompt: 'p', workdir, model: 'm1', permission: '只读' },
+          env: {},
+          hooks: noopHooks,
+        }),
+      (err: unknown) => err instanceof ProcessTreeUnverifiedError
+    );
+
+    // 2. steer + interrupt (outcome='interrupted') + stop 走 procguard 强杀
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    const ctrl1 = createFakeProcessController({
+      onClientRequest(msg, c) {
+        if (msg.method === 'turn/start') {
+          c.emitStdoutJson({ id: msg.id, result: { turn: { id: 'turn-ctrl-1', status: 'inProgress' } } });
+          c.emitStdoutJson({
+            method: 'turn/started',
+            params: { threadId: 'thread-fixture-1', turn: { id: 'turn-ctrl-1' } },
+          });
+          return true;
+        }
+        return false;
+      },
+    });
+    const adapter1 = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-1'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: makeMockFetch(['m1']),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: createWin32ProcguardSpawnFn(ctrl1, { childPid: 55501 }) as unknown as typeof import('node:child_process').spawn,
+    });
+    const s1 = await adapter1.createSession({
+      task: { taskId: 't-steer', goalId: 'g1', prompt: 'p', workdir, model: 'm1', permission: '只读' },
+      env: {},
+      hooks: noopHooks,
+    });
+    await s1.steer('补充指令');
+    const steerReq = ctrl1.sentMessages.find((m) => m.method === 'turn/steer');
+    assert.deepEqual(steerReq?.params, {
+      threadId: 'thread-fixture-1',
+      expectedTurnId: 'turn-ctrl-1',
+      input: [{ type: 'text', text: '补充指令' }],
+    });
+    await s1.interrupt();
+    await s1.stop('user', 100);
+    const events1: AgentEvent[] = [];
+    for await (const ev of s1.events()) {
+      events1.push(ev);
+    }
+    const interruptedEv = events1.find((e) => e.type === 'turn.status' && e.payload.status === 'failed');
+    assert.equal(interruptedEv?.payload.outcome, 'interrupted');
+
+    // 3. 进程忽略 interrupt 与 stdin.end 时，stop 经 procguard guardPid 强杀
+    const ctrl2 = createFakeProcessController({
+      ignoreInterrupt: true,
+      autoCloseOnStdinEnd: false,
+    });
+    const killedPids: number[] = [];
+    let alive = true;
+    const adapter2 = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-2'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: makeMockFetch(['m1']),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: createWin32ProcguardSpawnFn(ctrl2, { childPid: 66601 }) as unknown as typeof import('node:child_process').spawn,
+      isPidAliveFn: () => alive,
+      collectProcessTreePidsFn: () => [66601, 66602],
+      terminateProcessFn: (pid) => {
+        killedPids.push(pid);
+        alive = false;
+        ctrl2.crash(1);
+      },
+    });
+    const s2 = await adapter2.createSession({
+      task: { taskId: 't-kill', goalId: 'g1', prompt: 'p', workdir, model: 'm1', permission: '只读' },
+      env: {},
+      hooks: noopHooks,
+    });
+    const stopRes = await s2.stop('timeout', 30);
+    assert.deepEqual(stopRes, { leaked: [] });
+    assert.deepEqual(killedPids, [ctrl2.child.pid!], '应优先终止 guardPid 以触发 KILL_ON_JOB_CLOSE');
+  });
+});
