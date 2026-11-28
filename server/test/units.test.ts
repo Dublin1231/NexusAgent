@@ -85,14 +85,23 @@ test('事件校验：序号严格递增、只有一个结束事件、未知事�
   assert.equal(noExit.kind === 'accept' && noExit.terminal?.succeeded, false, '缺退出码不算成功');
 });
 
-test('FakeAgentAdapter：确定性序列；只能启动一次；不支持 steer', async () => {
+test('FakeAgentAdapter：确定性序列；Session 事件流只能消费一次；不支持 steer', async () => {
+  const noopHooks = { onPermissionRequest: async () => ({ behavior: 'deny' as const, message: 'test' }) };
   const run = async () => {
     const a = new FakeAgentAdapter({ clock: () => 'T' });
-    await a.start({ task: { taskId: 't1', goalId: 'g', prompt: 'p', workdir: '', permission: '只读' }, env: {} });
+    const session = await a.createSession({
+      task: { taskId: 't1', goalId: 'g', prompt: 'p', workdir: '', permission: '只读' },
+      env: {},
+      hooks: noopHooks,
+    });
     const out = [];
-    for await (const e of a.events()) out.push(e);
-    await assert.rejects(a.start({ task: { taskId: 't1', goalId: 'g', prompt: 'p', workdir: '', permission: '只读' }, env: {} }));
-    await assert.rejects(a.steer('x'), /不支持/);
+    for await (const e of session.events()) out.push(e);
+    await assert.rejects(async () => {
+      for await (const _ of session.events()) {
+        // single-use session stream
+      }
+    }, /只能消费一次/);
+    await assert.rejects(session.steer('x'), /不支持/);
     return out;
   };
   const [x, y] = [await run(), await run()];

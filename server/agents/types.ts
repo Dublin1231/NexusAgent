@@ -1,6 +1,7 @@
 /**
- * 与 docs/AGENT_ADAPTER_INTERFACE.md 第二节一致的适配器接口（后端版本）。
- * AgentEvent 在文档中只给了事件名，这里补上信封：sequence 严格递增，由适配器产生、由 RunEventValidator 校验。
+ * 与 docs/ARCHITECTURE.md §5.1、§5.2 一致的适配器抽象（Adapter + Session）与平台归一化事件契约。
+ * 接口需同时承载 Codex（app-server / exec-json）与 Claude（Agent SDK / stream-json）两种形态，
+ * 不为其中一家写死私有字段；事件流经 RunEventValidator 校验 sequence 严格递增与必填字段。
  */
 export type AgentAdapterId =
   | 'codex-cli'
@@ -38,6 +39,12 @@ export interface AgentStartOptions {
   task: AgentTaskInput;
   env: Record<string, string>;
   args?: string[];
+  /** S-13 续接已有线程/会话时传入原 sessionRef（BE-314 / BE-316） */
+  resumeSessionRef?: string;
+  /** 权限模式（架构 §5.5）；未传时由上层按目标默认值决定 */
+  approvalMode?: 'on_request' | 'full_access';
+  /** 可选协议偏好（如 app-server / exec-json / agent-sdk / stream-json） */
+  protocolPreference?: string;
 }
 
 export interface AgentCapabilities {
@@ -49,13 +56,25 @@ export interface AgentCapabilities {
   worktreeCompatible: boolean;
   processTreeKill: boolean;
   steer: boolean;
+  usage: boolean;
+  resume: boolean;
 }
 
-/** 已知事件类型；其他类型一律视为未知，只记诊断 */
+export interface CapabilityVerificationEntry {
+  status: 'verified' | 'unverified';
+  evidence?: string;
+  note?: string;
+}
+
+/** 已知归一化事件类型（架构 §5.2）；其他类型一律视为未知，保留原文并标记 unknown，不丢弃 */
 export const KNOWN_AGENT_EVENT_TYPES = [
   'turn.status',
   'item.text.delta',
+  'item.started',
   'item.completed',
+  'permission.requested',
+  'permission.resolved',
+  'usage.delta',
   'artifact.created',
   'evidence.created',
   'heartbeat',
@@ -76,15 +95,101 @@ export interface TurnStatusPayload {
   message?: string;
 }
 
+export type ItemTextChannel = 'assistant' | 'reasoning_summary';
+
+export interface ItemTextDeltaPayload {
+  channel?: ItemTextChannel;
+  text: string;
+  itemId?: string;
+}
+
+export type AgentItemKind = 'command' | 'file_change' | 'tool' | 'message';
+
+export interface ItemStartedPayload {
+  itemId: string;
+  kind: AgentItemKind;
+  title?: string;
+  detail?: unknown;
+}
+
+export interface ItemCompletedPayload {
+  itemId: string;
+  kind: AgentItemKind;
+  title?: string;
+  detail?: unknown;
+  summary?: string;
+  status?: 'completed' | 'failed';
+}
+
+export interface PermissionRequestedPayload {
+  callId: string;
+  tool: string;
+  command?: string;
+  paths?: string[];
+  urls?: string[];
+  raw?: unknown;
+}
+
+export type PermissionResolvedDecision = 'allow' | 'deny' | 'auto';
+
+export interface PermissionResolvedPayload {
+  callId: string;
+  decision: PermissionResolvedDecision | PermissionDecision;
+  message?: string;
+  interrupt?: boolean;
+}
+
+export interface UsageDeltaPayload {
+  model: string;
+  inputTokens: number;
+  cachedInputTokens?: number;
+  outputTokens: number;
+  source: 'agent_event' | 'gateway' | 'estimate' | string;
+  /** 正常结束时如以权威累计（如 Claude result.modelUsage）做差额校正，可置 true */
+  isFinalAdjustment?: boolean;
+  costUsd?: number;
+}
+
+export type StopReason = 'user' | 'timeout' | 'budget' | 'shutdown';
+
+export interface PermissionRequest {
+  callId: string;
+  tool: string;
+  command?: string;
+  paths?: string[];
+  urls?: string[];
+  raw: unknown;
+}
+
+export type PermissionDecision =
+  | { behavior: 'allow' }
+  | { behavior: 'deny'; message: string; interrupt?: boolean };
+
+export interface SessionHooks {
+  /** Agent 请求执行工具或命令时调用；返回的 Promise 在用户或策略做出决定前一直挂起 */
+  onPermissionRequest(req: PermissionRequest): Promise<PermissionDecision>;
+}
+
+export interface AgentSession {
+  readonly pid: number | null;
+  readonly sessionRef: string | null;
+  /** 统一归一化事件流；流结束 = 运行结束 */
+  events(): AsyncIterable<AgentEvent>;
+  /** 运行中注入引导文本；不支持时抛 AgentAdapterError('AGENT_UNSUPPORTED') */
+  steer(text: string): Promise<void>;
+  /** 协议层软中断；对于忽略中断的会话，由上层调用 stop(reason, graceMs) 强杀 */
+  interrupt(): Promise<void>;
+  /** 停止会话（先协议中断，等待 graceMs 后强杀进程树），返回未能清理的残留 pid */
+  stop(reason: StopReason, graceMs: number): Promise<{ leaked: number[] }>;
+}
+
 export interface AgentAdapter {
   readonly id: AgentAdapterId;
   readonly displayName: string;
   readonly capabilities: AgentCapabilities;
-  detect(): Promise<AgentDetectResult>;
-  start(options: AgentStartOptions): Promise<{ pid: number; startedAt: string }>;
-  events(): AsyncIterable<AgentEvent>;
-  steer(text: string): Promise<void>;
-  stop(options?: { reason?: string; timeoutMs?: number }): Promise<void>;
+  capabilityStatus(): Record<keyof AgentCapabilities, CapabilityVerificationEntry>;
+  detect(opts?: { timeoutMs?: number }): Promise<AgentDetectResult>;
+  createSession(opts: AgentStartOptions & { hooks: SessionHooks }): Promise<AgentSession>;
 }
 
 export class AgentAdapterError extends Error {
