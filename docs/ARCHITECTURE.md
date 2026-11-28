@@ -110,8 +110,8 @@ server/
 │          ★mergeService ★usageService ★reconcileService ★goalProjector
 ├─ orchestrator/ ★dispatcher ★runSupervisor ★runEventSink ★policyEngine ★promptBuilder ★splitPlanner
 ├─ agents/ 已有 ★registry ★detect ★capabilities.json
-│          ★codex/{codexAdapter, appServerProtocol, execJsonProtocol, fixtures/}
-│          ★claude/{claudeAdapter, agentSdkDriver, streamJsonProtocol, fixtures/}
+│          ★codex/{codexAdapter, codexProtocol.ts, codexProtocolTypes.ts, appServerProtocol.ts, execJsonProtocol.ts, fixtures/}
+│          ★claude/{claudeAdapter, claudeProtocol.ts, claudeProtocolTypes.ts, agentSdkProtocol.ts, streamJsonProtocol.ts, fixtures/}
 ├─ git/ ★gitCli ★diff ★refs
 ├─ worktree/ ★worktreeService ★removal ★naming
 ├─ process/ ★processManager ★winProcessTree ★timeouts

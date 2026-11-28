@@ -185,12 +185,12 @@ detect()
 
 ## 四、能力矩阵与验证状态（历史记录，当前状态见 `server/agents/capabilities.json`）
 
-**2026-11-25 Windows 实测后的状态（P2，摘自 capabilities.json）**：
+**2026-11-25 Windows 实测后的状态（P2 + P2b，摘自 capabilities.json）**：
 
 | Agent | 自定义网关 | 无头驱动 | 结构化事件 | 审批控制 | 登录态检测 | worktree | 进程树终止 | steer | 续接 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Codex CLI 0.172.0（app-server） | 未验证（VR-211） | 已验证 | 已验证 | 已验证 | 已验证 | 未验证（VR-210） | 已验证（仍要求 procguard） | 未验证（VR-213） | 已验证 |
-| Claude Code 2.1.331（Agent SDK） | 未验证（VR-211） | 已验证 | 已验证 | 已验证 | 已验证 | 未验证（VR-210） | 未验证（VR-212） | 已验证 | 已验证 |
+| Codex CLI 0.172.0（app-server） | 已验证（VR-211） | 已验证 | 已验证 | 已验证 | 已验证 | 已验证（elevated, ~/.codex，VR-210；managed_unelevated 未验证） | 未验证（VR-205 / VR-212，按出生即入 Job 口径） | 未验证（VR-213） | 已验证 |
+| Claude Code 2.1.331（Agent SDK） | 已验证（VR-211 / VR-212） | 已验证 | 已验证 | 已验证 | 已验证 | 已验证（VR-210） | 已验证（VR-212，caveat: 子进程归属未经 Job 查询确认） | 已验证 | 已验证 |
 
 下面是 2026-11-24 的旧矩阵，只作留档：
 
