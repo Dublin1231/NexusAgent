@@ -412,6 +412,8 @@ export type PermissionDecision =
 
 **许可（待产品负责人确认）**：SDK 是 Anthropic 专有许可（All rights reserved），自带 `claude.exe`。工程上的推荐是：SDK 只作控制层依赖，通过 `pathToClaudeCodeExecutable` 指向用户本机已安装的 `claude.exe`，安装包**不打包**这个二进制；本机没有装 `claude` 时，执行者显示“未安装”。集成条款是否允许，需要看原文确认。
 
+**实现现状（2026-11-28）**：当前默认驱动为原生 `claude.exe` 双向 stream-json 协议（非 Agent SDK `query()`）；SDK 接入点已预留，待 `@anthropic-ai/claude-agent-sdk` 许可与打包方式确认后切换。
+
 ### 5.5 策略引擎 PolicyEngine：“高危必审”在这里落地
 
 所有 `permission.requested` 和 `item.completed` 事件都要经过分类：
