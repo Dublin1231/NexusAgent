@@ -25,7 +25,7 @@ import {
   type PermissionRequest,
   type SessionHooks,
 } from '../agents/types';
-import { ProcessTreeUnverifiedError } from '../process/errors';
+import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../process/errors';
 
 interface FakeProcessController {
   child: ChildProcess;
@@ -1009,5 +1009,73 @@ test('steer / interrupt / stop（procguard 强杀）与缺失 procguard fail clo
     const stopRes = await s2.stop('timeout', 30);
     assert.deepEqual(stopRes, { leaked: [] });
     assert.deepEqual(killedPids, [ctrl2.child.pid!], '应优先终止 guardPid 以触发 KILL_ON_JOB_CLOSE');
+  });
+});
+
+test('BE-324a：resolveExecutableFn 抛 ExecutableResolutionError 时映射为 AGENT_NOT_INSTALLED', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-not-installed');
+    fs.mkdirSync(workdir, { recursive: true });
+    let spawnCount = 0;
+    const adapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      skipModelCheck: true,
+      resolveExecutableFn: () => {
+        throw new ExecutableResolutionError('未找到 codex 可执行文件');
+      },
+      spawnFn: (() => {
+        spawnCount += 1;
+        throw new Error('should not spawn');
+      }) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: { taskId: 't-not-installed', goalId: 'g1', prompt: 'p', workdir, model: 'm1', permission: '只读' },
+          env: {},
+          hooks: noopHooks,
+        }),
+      (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_NOT_INSTALLED'
+    );
+    assert.equal(spawnCount, 0);
+  });
+});
+
+test('BE-324a：spawnFn 抛普通 Error 时映射为 AGENT_START_FAILED', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-spawn-failed');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+    const adapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-spawn-failed'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      skipModelCheck: true,
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: (() => {
+        throw new Error('ENOENT: spawn failed');
+      }) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: { taskId: 't-spawn-failed', goalId: 'g1', prompt: 'p', workdir, model: 'm1', permission: '只读' },
+          env: {},
+          hooks: noopHooks,
+        }),
+      (err: unknown) =>
+        err instanceof AgentAdapterError &&
+        err.code === 'AGENT_START_FAILED' &&
+        /拉起 Codex 子进程失败/.test(err.message)
+    );
   });
 });

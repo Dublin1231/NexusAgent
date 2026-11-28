@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { evaluatePolicy, isPathInsideRoot, normalizePlatform } from '../../orchestrator/policyEngine';
 import { buildAgentEnv } from '../../process/envWhitelist';
-import { ProcessTreeUnverifiedError } from '../../process/errors';
+import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../../process/errors';
 import { safeRunId } from '../../process/pidFile';
 import { resolveNativeExecutable } from '../../process/resolveExecutable';
 import {
@@ -1669,7 +1669,15 @@ export class CodexCliAdapter implements AgentAdapter {
 
     // 6. S4：解析原生 codex.exe 并经 nexus-procguard.exe 拉起（出生即入 Job，禁止 adopt）
     const resolveExec = this.opts.resolveExecutableFn ?? resolveNativeExecutable;
-    const codexExe = resolveExec(this.opts.codexCommand ?? 'codex', platform);
+    let codexExe: string;
+    try {
+      codexExe = resolveExec(this.opts.codexCommand ?? 'codex', platform);
+    } catch (err) {
+      if (err instanceof ExecutableResolutionError) {
+        throw new AgentAdapterError('AGENT_NOT_INSTALLED', err.message);
+      }
+      throw err;
+    }
     const spawnFn = this.opts.spawnFn ?? (nodeSpawn as CodexSpawnFn);
     const codexArgs = ['app-server', ...(opts.args ?? [])];
 
@@ -1716,13 +1724,17 @@ export class CodexCliAdapter implements AgentAdapter {
         codexArgs,
       });
 
-      child = spawnFn(procguardPath, guardArgs, {
-        cwd: opts.task.workdir,
-        env: childEnv,
-        shell: false,
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      try {
+        child = spawnFn(procguardPath, guardArgs, {
+          cwd: opts.task.workdir,
+          env: childEnv,
+          shell: false,
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        throw new AgentAdapterError('AGENT_START_FAILED', `拉起 Codex 子进程失败：${(err as Error).message}`);
+      }
 
       try {
         jobInfo = await awaitProcguardJobInfo({
@@ -1741,14 +1753,18 @@ export class CodexCliAdapter implements AgentAdapter {
       rootPid = jobInfo.rootPid;
       guardPid = child.pid ?? null;
     } else {
-      child = spawnFn(codexExe, codexArgs, {
-        cwd: opts.task.workdir,
-        env: childEnv,
-        shell: false,
-        windowsHide: true,
-        detached: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      try {
+        child = spawnFn(codexExe, codexArgs, {
+          cwd: opts.task.workdir,
+          env: childEnv,
+          shell: false,
+          windowsHide: true,
+          detached: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        throw new AgentAdapterError('AGENT_START_FAILED', `拉起 Codex 子进程失败：${(err as Error).message}`);
+      }
       if (child.pid === undefined) {
         throw new ProcessTreeUnverifiedError(`无法启动 Codex 子进程：${codexExe}`);
       }
