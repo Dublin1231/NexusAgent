@@ -186,7 +186,7 @@ server/
 | 项 | 设计 |
 |---|---|
 | 网络 | 只监听 127.0.0.1；Host/Origin 白名单；token（已有） |
-| 密钥 | AES-256-GCM 加密；主密钥 `master.key` 设 ACL 只允许当前用户（P6 评估 DPAPI）；对外只显示末四位；日志统一过 `redact()`，`sk-`、`Bearer ` 等模式一律打码 |
+| 密钥 | AES-256-GCM 加密；主密钥 `secret.key` 设 ACL 只允许当前用户（P6 评估 DPAPI）；对外只显示末四位；日志统一过 `redact()`，`sk-`、`Bearer ` 等模式一律打码 |
 | 子进程 env | 白名单继承（PATH、SYSTEMROOT、USERPROFILE、APPDATA、LOCALAPPDATA、TEMP、HOME）+ 平台注入（`OPENAI_BASE_URL`、`ANTHROPIC_BASE_URL`、网关 key、`NEXUS_RUN_ID`）。**不改 Agent 的全局配置，不读登录文件** |
 | 命令 | 一律 `spawn(file, args, {shell:false})`，不拼接 shell 字符串；git 参数走白名单 |
 | 路径 | 项目路径必须在 `NEXUS_ALLOWED_ROOTS` 内；worktree 根目录固定；先 `realpath` 再校验，防止符号链接逃逸 |
@@ -345,7 +345,8 @@ export interface AgentSession {
   readonly sessionRef: string | null;          // 线程/会话 id，用于续接
   events(): AsyncIterable<AgentEvent>;         // 流结束 = 运行结束
   steer(text: string): Promise<void>;          // 不支持时抛 AGENT_UNSUPPORTED
-  stop(reason: 'user' | 'timeout' | 'budget' | 'shutdown', graceMs: number): Promise<{ leaked: number[] }>;
+  interrupt(): Promise<void>;                  // 协议层软中断
+  stop(reason: 'user' | 'timeout' | 'budget' | 'shutdown', graceMs: number): Promise<{ leaked: number[] }>; // 强杀
 }
 export interface SessionHooks {
   /** Agent 请求执行工具或命令时调用；返回的 Promise 在用户做出决定前一直挂起 */
@@ -418,7 +419,7 @@ export type PermissionDecision =
 ```
 DENY      git push / merge / rebase / reset --hard / branch -D；写 worktree 以外的路径；
           访问 Agent 凭据目录；关闭 sandbox
-APPROVAL  删除（rm -r、del /s、Remove-Item -Recurse、批量删除）；外网写入（curl -X POST/PUT、gh pr create）；
+APPROVAL  删除（rm -r、del /s、Remove-Item -Recurse、批量删除；单个文件删除 rm、del、erase、Remove-Item 同样需要审批，FR-APV-01）；外网写入（curl -X POST/PUT、gh pr create）；
           发布（npm publish、docker push、deploy）——以上为 FR-APV-01 的四类高危
 SENSITIVE 安装依赖（npm i / pnpm add / pip install 等）；关键写入（package.json 与锁文件、.env*、
           CI 配置、git hooks、构建脚本）
@@ -544,7 +545,7 @@ Q-C 原来是“自动快照默认开启，可关闭”。改成平台提交以�
 |---|---|---|
 | chat / coding / long | 5 / 30 / 120 分钟 | 墙钟时间减去“待人工干预”的时长（`paused_ms`，Q-04） |
 | 心跳 | 3 分钟无输出 | 只提示“已 n 分钟无输出”，不终止 |
-| 排队 | 30 分钟 | 已接线 |
+| 排队 | 默认不限制（runQueueTimeoutMs = null），可在设置中配置，例如 30 分钟 | 已接线 |
 
 超时后先优雅停止，再强杀，状态记为“已终止 · 超时”；worktree 和其中的改动保留。
 
@@ -755,7 +756,7 @@ FE                 Flow                 Dispatcher       RunSupervisor     Agent
 
 ```
 %LOCALAPPDATA%\NexusAgent\
-├─ nexus.db(+wal/shm)  master.key（ACL 仅限当前用户）
+├─ nexus.db(+wal/shm)  secret.key（ACL 仅限当前用户）
 ├─ logs\  runs\<runId>\  evidence\<goalId>\  pids\
 ├─ worktrees\<project>\<task>\
 └─ magpie\（ACL 仅限当前用户）
