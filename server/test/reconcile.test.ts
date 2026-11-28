@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FakeAgentAdapter } from '../agents/fakeAgentAdapter';
+import { FakeAgentAdapter, ManualFakeClock, type FakeClock } from '../agents/fakeAgentAdapter';
 import { loadServerConfig } from '../config';
 import { openDatabase, isDriverAvailable, type SqlDatabase, type SqliteDriverName } from '../db/driver';
 import { runMigrations } from '../db/migrate';
@@ -119,6 +119,7 @@ function createRig(
   opts: {
     outboxOpts?: OutboxOptions;
     stepDelayMs?: number;
+    clock?: FakeClock;
     withAdapter?: boolean;
     worktreeRetryDelaysMs?: readonly number[];
     now?: () => Date;
@@ -144,7 +145,13 @@ function createRig(
     budget,
     evidence,
     adapterFactory:
-      opts.withAdapter === false ? null : () => new FakeAgentAdapter({ stepDelayMs: opts.stepDelayMs ?? 150 }),
+      opts.withAdapter === false
+        ? null
+        : () =>
+            new FakeAgentAdapter({
+              stepDelayMs: opts.stepDelayMs ?? (opts.clock ? 1 : 150),
+              clock: opts.clock,
+            }),
     queueTimeoutMs: () => settings.get().runQueueTimeoutMs,
   });
   const worktrees = createWorktreeService({
@@ -181,13 +188,30 @@ function createRig(
   };
 }
 
+async function drainRunsWithFakeClock(runs: { drain(): Promise<void> }, clock: ManualFakeClock): Promise<void> {
+  const drainPromise = runs.drain();
+  let settled = false;
+  void drainPromise.finally(() => {
+    settled = true;
+  });
+  for (let i = 0; i < 500 && !settled; i++) {
+    if (clock.pendingWaiterCount > 0) {
+      await clock.advance(1);
+    } else {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+  await drainPromise;
+}
+
 for (const driver of drivers) {
   test(`[${driver}] R1 TASKS 验收：运行中+待审批+排队+removing worktree 全部按 §7.3 恢复`, async () => {
     await withTempDir(async (tmp) => {
       const repo = path.join(tmp, 'repo');
       const dataDir = path.join(tmp, 'data');
       const sha = initRepo(repo, 'main');
-      const rig = createRig(dataDir, driver, { stepDelayMs: 120 });
+      const fakeClock = new ManualFakeClock();
+      const rig = createRig(dataDir, driver, { clock: fakeClock });
       const scheduler = new WorktreeRemovalScheduler({ service: rig.worktrees });
 
       try {
@@ -265,7 +289,8 @@ for (const driver of drivers) {
         assert.equal(apRow.status, '已拒绝');
         assert.equal(apRow.decision_comment, RECONCILE_APPROVAL_COMMENT);
 
-        // 排队中按原优先级与入队时间重新入队：q_high_early 拿到唯一槽位，q_high_late 在 q_low 之前
+        // 排队中按原优先级与入队时间重新入队：q_high_early 拿到唯一槽位并暂停在假时钟上，
+        // 第 4 步 worktree 恢复完成前队列不推进，q_high_late 在 q_low 之前
         assert.equal(rig.slots.activeCount, 1);
         assert.deepEqual(rig.slots.queuedIds, ['q_high_late', 'q_low']);
 
@@ -277,8 +302,19 @@ for (const driver of drivers) {
         assert.equal(fs.existsSync(worktree.path), false);
         const realGit = await createGitService();
         assert.equal(await realGit.branchExists(repo, worktree.branch), true);
+
+        // 第 4 步 worktree 恢复完成且调度器收尾后，显式推进假时钟完成排队任务
+        await drainRunsWithFakeClock(rig.runs, fakeClock);
+        assert.equal(rig.slots.activeCount, 0);
+        assert.deepEqual(rig.slots.queuedIds, []);
+        for (const id of ['q_high_early', 'q_high_late', 'q_low']) {
+          const row = rig.db.prepare('SELECT status, outcome FROM runs WHERE id = ?').get<any>(id);
+          assert.equal(row.status, '已完成');
+          assert.equal(row.outcome, 'succeeded');
+        }
       } finally {
         await scheduler.stop();
+        await drainRunsWithFakeClock(rig.runs, fakeClock).catch(() => {});
         await rig.close();
       }
     });
