@@ -84,6 +84,6 @@ test('NEXUS_ADAPTER：允许 fake/none/codex-cli/claude-code/auto，非法值报
     (err: unknown) =>
       err instanceof ConfigError &&
       /fake \/ none \/ codex-cli \/ claude-code \/ auto/.test(err.message) &&
-      /尚未接入/.test(err.message)
+      /当前为：gemini-cli/.test(err.message)
   );
 });
