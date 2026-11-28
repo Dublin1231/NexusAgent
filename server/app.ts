@@ -30,6 +30,8 @@ import { createCatalogService } from './services/catalogService';
 import { createSecretStore } from './services/secretStore';
 import { createRunService, type RunService } from './services/runService';
 import { FakeAgentAdapter, type FakeScript } from './agents/fakeAgentAdapter';
+import { createAdapterRegistry } from './agents/registry';
+import { createAgentRouter } from './routes/agentRoutes';
 import { EventHub, startPruneSchedule, type EventHubOptions } from './events/eventHub';
 import { createOutbox, type Outbox } from './events/outbox';
 import { createGitService, GitVersionError, type GitService, type GitServiceOptions } from './git';
@@ -196,10 +198,16 @@ export function createApp(ctx: AppContext): CreatedApp {
   const removalScheduler = new WorktreeRemovalScheduler({ service: worktrees });
   const stopPruneSchedule = startPruneSchedule(hub);
 
+  const adapterRegistry = createAdapterRegistry();
+  if (config.adapterMode === 'fake') {
+    adapterRegistry.registerAdapter(new FakeAgentAdapter(ctx.fakeAdapter ?? {}));
+  }
+
   // 领域接口先于 demo 旧接口挂载：同路径（POST /tasks、/approvals/:id/decision）由真实状态机处理
   app.use(createDomainRouter(db, domain));
   app.use(createM3Router({ db, evidence, catalog, budget, settings, runs, dataMode: config.dataMode }));
   app.use(createStreamRouter(hub, { heartbeatMs: ctx.stream?.heartbeatMs }));
+  app.use(createAgentRouter({ registry: adapterRegistry }));
   if (config.dataMode === 'demo') {
     app.use(createDemoLegacyRouter(demoStoreRef!, ctx.ai ?? null));
   }
