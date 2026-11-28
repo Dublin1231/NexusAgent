@@ -191,7 +191,7 @@ function normalizeCompare(p: string, platform: NodeJS.Platform = process.platfor
   return platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function loadDefaultResumeChecker(capabilitiesPath: string): (adapterId: string) => boolean {
+export function loadDefaultResumeChecker(capabilitiesPath: string): (adapterId: string) => boolean {
   let parsed: Record<string, { capabilities?: { resume?: { status?: string }; supportsNativeResume?: boolean } }> = {};
   try {
     if (fs.existsSync(capabilitiesPath)) {
@@ -211,7 +211,8 @@ function loadDefaultResumeChecker(capabilitiesPath: string): (adapterId: string)
     const key = alias[adapterId] ?? adapterId;
     const caps = parsed[key]?.capabilities;
     if (!caps) return false;
-    if (caps.supportsNativeResume === false) return false;
+    // BE-311：收紧为严格要求 supportsNativeResume === true，不再仅靠 resume.status 放行
+    if (caps.supportsNativeResume !== true) return false;
     return caps.resume?.status === 'verified';
   };
 }
