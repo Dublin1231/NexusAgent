@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_DETECT_TIMEOUT_MS,
+  DEFAULT_LOCATE_MIN_TIMEOUT_MS,
   detectAgent,
   detectAgents,
   type CommandRunner,
@@ -377,4 +378,42 @@ test('detect：已注册到 registry 的适配器（如 FakeAgentAdapter）走 a
   assert.equal(list[0].installed, true);
   assert.equal(list[0].loginState, 'unknown');
   assert.equal(list[0].timedOut, false);
+});
+
+test('detect：定位超时与探测超时解耦，小 timeoutMs 不压低定位超时下限且支持 locateTimeoutMs', async () => {
+  const calls: Array<{ command: string; timeoutMs: number }> = [];
+  const spyRunner: CommandRunner = async (params) => {
+    calls.push({ command: params.command, timeoutMs: params.timeoutMs });
+    if (params.command === 'which' || params.command.endsWith('where.exe')) {
+      return { ok: true, exitCode: 0, stdout: 'C:\\tools\\codex.exe', stderr: '', timedOut: false };
+    }
+    if (params.args[0] === '--version') {
+      return { ok: true, exitCode: 0, stdout: 'codex-cli 0.172.0', stderr: '', timedOut: false };
+    }
+    return { ok: false, exitCode: null, stdout: '', stderr: '', timedOut: true, errorMessage: '探测超时（250ms）' };
+  };
+
+  await detectAgent('codex-cli', {
+    timeoutMs: 250,
+    platform: 'win32',
+    runner: spyRunner,
+    env: { PATHEXT: '.EXE;.CMD' },
+  });
+  assert.deepEqual(
+    calls.map((c) => c.timeoutMs),
+    [DEFAULT_LOCATE_MIN_TIMEOUT_MS, 250, 250]
+  );
+
+  calls.length = 0;
+  await detectAgent('codex-cli', {
+    timeoutMs: 250,
+    locateTimeoutMs: 900,
+    platform: 'win32',
+    runner: spyRunner,
+    env: { PATHEXT: '.EXE;.CMD' },
+  });
+  assert.deepEqual(
+    calls.map((c) => c.timeoutMs),
+    [900, 250, 250]
+  );
 });

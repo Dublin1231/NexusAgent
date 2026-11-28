@@ -8,6 +8,7 @@ import type { AdapterRegistry } from './registry';
 import type { AgentDetectResult } from './types';
 
 export const DEFAULT_DETECT_TIMEOUT_MS = 10_000;
+export const DEFAULT_LOCATE_MIN_TIMEOUT_MS = 1_500;
 
 export type LoginState = AgentDetectResult['loginState'];
 
@@ -40,6 +41,7 @@ export interface DetectedAgentEntry extends AgentDetectResult {
 
 export interface DetectAgentOptions {
   timeoutMs?: number;
+  locateTimeoutMs?: number;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   registry?: AdapterRegistry;
@@ -477,6 +479,10 @@ export async function detectAgent(
 ): Promise<DetectedAgentEntry> {
   const startedAt = Date.now();
   const timeoutMs = normalizeTimeoutMs(options.timeoutMs);
+  const locateTimeoutMs =
+    options.locateTimeoutMs !== undefined
+      ? normalizeTimeoutMs(options.locateTimeoutMs)
+      : Math.max(timeoutMs, DEFAULT_LOCATE_MIN_TIMEOUT_MS);
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const runner = options.runner ?? defaultCommandRunner;
@@ -501,7 +507,7 @@ export async function detectAgent(
     };
   }
 
-  const located = await findBinary(descriptor.binaries, platform, env, timeoutMs, runner);
+  const located = await findBinary(descriptor.binaries, platform, env, locateTimeoutMs, runner);
   if (!located.path) {
     return {
       adapterId: descriptor.adapterId,
