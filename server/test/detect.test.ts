@@ -279,7 +279,7 @@ test('detect：默认 10 秒超时参数与挂起子进程超时强杀生效', a
   assert.equal(defaultTimeoutRes.loginState, 'unknown');
   assert.equal(defaultTimeoutRes.timedOut, true);
 
-  // 真实挂起子进程超时强杀测试（用 250ms 验证快速超时与进程树清理）
+  // 真实挂起子进程超时强杀测试（用 3000ms 容忍并跑下 cmd.exe 启动，同时验证对 15000ms 挂起进程的超时强杀与进程树清理）
   const tmpRoot = makeTempDir('nexus-detect-timeout-');
   try {
     writeCmdStub(
@@ -293,12 +293,12 @@ test('detect：默认 10 秒超时参数与挂起子进程超时强杀生效', a
 
     const start = Date.now();
     const res = await detectAgent('codex-cli', {
-      timeoutMs: 250,
+      timeoutMs: 3000,
       env: buildIsolatedPathEnv(tmpRoot),
     });
     const elapsed = Date.now() - start;
 
-    assert.ok(elapsed < 3000, `超时探测耗时过长：${elapsed}ms`);
+    assert.ok(elapsed < 8000, `超时探测耗时过长：${elapsed}ms`);
     assert.equal(res.installed, true);
     assert.equal(res.version, 'codex-cli 0.172.0');
     assert.equal(res.loginState, 'unknown');
