@@ -187,19 +187,26 @@ export function createRunService(deps: {
       }
       const adapter = deps.adapterFactory();
       const task = db.prepare('SELECT id, goal_id, title, description FROM tasks WHERE id = ?').get<any>(r.task_id);
-      const started = await adapter.start({
+      const session = await adapter.createSession({
         task: { taskId: task.id, goalId: task.goal_id ?? '', prompt: `${task.title}\n${task.description}`, workdir: '', permission: '只读' },
         env: {},
+        hooks: {
+          onPermissionRequest: async () => ({
+            behavior: 'deny',
+            message: '当前阶段未接入审批策略引擎',
+            interrupt: false,
+          }),
+        },
       });
-      transition(runId, { status: '运行中', started_at: started.startedAt, pid: started.pid }, 'run.started', { adapterId: adapter.id });
+      transition(runId, { status: '运行中', started_at: nowIso(), pid: session.pid }, 'run.started', { adapterId: adapter.id });
       const validator = new RunEventValidator();
-      for await (const ev of adapter.events()) {
+      for await (const ev of session.events()) {
         if (getRow(runId).status === '已终止') {
-          await adapter.stop({ reason: '用户终止' });
+          await session.stop('user', 5000);
           break;
         }
         if (handleEvent(runId, r.task_id, ev, validator) === 'stop') {
-          await adapter.stop({ reason: '事件校验失败' });
+          await session.stop('shutdown', 5000);
           finish(runId, 'failed', '事件序列不合法（详见运行诊断）', null);
           break;
         }
