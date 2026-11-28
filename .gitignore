@@ -15,3 +15,4 @@ output/
 *.db
 *.db-*
 *.sqlite*
+docs/prompts/
