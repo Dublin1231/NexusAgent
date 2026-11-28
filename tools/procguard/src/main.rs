@@ -1,8 +1,11 @@
 mod cli;
 mod win32;
 
-use std::fs;
-use std::path::Path;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -70,6 +73,24 @@ fn verify_strict_job(job: &OwnedHandle, child_proc: &OwnedHandle) -> Result<Dwor
     Ok(flags)
 }
 
+static JOB_INFO_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn build_temp_job_info_path(path: &Path) -> std::io::Result<PathBuf> {
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "job-info path must include a file name",
+        )
+    })?;
+    let seq = JOB_INFO_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = OsString::from(file_name);
+    tmp_name.push(format!(".tmp-{}-{seq}", std::process::id()));
+    Ok(match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(&tmp_name),
+        _ => PathBuf::from(&tmp_name),
+    })
+}
+
 fn write_job_info_file(
     path: &Path,
     root_pid: Dword,
@@ -87,7 +108,19 @@ fn write_job_info_file(
     let json = format!(
         "{{\"rootPid\":{root_pid},\"parentPid\":{parent_pid},\"limitFlags\":\"0x{limit_flags:X}\",\"limitFlagsInt\":{limit_flags},\"hasKillOnJobClose\":{has_kill_on_close},\"hasBreakawayOk\":{has_breakaway_ok},\"hasSilentBreakawayOk\":{has_silent_breakaway_ok},\"rootInJob\":true}}\n"
     );
-    fs::write(path, json)
+
+    let tmp_path = build_temp_job_info_path(path)?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(json.as_bytes())?;
+        file.flush()?;
+        drop(file);
+        fs::rename(&tmp_path, path)
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 /// Finds active PIDs inside `job` whose executable image is Codex's Windows sandbox
@@ -283,5 +316,73 @@ fn run(cfg: CliConfig) -> i32 {
             drop(h_job);
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_job_info_file;
+    use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use crate::win32::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+    #[test]
+    fn write_job_info_is_atomic_and_leaves_no_temp_files() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("nexus-procguard-atomic-{nanos}"));
+        let target = dir.join("job-info.json");
+
+        write_job_info_file(&target, 1234, 5678, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).unwrap();
+
+        let content = fs::read_to_string(&target).unwrap();
+        assert!(content.starts_with('{') && content.ends_with("\"rootInJob\":true}\n"));
+        assert!(content.contains("\"rootPid\":1234"));
+        assert!(content.contains("\"parentPid\":5678"));
+
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["job-info.json".to_string()]);
+
+        // Concurrent reader polling exists() + read_to_string() must never observe partial JSON.
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_reader = Arc::clone(&stop);
+        let target_reader = target.clone();
+        let reader = std::thread::spawn(move || {
+            while !stop_reader.load(Ordering::Relaxed) {
+                if target_reader.exists() {
+                    match fs::read_to_string(&target_reader) {
+                        Ok(text) => {
+                            assert!(
+                                text.starts_with("{\"rootPid\":") && text.ends_with("\"rootInJob\":true}\n"),
+                                "observed partial job-info content: {text:?}"
+                            );
+                        }
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                            ) => {}
+                        Err(err) => panic!("unexpected read error: {err}"),
+                    }
+                }
+            }
+        });
+
+        for i in 0..80u32 {
+            let _ = fs::remove_file(&target);
+            write_job_info_file(&target, 2000 + i, 1000, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        reader.join().unwrap();
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
