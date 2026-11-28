@@ -70,7 +70,10 @@
         },
         "evidence": "REPORT#vr-210",
         "note": "clean/strict 两套真实 git worktree 实测均基于用户全局 ~/.codex（elevated）；托管目录 + unelevated 仍为 unverified。Agent 自身 git commit 仍不可用，提交必须由平台完成。"
-      }
+      },
+      "supportsNativeResume": true,
+      "approvalCallbacksAreLiveOnly": true,
+      "enforcement": "client-boundary"
     }
   },
   "claude-code": {
@@ -126,7 +129,10 @@
         "status": "verified",
         "evidence": "REPORT#vr-210",
         "note": "真实 git worktree 中 Claude 通过 Write 写 a.txt 成功，平台在沙箱外快照提交成功（分支 nexus/p2b-claude）。"
-      }
+      },
+      "supportsNativeResume": true,
+      "approvalCallbacksAreLiveOnly": true,
+      "enforcement": "client-boundary"
     }
   }
 }

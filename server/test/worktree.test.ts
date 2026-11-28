@@ -34,6 +34,7 @@ import {
   resolveDefaultWorktreesRoot,
   resolveUniqueBranchName,
 } from '../worktree';
+import { loadDefaultResumeChecker } from '../worktree/worktreeService';
 import { removeTempDirWithRetry } from './helpers';
 
 async function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
@@ -889,4 +890,57 @@ test('W12 启动时 Git 版本检测：版本不足时按 §6.2 提示升级', a
   assert.match(oldRes.warning ?? '', /升级|2\.38/);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /Git 版本未满足最低要求/);
+});
+
+// ---------------------------------------------------------------- W13: loadDefaultResumeChecker 收紧判定（BE-311）
+test('W13 loadDefaultResumeChecker：仅 supportsNativeResume === true 且 resume=verified 时允许续接', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-resume-check-'));
+  try {
+    const capFile = path.join(tmpDir, 'capabilities.json');
+    fs.writeFileSync(
+      capFile,
+      JSON.stringify({
+        'missing-flag': {
+          capabilities: {
+            resume: { status: 'verified' },
+          },
+        },
+        'false-flag': {
+          capabilities: {
+            resume: { status: 'verified' },
+            supportsNativeResume: false,
+          },
+        },
+        'string-true-flag': {
+          capabilities: {
+            resume: { status: 'verified' },
+            supportsNativeResume: 'true',
+          },
+        },
+        'true-unverified-resume': {
+          capabilities: {
+            resume: { status: 'unverified' },
+            supportsNativeResume: true,
+          },
+        },
+        'true-verified': {
+          capabilities: {
+            resume: { status: 'verified' },
+            supportsNativeResume: true,
+          },
+        },
+      }),
+      'utf8'
+    );
+
+    const checker = loadDefaultResumeChecker(capFile);
+    assert.equal(checker('missing-flag'), false, '缺失 supportsNativeResume 时不得仅凭 resume.status 放行');
+    assert.equal(checker('false-flag'), false, 'supportsNativeResume=false 时不得放行');
+    assert.equal(checker('string-true-flag'), false, '非严格布尔 true 时不得放行');
+    assert.equal(checker('true-unverified-resume'), false, 'resume 未验证时不得放行');
+    assert.equal(checker('true-verified'), true, 'supportsNativeResume===true 且 resume=verified 才放行');
+    assert.equal(checker('unknown-adapter'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

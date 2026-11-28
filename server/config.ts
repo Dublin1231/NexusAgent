@@ -6,8 +6,12 @@ import { getLocalBindHost } from '../src/shared/localFsService';
 export type DataMode = 'demo' | 'real';
 export type FsMode = 'demo' | 'real';
 export type SqliteDriverPreference = 'auto' | 'better-sqlite3' | 'node:sqlite';
-/** fake = FakeAgentAdapter（测试与 demo）；none = 不允许启动任何运行（real 默认） */
-export type AdapterMode = 'fake' | 'none';
+/**
+ * fake = FakeAgentAdapter（测试与 demo）；
+ * none = 不允许启动任何运行（real 默认）；
+ * codex-cli / claude-code / auto = 指定或自动选择真实适配器（BE-314/BE-316 接入前仍不拉起真实进程）
+ */
+export type AdapterMode = 'fake' | 'none' | 'codex-cli' | 'claude-code' | 'auto';
 
 export interface ServerConfig {
   dataMode: DataMode;
@@ -71,8 +75,11 @@ export function loadServerConfig(
   }
 
   const rawAdapter = (env.NEXUS_ADAPTER || (dataMode === 'demo' ? 'fake' : 'none')).trim();
-  if (rawAdapter !== 'fake' && rawAdapter !== 'none') {
-    throw new ConfigError(`NEXUS_ADAPTER 只能是 fake 或 none（真实适配器尚未接入），当前为：${rawAdapter}`);
+  const validAdapters: ReadonlySet<string> = new Set(['fake', 'none', 'codex-cli', 'claude-code', 'auto']);
+  if (!validAdapters.has(rawAdapter)) {
+    throw new ConfigError(
+      `NEXUS_ADAPTER 只能是 fake / none / codex-cli / claude-code / auto（真实适配器尚未接入运行时拉起），当前为：${rawAdapter}`
+    );
   }
 
   // 仅在 demo 数据 + demo 文件系统模式且显式开启云端预览时允许非回环同源预览
@@ -102,7 +109,7 @@ export function loadServerConfig(
     dataDir,
     dbFile: path.join(dataDir, 'nexus.db'),
     sqliteDriver: rawDriver,
-    adapterMode: rawAdapter,
+    adapterMode: rawAdapter as AdapterMode,
     localToken: env.NEXUS_LOCAL_TOKEN || crypto.randomBytes(24).toString('hex'),
     allowedRoots,
     allowCloudPreview,

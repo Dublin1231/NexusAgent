@@ -70,3 +70,20 @@ test('NEXUS_ALLOWED_ROOTS：real 模式未设置时默认取主目录（BE-101�
 test('NEXUS_ALLOWED_ROOTS：demo 模式未设置时不限制（BE-101）', () => {
   assert.equal(loadServerConfig({}, '/home/tester').allowedRoots, undefined);
 });
+
+test('NEXUS_ADAPTER：允许 fake/none/codex-cli/claude-code/auto，非法值报错（BE-311）', () => {
+  assert.equal(loadServerConfig({}).adapterMode, 'fake');
+  assert.equal(loadServerConfig({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' }).adapterMode, 'none');
+
+  for (const mode of ['fake', 'none', 'codex-cli', 'claude-code', 'auto'] as const) {
+    assert.equal(loadServerConfig({ NEXUS_ADAPTER: ` ${mode} ` }).adapterMode, mode);
+  }
+
+  assert.throws(
+    () => loadServerConfig({ NEXUS_ADAPTER: 'gemini-cli' }),
+    (err: unknown) =>
+      err instanceof ConfigError &&
+      /fake \/ none \/ codex-cli \/ claude-code \/ auto/.test(err.message) &&
+      /尚未接入/.test(err.message)
+  );
+});
