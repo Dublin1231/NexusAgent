@@ -694,8 +694,8 @@ test('迁移文件按序号命名且校验和忽略换行差异', () => {
 
 test('事件 payload 落库前脱敏', () => {
   assert.deepEqual(redactPayload({ apiKey: 'sk-x', nested: { token: 't', ok: 1 }, list: [{ password: 'p' }] }), {
-    apiKey: '[REDACTED]',
-    nested: { token: '[REDACTED]', ok: 1 },
-    list: [{ password: '[REDACTED]' }],
+    apiKey: 'sk-****',
+    nested: { token: '****', ok: 1 },
+    list: [{ password: '****' }],
   });
 });
