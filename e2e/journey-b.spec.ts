@@ -1,0 +1,145 @@
+import { test, expect, type APIRequestContext } from '@playwright/test';
+import express from 'express';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import type { Server } from 'http';
+import type { AddressInfo } from 'net';
+import { createApp, attachErrorHandler } from '../server/app';
+import { loadServerConfig } from '../server/config';
+import { openDatabase } from '../server/db/driver';
+import { runMigrations } from '../server/db/migrate';
+
+const TOKEN = 'e2e-token-placeholder';
+const H = { 'x-nexus-local-token': TOKEN };
+
+type ApiCtx = { request: APIRequestContext; base: string };
+
+async function api(ctx: ApiCtx, method: string, url: string, data?: unknown) {
+  const res = await ctx.request.fetch(`${ctx.base}${url}`, { method, headers: H, data });
+  const body = await res.json();
+  expect(body.code, `${method} ${url} → ${JSON.stringify(body)}`).toBe(0);
+  return body.data;
+}
+
+async function openProject(ctx: ApiCtx) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-e2e-journeyb-'));
+  const opened = await api(ctx, 'POST', '/api/v1/projects/open', { path: dir });
+  return { dir, project: opened.project };
+}
+
+/**
+ * 独立临时库的 real 模式服务，避免写入共享 e2e 服务的数据目录：
+ * smoke.spec.ts 断言 goals.total === 1，任何新增目标都会污染它。
+ */
+interface JourneyServer {
+  base: string;
+  close: () => Promise<void>;
+}
+
+async function startJourneyServer(): Promise<JourneyServer> {
+  const distIndex = path.resolve('dist', 'index.html');
+  expect(fs.existsSync(distIndex), 'e2e 依赖构建产物：请先执行 npm run build').toBe(true);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-e2e-journeyb-srv-'));
+  const config = loadServerConfig({
+    ...process.env,
+    NODE_ENV: 'production',
+    NEXUS_DATA_MODE: 'real',
+    NEXUS_FS_MODE: 'real',
+    NEXUS_ADAPTER: 'fake',
+    NEXUS_DATA_DIR: dataDir,
+    NEXUS_LOCAL_TOKEN: TOKEN,
+    NEXUS_ALLOWED_ROOTS: os.tmpdir(),
+  });
+  const db = openDatabase(config.dbFile, config.sqliteDriver);
+  runMigrations(db);
+  const created = createApp({ config, db, worktreesRoot: path.join(dataDir, 'worktrees') });
+  const dist = path.resolve('dist');
+  created.app.use(express.static(dist, { index: false }));
+  created.app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/')) return next();
+    const html = fs.readFileSync(distIndex, 'utf8');
+    res
+      .status(200)
+      .set({ 'Content-Type': 'text/html; charset=utf-8' })
+      .end(created.injectLocalTokenIntoHtml(html, req, res));
+  });
+  attachErrorHandler(created.app);
+  const server: Server = await new Promise((resolve) => {
+    const s = created.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    base: `http://127.0.0.1:${port}`,
+    async close() {
+      created.stopPruneSchedule();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+        setTimeout(resolve, 2000).unref();
+      });
+      await created.removalScheduler.stop().catch(() => undefined);
+      db.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+let srv: JourneyServer;
+
+test.beforeAll(async () => {
+  srv = await startJourneyServer();
+});
+
+test.afterAll(async () => {
+  await srv.close();
+});
+
+test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队）', () => {
+  test('AC-04 目标持久化：重开页面后目标、任务与状态仍在', async ({ page, context, request }) => {
+    const ctx: ApiCtx = { request, base: srv.base };
+    const { dir, project } = await openProject(ctx);
+    await page.goto(`${srv.base}/?autostart=1`);
+
+    const prompt = `E2E 旅程B 持久化 ${Date.now()}`;
+    const composer = page.getByTestId('start-page-composer-input');
+    await expect(composer).toBeVisible();
+    await composer.fill(prompt);
+    await composer.press('Enter');
+
+    await expect
+      .poll(async () => {
+        const list = await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`);
+        return list.items.some((g: any) => g.title === prompt);
+      })
+      .toBe(true);
+    const list = await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`);
+    const goal = list.items.find((g: any) => g.title === prompt);
+    const before = await api(ctx, 'GET', `/api/v1/goals/${goal.id}`);
+
+    // 模拟关闭应用再打开：新开页面重新从 real 模式 SQLite 拉取快照
+    const reopened = await context.newPage();
+    await reopened.goto(`${srv.base}/?autostart=1`);
+    const after = await api(ctx, 'GET', `/api/v1/goals/${goal.id}`);
+    expect(after.title).toBe(prompt);
+    expect(after.goalTaskIds).toEqual(before.goalTaskIds);
+    expect(after.threadStatus).toBe(before.threadStatus);
+    expect(
+      (await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`)).items.some((g: any) => g.id === goal.id)
+    ).toBe(true);
+    await reopened.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test.fixme('AC-05 拆分卡显示「暂无法估算」（待 BE-330 / FE-03）', async () => {
+    // 现状：前端没有「暂无法估算」文案，拆分卡用量估算仍依赖前端 mock；BE-330 splitPlanner 未合入。
+  });
+
+  test.fixme('AC-06 确认派发生成独立 worktree，主工作区无变化（待 BE-325 Dispatcher）', async () => {
+    // 现状：POST /goals/:id/dispatch 不存在，dispatchPlan 只返回 dispatched=false；无法通过 UI/API 触发真实派发。
+  });
+
+  test.fixme('AC-07 第 5 个运行排队显示「排队中 · 第 1 位」并自动开始（待 BE-325 Dispatcher）', async () => {
+    // 现状：runService 有 SlotService 排队能力，但没有 Dispatcher 的排位/取消/提到队首接口与 UI 文案。
+  });
+});
