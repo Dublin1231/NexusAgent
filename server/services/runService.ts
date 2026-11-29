@@ -7,13 +7,19 @@ import { appendStateEvent, redactPayload, redactText } from '../events/stateEven
 import { DomainError, notFound } from '../errors';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { newId, nowIso } from '../ids';
+import { createRunEventSink } from '../orchestrator/runEventSink';
+import { buildPrompt } from '../orchestrator/promptBuilder';
 import { ProcessTreeUnverifiedError } from '../process/errors';
+import { RunTimeoutTracker, type TimeoutClass } from '../process/timeouts';
+import type { WorktreeDto, WorktreeService } from '../worktree';
 import type { Actor } from './actor';
 import type { BudgetService } from './budgetService';
 import type { EvidenceService } from './evidenceService';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
 
 const SYSTEM: Actor = { type: 'SYSTEM', id: 'run-orchestrator', name: '运行编排' };
+/** 架构 §7.2 分级超时；goals/tasks 暂无 timeout_class 字段，本批统一按 coding 档 */
+const TIMEOUT_CLASS: TimeoutClass = 'coding';
 
 export interface RunDto {
   id: string;
@@ -68,11 +74,27 @@ export function createRunService(deps: {
   evidence: EvidenceService;
   /** 返回 null 表示当前模式不允许任何适配器（real 默认） */
   adapterFactory: AdapterFactory | null;
+  /** null 表示当前模式不启用 worktree 隔离（demo 内存种子数据没有真实仓库） */
+  worktrees: Pick<WorktreeService, 'ensureForTask'> | null;
   /** 固定值或实时读取设置；null / undefined 表示不超时 */
   queueTimeoutMs?: number | null | (() => number | null | undefined);
 }) {
-  const { db, slots, budget, evidence } = deps;
+  const { db, slots, budget, evidence, worktrees } = deps;
   const running = new Map<string, Promise<void>>();
+  const sink = createRunEventSink({
+    projectStep: (runId, step) => {
+      db.prepare(
+        `INSERT INTO run_steps (run_id, seq, kind, title, status, detail_json, started_at, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (run_id, seq) DO UPDATE SET
+           kind = excluded.kind,
+           title = excluded.title,
+           status = excluded.status,
+           detail_json = excluded.detail_json,
+           ended_at = excluded.ended_at`
+      ).run(runId, step.seq, step.kind, step.title, step.status, step.detailJson, step.startedAt, step.endedAt);
+    },
+  });
 
   const getRow = (id: string) => {
     const r = db.prepare('SELECT * FROM runs WHERE id = ?').get<any>(id);
@@ -131,6 +153,7 @@ export function createRunService(deps: {
       diagnostic(runId, 'event.unknown', { reason: outcome.reason, sequence: ev.sequence, type: ev.type });
       return 'continue';
     }
+    sink.consume(runId, ev);
     db.transaction(() => {
       db.prepare('INSERT INTO run_events (run_id, sequence, event_type, payload_json, received_at) VALUES (?, ?, ?, ?, ?)').run(
         runId,
@@ -198,27 +221,68 @@ export function createRunService(deps: {
       const adapter = deps.adapterFactory();
       const task = db
         .prepare(
-          `SELECT t.id, t.goal_id, t.title, t.description, g.model AS goal_model, g.approval_mode AS goal_approval_mode
-           FROM tasks t LEFT JOIN goals g ON g.id = t.goal_id WHERE t.id = ?`
+          `SELECT t.id, t.goal_id, t.number, t.title, t.description,
+                  g.model AS goal_model, g.approval_mode AS goal_approval_mode,
+                  p.id AS project_id, p.name AS project_name, p.directory_path, p.is_git
+           FROM tasks t
+           LEFT JOIN goals g ON g.id = t.goal_id
+           LEFT JOIN projects p ON p.id = g.project_id
+           WHERE t.id = ?`
         )
         .get<any>(r.task_id);
       if (!task) throw notFound('任务', r.task_id);
-      const project = task.goal_id
-        ? db
-            .prepare('SELECT p.directory_path FROM projects p JOIN goals g ON g.project_id = p.id WHERE g.id = ?')
-            .get<{ directory_path: string | null }>(task.goal_id)
-        : undefined;
-      const workdir = project?.directory_path ?? '';
-      if (task.goal_id && !workdir.trim()) {
-        finish(runId, 'start_failed', '任务未绑定工作目录，worktree 绑定待 BE-324b', null);
-        return;
+      let workdir = task.directory_path ?? '';
+      let worktree: WorktreeDto | null = null;
+      if (task.goal_id) {
+        if (!workdir.trim()) {
+          finish(runId, 'start_failed', '任务未绑定工作目录，无法创建 worktree 绑定', null);
+          return;
+        }
+        // 非 Git 项目没有 worktree 隔离语义，仍在项目目录内运行
+        if (worktrees && Number(task.is_git) === 1) {
+          try {
+            const ensured = await worktrees.ensureForTask({
+              projectId: task.project_id,
+              projectSlug: task.project_name ?? task.project_id,
+              repoPath: workdir,
+              taskId: task.id,
+              taskShort: task.number || task.id,
+              goalId: task.goal_id,
+            });
+            worktree = ensured.worktree;
+            workdir = worktree.path;
+          } catch (err) {
+            diagnostic(runId, 'worktree.ensure_failed', { message: (err as Error).message });
+            finish(runId, 'start_failed', `worktree 绑定失败：${(err as Error).message}`, null);
+            return;
+          }
+        }
       }
       const approvalMode: 'on_request' | 'full_access' = task.goal_approval_mode ?? 'on_request';
+      const promptResult = buildPrompt(
+        {
+          worktree: {
+            path: workdir || null,
+            branch: worktree?.branch ?? null,
+            baseRef: worktree?.baseRef ?? null,
+          },
+          task: { title: task.title, spec: task.description, number: task.number, id: task.id },
+          revisionFeedbacks: null,
+          predecessorSummaries: null,
+        },
+        { provider: adapter.id }
+      );
+      if (promptResult.truncated) {
+        diagnostic(runId, 'prompt.truncated', {
+          sections: promptResult.truncatedSections,
+          charCount: promptResult.charCount,
+        });
+      }
       const session = await adapter.createSession({
         task: {
           taskId: task.id,
           goalId: task.goal_id ?? '',
-          prompt: `${task.title}\n${task.description}`,
+          prompt: promptResult.prompt,
           workdir,
           model: task.goal_model ?? undefined,
           permission: '只读',
@@ -241,22 +305,57 @@ export function createRunService(deps: {
           pid: session.pid,
           session_ref: session.sessionRef,
           approval_mode: approvalMode,
+          timeout_class: TIMEOUT_CLASS,
+          worktree_id: worktree?.id ?? null,
         },
         'run.started',
         { adapterId: adapter.id }
       );
       sessionEstablished = true;
       const validator = new RunEventValidator();
-      for await (const ev of session.events()) {
-        if (getRow(runId).status === '已终止') {
-          await session.stop('user', 5000);
-          break;
+      let timedOut = false;
+      const tracker = new RunTimeoutTracker({
+        runId,
+        timeoutClass: TIMEOUT_CLASS,
+        onTimeout: (id) => {
+          if (timedOut) return;
+          timedOut = true;
+          diagnostic(id, 'run.timeout', { timeoutClass: TIMEOUT_CLASS });
+          session.stop('timeout', 5000).catch((err) => {
+            diagnostic(id, 'session.stop_failed', { reason: 'timeout', message: (err as Error).message });
+          });
+          finish(id, 'timeout', '运行超时', null);
+        },
+        onHeartbeatNotice: (notice) => {
+          diagnostic(runId, 'run.heartbeat', {
+            silentMinutes: notice.silentMinutes,
+            silentMs: notice.silentMs,
+            lastOutputAt: notice.lastOutputAtIso,
+            message: notice.message,
+          });
+        },
+      });
+      try {
+        for await (const ev of session.events()) {
+          if (timedOut) break;
+          if (getRow(runId).status === '已终止') {
+            await session.stop('user', 5000);
+            break;
+          }
+          tracker.onOutput();
+          if (handleEvent(runId, r.task_id, ev, validator) === 'stop') {
+            await session.stop('protocol_error', 5000);
+            finish(runId, 'failed', '事件序列不合法（详见运行诊断）', null);
+            break;
+          }
+          if (ev.type === 'turn.status') {
+            const status = ev.payload.status;
+            if (status === 'started' || status === 'running') tracker.turnStarted();
+            else tracker.turnEnded();
+          }
         }
-        if (handleEvent(runId, r.task_id, ev, validator) === 'stop') {
-          await session.stop('protocol_error', 5000);
-          finish(runId, 'failed', '事件序列不合法（详见运行诊断）', null);
-          break;
-        }
+      } finally {
+        tracker.dispose();
       }
       if (!validator.hasEnded) finish(runId, 'failed', '事件流在结束事件之前中断', null);
     } catch (err) {
@@ -267,6 +366,7 @@ export function createRunService(deps: {
         finish(runId, 'failed', `适配器异常：${(err as Error).message}`, null);
       }
     } finally {
+      sink.dispose(runId);
       lease.release();
     }
   }
@@ -289,6 +389,19 @@ export function createRunService(deps: {
         artifacts: db.prepare('SELECT id, name, kind, sha256, size_bytes, commit_ref FROM artifacts WHERE run_id = ? ORDER BY created_at, id').all<any>(id)
           .map((a) => ({ id: a.id, name: a.name, kind: a.kind, sha256: a.sha256, sizeBytes: Number(a.size_bytes), commit: a.commit_ref })),
       };
+    },
+    /** GET /runs/:id/logs：内存环形缓冲中的 run.log 切片（运行结束 dispose 后为空） */
+    logs(id: string, afterSeq = 0) {
+      getRow(id);
+      return sink.getLogs(id, afterSeq).map((c) => ({
+        seq: c.seq,
+        stream: c.stream,
+        chunk: c.chunk,
+        byteLength: c.byteLength,
+        itemId: c.itemId ?? null,
+        firstEventAt: c.firstEventAt,
+        flushedAt: c.flushedAt,
+      }));
     },
 
     /** 创建运行并排队（不等待执行结束）；预算拦截点 = 运行指令 */
