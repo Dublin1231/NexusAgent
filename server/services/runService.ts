@@ -1,12 +1,19 @@
 import crypto from 'crypto';
 import type { SqlDatabase } from '../db/driver';
 import type { AdapterFactory } from '../agents/adapterFactory';
-import { AgentAdapterError, type AgentEvent } from '../agents/types';
+import {
+  AgentAdapterError,
+  type AgentEvent,
+  type PermissionDecision,
+  type PermissionRequest,
+} from '../agents/types';
 import { RunEventValidator } from '../agents/runEventValidator';
+import { getEventHub } from '../events/eventHub';
 import { appendStateEvent, redactPayload, redactText } from '../events/stateEvents';
 import { DomainError, notFound } from '../errors';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { newId, nowIso } from '../ids';
+import { evaluatePolicy, type PolicyAction, type PolicyDecision } from '../orchestrator/policyEngine';
 import { ProcessTreeUnverifiedError } from '../process/errors';
 import type { Actor } from './actor';
 import type { BudgetService } from './budgetService';
@@ -14,6 +21,68 @@ import type { EvidenceService } from './evidenceService';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
 
 const SYSTEM: Actor = { type: 'SYSTEM', id: 'run-orchestrator', name: '运行编排' };
+
+const DELETE_TOOLS = new Set(['delete', 'deletefile', 'delete_file', 'remove', 'removefile', 'rm', 'unlink']);
+const FILE_CHANGE_TOOLS = new Set([
+  'write',
+  'edit',
+  'multiedit',
+  'notebookedit',
+  'apply_patch',
+  'applypatch',
+  'patch',
+  'create',
+  'filechange',
+]);
+
+type ApprovalType = '敏感发布' | '批量删除' | '外部通知' | '高危脚本';
+
+interface PendingApproval {
+  runId: string;
+  approvalId: string;
+  resolve: (decision: PermissionDecision) => void;
+}
+
+/** PermissionRequest → PolicyAction；无法可靠归类时返回 null，由调用方 fail-closed 转人工审批。 */
+function toPolicyAction(req: PermissionRequest, cwd: string): PolicyAction | null {
+  if (req.command) {
+    return { type: 'commandExecution', command: req.command, cwd, tool: req.tool };
+  }
+  const paths = req.paths ?? [];
+  if (paths.length > 0) {
+    const tool = req.tool.toLowerCase();
+    if (DELETE_TOOLS.has(tool)) return { type: 'delete', paths, cwd, tool: req.tool };
+    if (FILE_CHANGE_TOOLS.has(tool)) return { type: 'fileChange', paths, kind: 'write', cwd, tool: req.tool };
+    return null;
+  }
+  if (req.urls?.length) {
+    return { type: 'networkWrite', urls: req.urls, tool: req.tool };
+  }
+  return null;
+}
+
+function approvalTypeFor(actionKind: PolicyDecision['actionKind']): ApprovalType {
+  if (actionKind === 'merge' || actionKind === 'publish') return '敏感发布';
+  if (actionKind === 'delete') return '批量删除';
+  if (actionKind === 'network_write') return '外部通知';
+  return '高危脚本';
+}
+
+function actionSummaryFor(req: PermissionRequest): string {
+  if (req.command) return `${req.tool} 执行命令：${req.command}`;
+  if (req.paths?.length) return `${req.tool} 访问路径：${req.paths.join(', ')}`;
+  if (req.urls?.length) return `${req.tool} 访问地址：${req.urls.join(', ')}`;
+  return `${req.tool} 请求（参数无法归类，按 fail-closed 转人工审批）`;
+}
+
+function decisionFromApproval(status: string, comment: string | null): PermissionDecision {
+  if (status === '已批准') return { behavior: 'allow' };
+  return {
+    behavior: 'deny',
+    message: comment || `审批未通过（${status}）`,
+    interrupt: status === '已拒绝',
+  };
+}
 
 export interface RunDto {
   id: string;
@@ -73,6 +142,148 @@ export function createRunService(deps: {
 }) {
   const { db, slots, budget, evidence } = deps;
   const running = new Map<string, Promise<void>>();
+  const pendingApprovals = new Map<string, PendingApproval>();
+
+  function insertPendingApproval(args: {
+    approvalId: string;
+    run: any;
+    callId: string;
+    req: PermissionRequest;
+    policy: PolicyDecision | null;
+    actionKind: PolicyDecision['actionKind'];
+    adapterId: string;
+    projectName: string;
+  }): void {
+    const { approvalId, run, callId, req, policy, actionKind, adapterId, projectName } = args;
+    const now = nowIso();
+    const title = `运行审批：${req.command ? req.command.slice(0, 120) : req.tool}`;
+    const actionSummary = actionSummaryFor(req);
+    const type = approvalTypeFor(actionKind);
+    const reason = policy?.reason ?? '权限请求无法映射到策略动作，按 fail-closed 转人工审批';
+    const requesterName = `${adapterId}（适配器）`;
+    const commandText = req.command ?? req.paths?.join('\n') ?? req.urls?.join('\n') ?? null;
+
+    db.prepare(
+      `INSERT INTO approvals (id, goal_id, task_id, run_id, pending_call_id, action_kind, command_text,
+         title, type, requester_actor_type, requester_id, requester_name, project_name, status,
+         action_summary, impacts_json, evidence_summary_json, reason, validity_note, commit_hash,
+         revision, version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AGENT', ?, ?, ?, '待审批', ?, '[]', '[]', ?, '', ?, 1, 1, ?, ?)`
+    ).run(
+      approvalId,
+      run.goal_id,
+      run.task_id,
+      run.id,
+      callId,
+      actionKind,
+      commandText,
+      title,
+      type,
+      adapterId,
+      requesterName,
+      projectName,
+      actionSummary,
+      reason,
+      run.commit_ref,
+      now,
+      now
+    );
+    db.prepare('INSERT INTO approval_revisions (approval_id, revision, snapshot_json, created_at) VALUES (?, 1, ?, ?)').run(
+      approvalId,
+      JSON.stringify({
+        id: approvalId,
+        goalId: run.goal_id ?? undefined,
+        taskId: run.task_id,
+        title,
+        type,
+        requester: requesterName,
+        project: projectName,
+        timestamp: now,
+        status: '待审批',
+        actionSummary,
+        impacts: [],
+        evidenceSummary: [],
+        reason,
+        validityNote: '',
+        commitHash: run.commit_ref,
+        revision: 1,
+        version: 1,
+      }),
+      now
+    );
+    appendStateEvent(db, 'approval_state_events', {
+      aggregateId: approvalId,
+      eventType: 'approval.created',
+      actorType: SYSTEM.type,
+      actorId: SYSTEM.id,
+      payload: { revision: 1, type, commitHash: run.commit_ref, runId: run.id, actionKind, pendingCallId: callId },
+    });
+  }
+
+  function invalidateApprovalRow(approvalId: string, reason: string): void {
+    db.transaction(() => {
+      const a = db.prepare('SELECT status FROM approvals WHERE id = ?').get<{ status: string }>(approvalId);
+      if (!a || a.status !== '待审批') return;
+      const now = nowIso();
+      db.prepare(
+        `UPDATE approvals SET status = '已驳回', decision_comment = ?, decided_by = ?, decided_at = ?,
+           version = version + 1, updated_at = ? WHERE id = ?`
+      ).run(reason, SYSTEM.id, now, now, approvalId);
+      appendStateEvent(db, 'approval_state_events', {
+        aggregateId: approvalId,
+        eventType: 'approval.decided',
+        actorType: SYSTEM.type,
+        actorId: SYSTEM.id,
+        payload: { from: '待审批', to: '已驳回', decision: '驳回', comment: reason, reason: 'run_ended' },
+      });
+    });
+  }
+
+  function resolvePendingApproval(callId: string, decision: PermissionDecision): boolean {
+    const pending = pendingApprovals.get(callId);
+    if (!pending) return false;
+    pendingApprovals.delete(callId);
+    if (getRow(pending.runId).status === '待人工干预') {
+      transition(
+        pending.runId,
+        { status: '运行中' },
+        'run.resumed',
+        { callId, approvalId: pending.approvalId, decision: decision.behavior }
+      );
+    }
+    diagnostic(pending.runId, 'permission.resolved', {
+      callId,
+      approvalId: pending.approvalId,
+      decision: decision.behavior,
+      ...(decision.behavior === 'deny' ? { message: decision.message } : {}),
+      source: 'approval',
+    });
+    pending.resolve(decision);
+    return true;
+  }
+
+  function invalidatePendingApprovals(runId: string, reason: string): void {
+    for (const [callId, pending] of [...pendingApprovals]) {
+      if (pending.runId !== runId) continue;
+      pendingApprovals.delete(callId);
+      invalidateApprovalRow(pending.approvalId, reason);
+      diagnostic(runId, 'permission.cancelled', { callId, approvalId: pending.approvalId, reason });
+      pending.resolve({ behavior: 'deny', message: reason, interrupt: false });
+    }
+  }
+
+  // 审批决策没有独立回调：订阅 Outbox 提交后发布的 approval.decided，按 pending_call_id 唤醒挂起运行。
+  // 延后到微任务，避免在 EventHub.flush() 的同步回调里再开事务造成递归发布。
+  getEventHub(db)?.subscribe((ev) => {
+    if (ev.aggregateType !== 'approval' || ev.eventType !== 'approval.decided') return;
+    const row = db
+      .prepare('SELECT status, pending_call_id, decision_comment FROM approvals WHERE id = ?')
+      .get<{ status: string; pending_call_id: string | null; decision_comment: string | null }>(ev.aggregateId);
+    if (!row?.pending_call_id) return;
+    const callId = row.pending_call_id;
+    const decision = decisionFromApproval(row.status, row.decision_comment);
+    queueMicrotask(() => resolvePendingApproval(callId, decision));
+  });
 
   const getRow = (id: string) => {
     const r = db.prepare('SELECT * FROM runs WHERE id = ?').get<any>(id);
@@ -205,10 +416,11 @@ export function createRunService(deps: {
       if (!task) throw notFound('任务', r.task_id);
       const project = task.goal_id
         ? db
-            .prepare('SELECT p.directory_path FROM projects p JOIN goals g ON g.project_id = p.id WHERE g.id = ?')
-            .get<{ directory_path: string | null }>(task.goal_id)
+            .prepare('SELECT p.directory_path, p.name FROM projects p JOIN goals g ON g.project_id = p.id WHERE g.id = ?')
+            .get<{ directory_path: string | null; name: string }>(task.goal_id)
         : undefined;
       const workdir = project?.directory_path ?? '';
+      const projectName = project?.name ?? '';
       if (task.goal_id && !workdir.trim()) {
         finish(runId, 'start_failed', '任务未绑定工作目录，worktree 绑定待 BE-324b', null);
         return;
@@ -226,11 +438,87 @@ export function createRunService(deps: {
         env: {},
         approvalMode,
         hooks: {
-          onPermissionRequest: async () => ({
-            behavior: 'deny',
-            message: '审批策略引擎待 BE-324c 接入',
-            interrupt: false,
-          }),
+          onPermissionRequest: async (req): Promise<PermissionDecision> => {
+            const action = toPolicyAction(req, workdir);
+            const policy = action
+              ? evaluatePolicy(action, {
+                  approvalMode,
+                  worktreeRoot: workdir,
+                  projectRoot: workdir,
+                  platform: process.platform,
+                })
+              : null;
+
+            if (policy?.decision === 'ALLOW') {
+              diagnostic(runId, 'permission.resolved', {
+                callId: req.callId,
+                tool: req.tool,
+                command: req.command,
+                paths: req.paths,
+                urls: req.urls,
+                decision: 'allow',
+                ruleId: policy.ruleId,
+                reason: policy.reason,
+                autoApproved: policy.autoApproved,
+                source: 'policy',
+              });
+              return { behavior: 'allow' };
+            }
+            if (policy?.decision === 'DENY') {
+              diagnostic(runId, 'permission.resolved', {
+                callId: req.callId,
+                tool: req.tool,
+                command: req.command,
+                paths: req.paths,
+                urls: req.urls,
+                decision: 'deny',
+                ruleId: policy.ruleId,
+                reason: policy.reason,
+                source: 'policy',
+              });
+              return { behavior: 'deny', message: `策略拒绝：${policy.reason}`, interrupt: false };
+            }
+
+            const approvalId = newId('app');
+            db.transaction(() => {
+              insertPendingApproval({
+                approvalId,
+                run: r,
+                callId: req.callId,
+                req,
+                policy,
+                actionKind: policy?.actionKind ?? 'command',
+                adapterId: adapter.id,
+                projectName,
+              });
+              transition(
+                runId,
+                { status: '待人工干预' },
+                'run.awaiting_approval',
+                {
+                  approvalId,
+                  callId: req.callId,
+                  decision: policy?.decision ?? 'FAIL_CLOSED',
+                  ruleId: policy?.ruleId ?? null,
+                }
+              );
+            });
+            diagnostic(runId, 'permission.pending', {
+              callId: req.callId,
+              tool: req.tool,
+              command: req.command,
+              paths: req.paths,
+              urls: req.urls,
+              approvalId,
+              actionKind: policy?.actionKind ?? 'command',
+              decision: policy?.decision ?? 'FAIL_CLOSED',
+              ruleId: policy?.ruleId ?? null,
+              reason: policy?.reason ?? null,
+            });
+            return new Promise<PermissionDecision>((resolve) => {
+              pendingApprovals.set(req.callId, { runId, approvalId, resolve });
+            });
+          },
         },
       });
       transition(
@@ -267,6 +555,7 @@ export function createRunService(deps: {
         finish(runId, 'failed', `适配器异常：${(err as Error).message}`, null);
       }
     } finally {
+      invalidatePendingApprovals(runId, '运行已结束，挂起审批自动作废');
       lease.release();
     }
   }
@@ -341,8 +630,12 @@ export function createRunService(deps: {
           appendStateEvent(db, 'run_state_events', { aggregateId: id, eventType: 'run.cancelled', actorType: actor.type, actorId: actor.id, payload: {} });
         });
       }
+      invalidatePendingApprovals(id, '运行已终止，挂起审批自动作废');
       return toDto(getRow(id));
     },
+
+    /** 供审批决策路径回传：批准 → allow；已拒绝 → deny+interrupt；驳回 → deny（保留会话） */
+    resolvePendingApproval,
 
     /** 测试用：等待某个运行的编排协程结束 */
     async waitFor(id: string) {

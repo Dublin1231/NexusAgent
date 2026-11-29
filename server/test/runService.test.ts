@@ -13,13 +13,18 @@ import type {
   AgentSession,
   AgentStartOptions,
   CapabilityVerificationEntry,
+  PermissionDecision,
+  PermissionRequest,
   SessionHooks,
   StopReason,
 } from '../agents/types';
 import { openDatabase, type SqlDatabase } from '../db/driver';
 import { runMigrations } from '../db/migrate';
+import { EventHub } from '../events/eventHub';
+import { createOutbox } from '../events/outbox';
 import { ProcessTreeUnverifiedError } from '../process/errors';
 import { createBudgetService } from '../services/budgetService';
+import { createDomainService } from '../services/domainService';
 import { createEvidenceService } from '../services/evidenceService';
 import { createRunService } from '../services/runService';
 import { createSettingsService } from '../services/settingsService';
@@ -27,6 +32,7 @@ import { SlotService } from '../services/slotService';
 import { makeTempDir, removeTempDirWithRetry, startTestServer } from './helpers';
 
 const ACTOR = { type: 'SYSTEM' as const, id: 'run-service-test', name: 'runService.test' };
+const USER = { type: 'USER' as const, id: 'u-approver', name: '审批人' };
 const ALL_CAPABILITIES: AgentCapabilities = {
   headless: true,
   customGateway: true,
@@ -106,6 +112,60 @@ class RecordingFakeAdapter extends FakeAgentAdapter {
   }
 }
 
+class HookDrivenAdapter implements AgentAdapter {
+  readonly id = 'codex-cli' as const;
+  readonly displayName = 'Hook Driven Codex';
+  readonly capabilities = ALL_CAPABILITIES;
+  readonly decisions: PermissionDecision[] = [];
+  lastOpts: (AgentStartOptions & { hooks: SessionHooks }) | null = null;
+
+  constructor(private readonly permission: PermissionRequest) {}
+
+  capabilityStatus(): Record<keyof AgentCapabilities, CapabilityVerificationEntry> {
+    const out = {} as Record<keyof AgentCapabilities, CapabilityVerificationEntry>;
+    for (const key of Object.keys(this.capabilities) as Array<keyof AgentCapabilities>) {
+      out[key] = { status: 'verified', evidence: 'STUB' };
+    }
+    return out;
+  }
+
+  async detect(): Promise<AgentDetectResult> {
+    return { installed: true, loginState: 'unknown' };
+  }
+
+  async createSession(opts: AgentStartOptions & { hooks: SessionHooks }): Promise<AgentSession> {
+    this.lastOpts = opts;
+    const decisions = this.decisions;
+    const permission = this.permission;
+    return {
+      pid: null,
+      sessionRef: 'sess-hook',
+      async *events(): AsyncIterable<AgentEvent> {
+        yield { sequence: 1, type: 'turn.status', at: '2026-11-28T00:00:00.000Z', payload: { status: 'started' } };
+        const decision = await opts.hooks.onPermissionRequest(permission);
+        decisions.push(decision);
+        yield {
+          sequence: 2,
+          type: 'permission.resolved',
+          at: '2026-11-28T00:00:01.000Z',
+          payload: { callId: permission.callId, decision },
+        };
+        yield {
+          sequence: 3,
+          type: 'turn.status',
+          at: '2026-11-28T00:00:02.000Z',
+          payload: { status: 'completed', exitCode: 0 },
+        };
+      },
+      async steer(): Promise<void> {},
+      async interrupt(): Promise<void> {},
+      async stop(): Promise<{ leaked: number[] }> {
+        return { leaked: [] };
+      },
+    };
+  }
+}
+
 function completedEvents(): AgentEvent[] {
   return [
     { sequence: 1, type: 'turn.status', at: '2026-11-28T00:00:00.000Z', payload: { status: 'started' } },
@@ -167,6 +227,59 @@ function createRig(adapterFactory: AdapterFactory | null) {
       db.close();
     },
   };
+}
+
+function createWiredRig(adapterFactory: AdapterFactory) {
+  const db = openDatabase(':memory:');
+  runMigrations(db);
+  const hub = new EventHub(db);
+  createOutbox(db, hub);
+  const settings = createSettingsService(db);
+  const budget = createBudgetService(db, settings);
+  const domain = createDomainService(db, { assertBudget: (a) => budget.assertNotPaused(a) });
+  const evidence = createEvidenceService(db);
+  const slots = new SlotService(() => 2);
+  const runs = createRunService({
+    db,
+    slots,
+    budget,
+    evidence,
+    adapterFactory,
+    queueTimeoutMs: 0,
+  });
+  return {
+    db,
+    domain,
+    runs,
+    slots,
+    close: async () => {
+      await runs.drain();
+      db.close();
+    },
+  };
+}
+
+async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`等待超时：${label}`);
+}
+
+async function waitForRun(runs: ReturnType<typeof createRunService>, runId: string, timeoutMs = 3000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      runs.waitFor(runId),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`运行 ${runId} 未在 ${timeoutMs}ms 内结束`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function stateEventTypes(db: SqlDatabase, runId: string): string[] {
@@ -388,6 +501,181 @@ test('runService：事件流校验失败时 session.stop 的 reason 为 protocol
     await rig.runs.waitFor(run.id);
     assert.deepEqual(session.stopReasons, ['protocol_error']);
     assert.equal(rig.runs.get(run.id).outcome, 'failed');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService 审批：SENSITIVE 建单并转待人工干预，已批准后恢复运行并 allow', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-sensitive-approve',
+    tool: 'Bash',
+    command: 'npm install lodash',
+    raw: { source: 'test' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const approval = rig.db.prepare('SELECT status FROM approvals WHERE run_id = ?').get<{ status: string }>(run.id);
+      return approval?.status === '待审批' && rig.runs.get(run.id).status === '待人工干预';
+    }, 'SENSITIVE 建单并挂起');
+
+    const approval = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').get<any>(run.id);
+    assert.ok(approval);
+    assert.equal(approval.run_id, run.id);
+    assert.equal(approval.task_id, taskId);
+    assert.ok(approval.goal_id);
+    assert.equal(approval.pending_call_id, permission.callId);
+    assert.equal(approval.action_kind, 'command');
+    assert.equal(approval.command_text, 'npm install lodash');
+    assert.equal(approval.type, '高危脚本');
+    assert.equal(approval.status, '待审批');
+    assert.equal(approval.requester_actor_type, 'AGENT');
+    assert.equal(approval.commit_hash, 'a1b2c3d');
+    assert.ok(stateEventTypes(rig.db, run.id).includes('run.awaiting_approval'));
+
+    rig.domain.decideApproval(approval.id, { decision: '已批准', expectedVersion: Number(approval.version) }, USER);
+    await waitForRun(rig.runs, run.id);
+
+    assert.equal(adapter.decisions.length, 1);
+    assert.equal(adapter.decisions[0]?.behavior, 'allow');
+    assert.equal(rig.runs.get(run.id).status, '已完成');
+    assert.equal(
+      rig.db.prepare('SELECT status FROM approvals WHERE id = ?').get<{ status: string }>(approval.id)?.status,
+      '已批准'
+    );
+    assert.ok(stateEventTypes(rig.db, run.id).includes('run.resumed'));
+    const resolved = rig.runs
+      .events(run.id)
+      .diagnostics.find((d) => d.kind === 'permission.resolved' && d.detail.callId === permission.callId);
+    assert.ok(resolved);
+    assert.equal(resolved.detail.decision, 'allow');
+    assert.equal(resolved.detail.approvalId, approval.id);
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService 审批：已拒绝回传 deny，运行恢复后结束', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-sensitive-reject',
+    tool: 'Bash',
+    command: 'npm install lodash',
+    raw: { source: 'test' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const approval = rig.db.prepare('SELECT status FROM approvals WHERE run_id = ?').get<{ status: string }>(run.id);
+      return approval?.status === '待审批' && rig.runs.get(run.id).status === '待人工干预';
+    }, 'SENSITIVE 建单并挂起');
+
+    const approval = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').get<any>(run.id);
+    rig.domain.decideApproval(
+      approval.id,
+      { decision: '已拒绝', comment: '不允许新增依赖', expectedVersion: Number(approval.version) },
+      USER
+    );
+    await waitForRun(rig.runs, run.id);
+
+    const decision = adapter.decisions[0];
+    assert.equal(decision?.behavior, 'deny');
+    assert.equal(decision?.behavior === 'deny' ? decision.message : '', '不允许新增依赖');
+    assert.equal(decision?.behavior === 'deny' ? decision.interrupt : undefined, true);
+    assert.equal(rig.runs.get(run.id).status, '已完成');
+    assert.equal(
+      rig.db.prepare('SELECT status FROM approvals WHERE id = ?').get<{ status: string }>(approval.id)?.status,
+      '已拒绝'
+    );
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService 审批：ALLOW 直接放行且不建审批单', async () => {
+  const permission: PermissionRequest = { callId: 'call-allow', tool: 'Bash', command: 'npm test', raw: { source: 'test' } };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitForRun(rig.runs, run.id);
+
+    assert.equal(adapter.decisions[0]?.behavior, 'allow');
+    assert.equal(rig.runs.get(run.id).status, '已完成');
+    assert.equal(rig.db.prepare('SELECT COUNT(*) AS n FROM approvals').get<{ n: number }>()?.n, 0);
+    const resolved = rig.runs
+      .events(run.id)
+      .diagnostics.find((d) => d.kind === 'permission.resolved' && d.detail.callId === permission.callId);
+    assert.ok(resolved);
+    assert.equal(resolved.detail.decision, 'allow');
+    assert.equal(resolved.detail.source, 'policy');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService 审批：DENY 直接拒绝且不建审批单', async () => {
+  const permission: PermissionRequest = { callId: 'call-deny', tool: 'Bash', command: 'git push', raw: { source: 'test' } };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitForRun(rig.runs, run.id);
+
+    const decision = adapter.decisions[0];
+    assert.equal(decision?.behavior, 'deny');
+    assert.match(decision?.behavior === 'deny' ? decision.message : '', /策略拒绝/);
+    assert.equal(rig.runs.get(run.id).status, '已完成');
+    assert.equal(rig.db.prepare('SELECT COUNT(*) AS n FROM approvals').get<{ n: number }>()?.n, 0);
+    const resolved = rig.runs
+      .events(run.id)
+      .diagnostics.find((d) => d.kind === 'permission.resolved' && d.detail.callId === permission.callId);
+    assert.ok(resolved);
+    assert.equal(resolved.detail.decision, 'deny');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService 审批：terminate 时挂起审批自动作废为已驳回，不悬挂', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-sensitive-terminate',
+    tool: 'Bash',
+    command: 'npm install lodash',
+    raw: { source: 'test' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const approval = rig.db.prepare('SELECT status FROM approvals WHERE run_id = ?').get<{ status: string }>(run.id);
+      return approval?.status === '待审批' && rig.runs.get(run.id).status === '待人工干预';
+    }, 'SENSITIVE 建单并挂起');
+
+    const approval = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').get<any>(run.id);
+    rig.runs.terminate(run.id, USER);
+    await waitForRun(rig.runs, run.id);
+
+    assert.equal(adapter.decisions.length, 1);
+    assert.equal(adapter.decisions[0]?.behavior, 'deny');
+    assert.match(adapter.decisions[0]?.behavior === 'deny' ? adapter.decisions[0].message : '', /运行已终止/);
+    assert.equal(rig.runs.get(run.id).status, '已终止');
+    const invalidated = rig.db
+      .prepare('SELECT status, decision_comment FROM approvals WHERE id = ?')
+      .get<{ status: string; decision_comment: string | null }>(approval.id);
+    assert.equal(invalidated?.status, '已驳回');
+    assert.match(invalidated?.decision_comment ?? '', /运行已终止/);
+    assert.equal(rig.runs.resolvePendingApproval(permission.callId, { behavior: 'allow' }), false);
   } finally {
     await rig.close();
   }
