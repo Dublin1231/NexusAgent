@@ -139,11 +139,21 @@ function createRig(
   const budget = createBudgetService(db, settings);
   const evidence = createEvidenceService(db);
   const slots = new SlotService(() => settings.get().worktreeMaxParallel);
+  const worktrees = createWorktreeService({
+    db,
+    git: opts.git,
+    rootDir: path.join(dir, 'worktrees'),
+    retryDelaysMs: opts.worktreeRetryDelaysMs,
+    now: opts.now,
+    supportsResume: opts.supportsResume,
+    rmSyncFn: opts.rmSyncFn,
+  });
   const runs = createRunService({
     db,
     slots,
     budget,
     evidence,
+    worktrees,
     adapterFactory:
       opts.withAdapter === false
         ? null
@@ -153,15 +163,6 @@ function createRig(
               clock: opts.clock,
             }),
     queueTimeoutMs: () => settings.get().runQueueTimeoutMs,
-  });
-  const worktrees = createWorktreeService({
-    db,
-    git: opts.git,
-    rootDir: path.join(dir, 'worktrees'),
-    retryDelaysMs: opts.worktreeRetryDelaysMs,
-    now: opts.now,
-    supportsResume: opts.supportsResume,
-    rmSyncFn: opts.rmSyncFn,
   });
   const config = loadServerConfig({
     NEXUS_DATA_MODE: 'real',
@@ -194,11 +195,13 @@ async function drainRunsWithFakeClock(runs: { drain(): Promise<void> }, clock: M
   void drainPromise.finally(() => {
     settled = true;
   });
-  for (let i = 0; i < 500 && !settled; i++) {
+  const deadline = Date.now() + 60_000;
+  while (!settled && Date.now() < deadline) {
     if (clock.pendingWaiterCount > 0) {
       await clock.advance(1);
     } else {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      // BE-324b：运行启动现在包含真实 worktree/DB IO，无假时钟 waiter 时按真实时间让出
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
     }
   }
   await drainPromise;

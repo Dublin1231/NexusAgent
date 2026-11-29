@@ -172,6 +172,16 @@ export function createM3Router(d: M3Deps): express.Router {
   // ---------------- runs（仅 Fake 适配器） ----------------
   r.get('/api/v1/runs', handle((req) => d.runs.list({ taskId: queryStr(req, 'taskId') })));
   r.get('/api/v1/runs/:id', handle((req) => ({ ...d.runs.get(req.params.id), ...d.runs.events(req.params.id) })));
+  r.get(
+    '/api/v1/runs/:id/logs',
+    handle((req) => {
+      const raw = queryStr(req, 'afterSeq');
+      if (raw !== undefined && !/^\d+$/.test(raw)) {
+        throw validationFailed([{ field: 'afterSeq', rule: 'int>=0', message: 'afterSeq 必须是非负整数' }]);
+      }
+      return d.runs.logs(req.params.id, raw === undefined ? 0 : Number(raw));
+    })
+  );
   r.post(
     '/api/v1/runs',
     handle((req) => {

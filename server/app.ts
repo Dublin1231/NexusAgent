@@ -144,11 +144,18 @@ export function createApp(ctx: AppContext): CreatedApp {
   const evidence = createEvidenceService(db);
   const catalog = createCatalogService(db, createSecretStore(config.dataMode === 'real' ? config.dataDir : null));
   const slots = new SlotService(() => settings.get().worktreeMaxParallel);
+  const worktrees = createWorktreeService({
+    db,
+    rootDir: ctx.worktreesRoot ?? path.join(config.dataDir, 'worktrees'),
+    ...ctx.worktreeOptions,
+  });
   const runs = createRunService({
     db,
     slots,
     budget,
     evidence,
+    // demo 为内存种子数据（没有真实仓库），不启用 worktree 隔离
+    worktrees: config.dataMode === 'real' ? worktrees : null,
     adapterFactory: createAdapterFactory({
       mode: config.adapterMode,
       fakeOptions: ctx.fakeAdapter ?? {},
@@ -195,11 +202,6 @@ export function createApp(ctx: AppContext): CreatedApp {
     });
   }
 
-  const worktrees = createWorktreeService({
-    db,
-    rootDir: ctx.worktreesRoot ?? path.join(config.dataDir, 'worktrees'),
-    ...ctx.worktreeOptions,
-  });
   const removalScheduler = new WorktreeRemovalScheduler({ service: worktrees });
   const stopPruneSchedule = startPruneSchedule(hub);
 

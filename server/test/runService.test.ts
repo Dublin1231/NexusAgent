@@ -24,6 +24,7 @@ import { createEvidenceService } from '../services/evidenceService';
 import { createRunService } from '../services/runService';
 import { createSettingsService } from '../services/settingsService';
 import { SlotService } from '../services/slotService';
+import type { EnsureWorktreeResult, WorktreeService } from '../worktree';
 import { makeTempDir, removeTempDirWithRetry, startTestServer } from './helpers';
 
 const ACTOR = { type: 'SYSTEM' as const, id: 'run-service-test', name: 'runService.test' };
@@ -117,6 +118,7 @@ interface SeedOptions {
   projectDir?: string;
   approvalMode?: 'on_request' | 'full_access';
   model?: string;
+  isGit?: boolean;
 }
 
 let seedSeq = 0;
@@ -130,8 +132,8 @@ function seedGoalTask(db: SqlDatabase, options: SeedOptions = {}): { taskId: str
   const now = '2026-11-28T00:00:00.000Z';
   db.prepare(
     `INSERT INTO projects (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit, created_at, updated_at)
-     VALUES (?, 'RS Proj', ?, 0, 'main', 'abc1234', 'main', 'abc1234', ?, ?)`
-  ).run(projectId, projectDir, now, now);
+     VALUES (?, 'RS Proj', ?, ?, 'main', 'abc1234', 'main', 'abc1234', ?, ?)`
+  ).run(projectId, projectDir, options.isGit ? 1 : 0, now, now);
   db.prepare(
     `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status, goal_kind, approval_mode, created_at, updated_at)
      VALUES (?, ?, 'RS Goal', 'Do work', 'single', 'codex-cli', ?, 'single', 'codex-cli', 'idle', 'single', ?, ?, ?)`
@@ -143,7 +145,9 @@ function seedGoalTask(db: SqlDatabase, options: SeedOptions = {}): { taskId: str
   return { taskId, projectDir };
 }
 
-function createRig(adapterFactory: AdapterFactory | null) {
+type WorktreesDep = Pick<WorktreeService, 'ensureForTask'>;
+
+function createRig(adapterFactory: AdapterFactory | null, worktrees?: WorktreesDep) {
   const db = openDatabase(':memory:');
   runMigrations(db);
   const settings = createSettingsService(db);
@@ -155,6 +159,11 @@ function createRig(adapterFactory: AdapterFactory | null) {
     slots,
     budget,
     evidence,
+    worktrees: worktrees ?? {
+      ensureForTask: async () => {
+        throw new Error('本用例不应调用 worktree 服务');
+      },
+    },
     adapterFactory,
     queueTimeoutMs: 0,
   });
@@ -346,8 +355,83 @@ test('runService：goal 关联项目目录为空 → start_failed 且不调用 c
     await rig.runs.waitFor(run.id);
     const stored = rig.runs.get(run.id);
     assert.equal(stored.outcome, 'start_failed');
-    assert.match(stored.failureReason ?? '', /worktree 绑定待 BE-324b/);
+    assert.match(stored.failureReason ?? '', /任务未绑定工作目录/);
     assert.equal(adapter.calls, 0);
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService：Git 项目经 WorktreeService.ensureForTask 绑定 workdir 并落 worktree_id', async () => {
+  const session = new StubSession('sess-wt', { kind: 'events', events: completedEvents() });
+  const adapter = new StubAdapter({ kind: 'session', session });
+  const calls: Array<Record<string, unknown>> = [];
+  const worktree = {
+    id: 'wt-1',
+    taskId: 'unused',
+    goalId: 'unused',
+    projectId: 'unused',
+    path: path.join(os.tmpdir(), 'nexus-rs-bound-worktree'),
+    branch: 'nexus/1',
+    baseRef: 'origin/main',
+    baseCommit: 'abc1234',
+    headCommit: 'abc1234',
+    status: 'ready' as const,
+    dirty: false,
+    removalAttempts: 0,
+    lastError: null,
+    version: 1,
+    createdAt: '2026-11-28T00:00:00.000Z',
+    updatedAt: '2026-11-28T00:00:00.000Z',
+  };
+  const worktrees: WorktreesDep = {
+    async ensureForTask(input): Promise<EnsureWorktreeResult> {
+      calls.push(input as unknown as Record<string, unknown>);
+      return { worktree, reused: false };
+    },
+  };
+  const rig = createRig(() => adapter, worktrees);
+  try {
+    const { taskId, projectDir } = seedGoalTask(rig.db, { isGit: true });
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await rig.runs.waitFor(run.id);
+    assert.equal(rig.runs.get(run.id).outcome, 'succeeded');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].repoPath, projectDir);
+    assert.equal(calls[0].projectSlug, 'RS Proj');
+    assert.equal(calls[0].taskShort, '1.');
+    assert.equal(adapter.lastOpts?.task.workdir, worktree.path);
+    assert.match(adapter.lastOpts?.task.prompt ?? '', /RS Task/);
+    assert.match(adapter.lastOpts?.task.prompt ?? '', new RegExp(worktree.path.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')));
+    const row = rig.db.prepare('SELECT worktree_id, timeout_class FROM runs WHERE id = ?').get<{
+      worktree_id: string | null;
+      timeout_class: string | null;
+    }>(run.id);
+    assert.equal(row?.worktree_id, 'wt-1');
+    assert.equal(row?.timeout_class, 'coding');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService：ensureForTask 失败 → start_failed 且不调用 createSession', async () => {
+  const session = new StubSession('sess-unused', { kind: 'events', events: completedEvents() });
+  const adapter = new StubAdapter({ kind: 'session', session });
+  const worktrees: WorktreesDep = {
+    async ensureForTask() {
+      throw new Error('create worktree 失败');
+    },
+  };
+  const rig = createRig(() => adapter, worktrees);
+  try {
+    const { taskId } = seedGoalTask(rig.db, { isGit: true });
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await rig.runs.waitFor(run.id);
+    const stored = rig.runs.get(run.id);
+    assert.equal(stored.outcome, 'start_failed');
+    assert.match(stored.failureReason ?? '', /worktree 绑定失败/);
+    assert.equal(adapter.calls, 0);
+    assert.deepEqual(stateEventTypes(rig.db, run.id), ['run.queued', 'run.start_failed']);
   } finally {
     await rig.close();
   }
@@ -388,6 +472,67 @@ test('runService：事件流校验失败时 session.stop 的 reason 为 protocol
     await rig.runs.waitFor(run.id);
     assert.deepEqual(session.stopReasons, ['protocol_error']);
     assert.equal(rig.runs.get(run.id).outcome, 'failed');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService：GET /runs/:id/logs 返回日志数组，afterSeq 非法返回 422', async () => {
+  const srv = await startTestServer({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', NEXUS_ADAPTER: 'fake' });
+  const workdir = makeTempDir('nexus-rs-logs-');
+  try {
+    const { taskId } = seedGoalTask(srv.db!, { projectDir: workdir });
+    const created = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId, commit: 'a1b2c3d' } });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    await srv.runs.waitFor(created.body.data.id);
+
+    const logs = await srv.api(`/api/v1/runs/${created.body.data.id}/logs?afterSeq=0`);
+    assert.equal(logs.status, 200, JSON.stringify(logs.body));
+    assert.ok(Array.isArray(logs.body.data));
+
+    const bad = await srv.api(`/api/v1/runs/${created.body.data.id}/logs?afterSeq=x`);
+    assert.equal(bad.status, 422);
+  } finally {
+    await srv.close();
+    await removeTempDirWithRetry(workdir, 'runService.test');
+  }
+});
+
+test('runService：item 事件经 RunEventSink 投影并落 run_steps', async () => {
+  const session = new StubSession('sess-steps', {
+    kind: 'events',
+    events: [
+      { sequence: 1, type: 'turn.status', at: '2026-11-28T00:00:00.000Z', payload: { status: 'started' } },
+      {
+        sequence: 2,
+        type: 'item.started',
+        at: '2026-11-28T00:00:01.000Z',
+        payload: { itemId: 'cmd-1', kind: 'command', title: '执行测试' },
+      },
+      {
+        sequence: 3,
+        type: 'item.completed',
+        at: '2026-11-28T00:00:02.000Z',
+        payload: { itemId: 'cmd-1', kind: 'command', status: 'completed' },
+      },
+      { sequence: 4, type: 'turn.status', at: '2026-11-28T00:00:03.000Z', payload: { status: 'completed', exitCode: 0 } },
+    ],
+  });
+  const adapter = new StubAdapter({ kind: 'session', session });
+  const rig = createRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await rig.runs.waitFor(run.id);
+    const steps = rig.db
+      .prepare('SELECT seq, kind, title, status FROM run_steps WHERE run_id = ? ORDER BY seq')
+      .all<{ seq: number; kind: string; title: string; status: string }>(run.id);
+    assert.equal(steps.length, 1);
+    assert.equal(steps[0].seq, 1);
+    assert.equal(steps[0].kind, 'command');
+    assert.equal(steps[0].title, '执行测试');
+    assert.equal(steps[0].status, 'completed');
+    assert.deepEqual(rig.runs.logs(run.id), []);
   } finally {
     await rig.close();
   }
