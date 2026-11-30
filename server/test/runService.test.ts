@@ -464,6 +464,73 @@ test('runService：approval_mode 继承 goal（full_access），默认 on_reques
   }
 });
 
+test('runService：willExecuteCommand=true 落库为 1，并原样传给 createSession', async () => {
+  const session = new StubSession('sess-cmd', { kind: 'events', events: completedEvents() });
+  const adapter = new StubAdapter({ kind: 'session', session });
+  const rig = createRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d', willExecuteCommand: true }, ACTOR);
+    await rig.runs.waitFor(run.id);
+
+    assert.equal(adapter.lastOpts?.task.willExecuteCommand, true);
+    assert.equal(rig.runs.get(run.id).willExecuteCommand, true);
+    const row = rig.db
+      .prepare('SELECT will_execute_command FROM runs WHERE id = ?')
+      .get<{ will_execute_command: number }>(run.id);
+    assert.equal(Number(row?.will_execute_command), 1);
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService：未传 willExecuteCommand 时落库为 NULL，createSession 收到 undefined', async () => {
+  const session = new StubSession('sess-cmd-unset', { kind: 'events', events: completedEvents() });
+  const adapter = new StubAdapter({ kind: 'session', session });
+  const rig = createRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await rig.runs.waitFor(run.id);
+
+    assert.equal(adapter.lastOpts?.task.willExecuteCommand, undefined);
+    assert.equal(rig.runs.get(run.id).willExecuteCommand, null);
+    const row = rig.db
+      .prepare('SELECT will_execute_command FROM runs WHERE id = ?')
+      .get<{ will_execute_command: number | null }>(run.id);
+    assert.equal(row?.will_execute_command, null);
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService：requeue 模拟重启后从数据库恢复 willExecuteCommand=true，不丢失', async () => {
+  const session = new StubSession('sess-requeue', { kind: 'events', events: completedEvents() });
+  const adapter = new StubAdapter({ kind: 'session', session });
+  const rig = createRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const now = '2026-11-28T00:00:00.000Z';
+    // 直接落库模拟上一次进程留下的排队运行：内存 Map 为空，只有 runs 行
+    rig.db
+      .prepare(
+        `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, will_execute_command, version, created_at, updated_at)
+         SELECT 'run-requeue', id, goal_id, 'codex-cli', '等待中', 'a1b2c3d', ?, 1, 1, ?, ? FROM tasks WHERE id = ?`
+      )
+      .run(now, now, now, taskId);
+
+    assert.equal(rig.runs.get('run-requeue').willExecuteCommand, true);
+    assert.equal(rig.runs.requeue('run-requeue'), true);
+    await rig.runs.waitFor('run-requeue');
+
+    assert.equal(adapter.lastOpts?.task.willExecuteCommand, true);
+    assert.equal(rig.runs.get('run-requeue').status, '已完成');
+    assert.equal(rig.runs.get('run-requeue').willExecuteCommand, true);
+  } finally {
+    await rig.close();
+  }
+});
+
 test('runService：goal 关联项目目录为空 → start_failed 且不调用 createSession', async () => {
   const session = new StubSession('sess-unused', { kind: 'events', events: completedEvents() });
   const adapter = new StubAdapter({ kind: 'session', session });

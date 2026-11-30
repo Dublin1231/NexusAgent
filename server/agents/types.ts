@@ -32,6 +32,11 @@ export interface AgentTaskInput {
   workdir: string;
   model?: string;
   permission: '只读' | '可写' | '需审批';
+  /**
+   * 派发阶段推断的任务是否会执行一般命令（VR-212 Codex 能力门禁依据）。
+   * Dispatcher 派发的运行必须与能力门禁使用同一个值；未传表示派发阶段未给定结论。
+   */
+  willExecuteCommand?: boolean;
   timeoutMs?: number;
 }
 

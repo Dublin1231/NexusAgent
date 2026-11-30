@@ -112,6 +112,8 @@ export interface RunDto {
   totalTokens: number | null;
   durationMs: number | null;
   cwd: string | null;
+  /** Dispatcher 派发时推断的命令执行意图；NULL = 未提供（非 Dispatcher 创建） */
+  willExecuteCommand: boolean | null;
   queuedAt: string;
   startedAt: string | null;
   endedAt: string | null;
@@ -133,6 +135,7 @@ const toDto = (r: any): RunDto => ({
   totalTokens: r.total_tokens === null ? null : Number(r.total_tokens),
   durationMs: r.duration_ms === null ? null : Number(r.duration_ms),
   cwd: r.cwd ?? null,
+  willExecuteCommand: r.will_execute_command === null ? null : Number(r.will_execute_command) === 1,
   queuedAt: r.queued_at,
   startedAt: r.started_at,
   endedAt: r.ended_at,
@@ -486,6 +489,10 @@ export function createRunService(deps: {
       }
       const projectName = task.project_name ?? '';
       const approvalMode: 'on_request' | 'full_access' = task.goal_approval_mode ?? 'on_request';
+      const willExecuteCommand =
+        r.will_execute_command === null || r.will_execute_command === undefined
+          ? undefined
+          : Number(r.will_execute_command) === 1;
       const promptResult = buildPrompt(
         {
           worktree: {
@@ -518,6 +525,7 @@ export function createRunService(deps: {
           workdir,
           model: task.goal_model ?? undefined,
           permission: '只读',
+          willExecuteCommand,
         },
         env: adapterEnv,
         approvalMode,
@@ -721,7 +729,10 @@ export function createRunService(deps: {
     },
 
     /** 创建运行并排队（不等待执行结束）；预算拦截点 = 运行指令 */
-    start(input: { taskId: string; commit: string; priority?: number }, actor: Actor): RunDto {
+    start(
+      input: { taskId: string; commit: string; priority?: number; willExecuteCommand?: boolean },
+      actor: Actor
+    ): RunDto {
       const adapterFactory = deps.adapterFactory;
       if (!adapterFactory) {
         throw new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, '当前没有可用的 Agent 适配器（真实适配器尚未接入；FakeAgentAdapter 仅在 NEXUS_ADAPTER=fake 时启用）');
@@ -732,11 +743,24 @@ export function createRunService(deps: {
       if (!task) throw notFound('任务', input.taskId);
       const id = newId('run');
       const now = nowIso();
+      const willExecuteCommand =
+        input.willExecuteCommand === undefined ? null : input.willExecuteCommand ? 1 : 0;
       db.transaction(() => {
         db.prepare(
-          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, priority, queued_at, version, created_at, updated_at)
-           VALUES (?, ?, ?, ?, '等待中', ?, ?, ?, 1, ?, ?)`
-        ).run(id, task.id, task.goal_id, adapterId, input.commit, input.priority ?? 0, now, now, now);
+          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, priority, will_execute_command, queued_at, version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, '等待中', ?, ?, ?, ?, 1, ?, ?)`
+        ).run(
+          id,
+          task.id,
+          task.goal_id,
+          adapterId,
+          input.commit,
+          input.priority ?? 0,
+          willExecuteCommand,
+          now,
+          now,
+          now
+        );
         appendStateEvent(db, 'run_state_events', { aggregateId: id, eventType: 'run.queued', actorType: actor.type, actorId: actor.id, payload: { priority: input.priority ?? 0 } });
       });
       const p = execute(id).catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message })).finally(() => running.delete(id));

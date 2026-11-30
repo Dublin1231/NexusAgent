@@ -308,12 +308,43 @@ test('Dispatcher：Codex 命令执行任务被 42230 拦截，Claude 正常派�
     const { goalId } = seedGoal(claudeRig.db, { providerId: 'claude-code' });
     const out = await claudeRig.dispatcher.dispatchGoal(goalId, ACTOR, { willExecuteCommand: true });
     assert.ok(out.runId);
-    assert.equal(claude.createSessionCalls, 1);
+    await waitUntil(() => claude.createSessionCalls === 1, 'Claude 会话创建');
+    assert.equal(claude.lastOpts?.task.willExecuteCommand, true);
+    assert.equal(claudeRig.runs.get(out.runId!).willExecuteCommand, true);
     claude.sessions.forEach((s) => s.complete());
     await claudeRig.runs.waitFor(out.runId!);
     assert.equal(claudeRig.runs.get(out.runId!).status, '已完成');
   } finally {
     await claudeRig.close();
+  }
+});
+
+test('Dispatcher：willExecuteCommand 与推断值原样贯通到 createSession（显式 false 不被二次改写）', async () => {
+  const adapter = new BlockingAdapter('claude-code');
+  const rig = createRig({
+    adapter,
+    detect: async () => ({ installed: true, loginState: 'detected' }),
+  });
+  try {
+    const { goalId } = seedGoal(rig.db, {
+      providerId: 'claude-code',
+      taskTitles: ['执行 npm test 与构建脚本'],
+    });
+    const out = await rig.dispatcher.dispatchGoal(goalId, ACTOR, { willExecuteCommand: false });
+    await waitUntil(() => adapter.createSessionCalls === 1, 'Claude 会话创建');
+
+    // 任务文本明显是命令类，但显式 false 是 Dispatcher 的最终结论：会话侧必须收到同一个值
+    assert.equal(adapter.lastOpts?.task.willExecuteCommand, false);
+    assert.equal(rig.runs.get(out.runId!).willExecuteCommand, false);
+    const row = rig.db
+      .prepare('SELECT will_execute_command FROM runs WHERE id = ?')
+      .get<{ will_execute_command: number }>(out.runId!);
+    assert.equal(Number(row?.will_execute_command), 0);
+
+    adapter.sessions.forEach((s) => s.complete());
+    await rig.runs.waitFor(out.runId!);
+  } finally {
+    await rig.close();
   }
 });
 
