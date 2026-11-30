@@ -135,6 +135,9 @@ export const InboxModule: React.FC = () => {
     activeItem?.category === 'approval'
       ? approvals.find((a) => a.id === activeItem.rawId)
       : undefined;
+  // runId 由 fix/approval-resubmit-guard 引入；演示数据与后端合并前均可能没有该字段
+  const isRunBoundApproval =
+    !!selectedApproval && 'runId' in selectedApproval && Boolean(selectedApproval.runId);
   const selectedRun =
     activeItem?.category === 'run'
       ? runs.find((r) => r.id === activeItem.rawId)
@@ -421,14 +424,23 @@ export const InboxModule: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        data-testid="approval-return-btn"
-                        onClick={() => handleApprovalAction(selectedApproval.id, '驳回')}
-                        className="h-9 px-3.5 rounded-[8px] shadow-[inset_0_0_0_1px_var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-warning)] text-[13px] font-medium cursor-pointer"
-                      >
-                        退回修改
-                      </button>
+                      {isRunBoundApproval ? (
+                        <span
+                          data-testid="approval-return-unavailable"
+                          className="text-[11.5px] text-[var(--color-text-secondary)]"
+                        >
+                          运行类审批仅支持 批准 / 拒绝
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="approval-return-btn"
+                          onClick={() => handleApprovalAction(selectedApproval.id, '驳回')}
+                          className="h-9 px-3.5 rounded-[8px] shadow-[inset_0_0_0_1px_var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-warning)] text-[13px] font-medium cursor-pointer"
+                        >
+                          退回修改
+                        </button>
+                      )}
                       <button
                         type="button"
                         data-testid="approval-reject-btn"
