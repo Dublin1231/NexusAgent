@@ -75,6 +75,7 @@ class BlockingAdapter implements AgentAdapter {
   readonly capabilities = ALL_CAPABILITIES;
   readonly sessions: BlockingSession[] = [];
   createSessionCalls = 0;
+  lastOpts: (AgentStartOptions & { hooks: SessionHooks }) | null = null;
 
   constructor(readonly id: AgentAdapter['id']) {
     this.displayName = `Blocking ${id}`;
@@ -92,8 +93,9 @@ class BlockingAdapter implements AgentAdapter {
     return { installed: true, loginState: 'detected' };
   }
 
-  async createSession(_opts: AgentStartOptions & { hooks: SessionHooks }): Promise<AgentSession> {
+  async createSession(opts: AgentStartOptions & { hooks: SessionHooks }): Promise<AgentSession> {
     this.createSessionCalls += 1;
+    this.lastOpts = opts;
     const session = new BlockingSession();
     this.sessions.push(session);
     return session;
@@ -149,6 +151,7 @@ function createRig(opts: {
   detect?: () => Promise<{ installed: boolean; loginState: 'detected' | 'not_detected' | 'unknown'; detail?: string }>;
   fetchFn?: typeof fetch;
   gatewayBaseUrl?: string;
+  env?: NodeJS.ProcessEnv;
 }) {
   const db = openDatabase(':memory:');
   runMigrations(db);
@@ -181,7 +184,7 @@ function createRig(opts: {
     detect: opts.detect,
     fetchFn: opts.fetchFn,
     gatewayBaseUrl: opts.gatewayBaseUrl,
-    env: {},
+    env: opts.env ?? {},
   });
   return {
     db,
@@ -342,6 +345,39 @@ test('Dispatcher：模型不在 /v1/models 时零消耗拦截，不创建运行�
     assert.equal(adapter.createSessionCalls, 0);
     assert.equal(rig.runs.list({}).length, 0);
   } finally {
+    await rig.close();
+  }
+});
+
+test('Dispatcher：进程环境中的 ANTHROPIC_BASE_URL 与 Claude 会话创建读到同一网关地址', async () => {
+  const previous = process.env.ANTHROPIC_BASE_URL;
+  const baseUrl = 'http://127.0.0.1:3919';
+  process.env.ANTHROPIC_BASE_URL = baseUrl;
+  const adapter = new BlockingAdapter('claude-code');
+  let fetchedUrl = '';
+  const rig = createRig({
+    adapter,
+    detect: async () => ({ installed: true, loginState: 'detected' }),
+    env: process.env,
+    fetchFn: (async (input: string | URL | Request) => {
+      fetchedUrl = String(input);
+      return new Response(JSON.stringify({ data: [{ id: 'm-stub' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch,
+  });
+  try {
+    const { goalId } = seedGoal(rig.db, { providerId: 'claude-code' });
+    const out = await rig.dispatcher.dispatchGoal(goalId, ACTOR, { willExecuteCommand: true });
+    await waitUntil(() => adapter.createSessionCalls === 1, 'Claude 会话创建');
+    assert.equal(fetchedUrl, `${baseUrl}/v1/models`);
+    assert.equal(adapter.lastOpts?.env.ANTHROPIC_BASE_URL, baseUrl);
+    adapter.sessions.forEach((s) => s.complete());
+    await rig.runs.waitFor(out.runId!);
+  } finally {
+    if (previous === undefined) delete process.env.ANTHROPIC_BASE_URL;
+    else process.env.ANTHROPIC_BASE_URL = previous;
     await rig.close();
   }
 });

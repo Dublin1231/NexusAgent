@@ -796,7 +796,7 @@ test('runService 审批：DENY 直接拒绝且不建审批单', async () => {
   }
 });
 
-test('runService 审批：terminate 时挂起审批自动作废为已驳回，不悬挂', async () => {
+test('runService 审批：terminate 时挂起审批自动作废为已拒绝，不悬挂', async () => {
   const permission: PermissionRequest = {
     callId: 'call-sensitive-terminate',
     tool: 'Bash',
@@ -824,9 +824,61 @@ test('runService 审批：terminate 时挂起审批自动作废为已驳回，�
     const invalidated = rig.db
       .prepare('SELECT status, decision_comment FROM approvals WHERE id = ?')
       .get<{ status: string; decision_comment: string | null }>(approval.id);
-    assert.equal(invalidated?.status, '已驳回');
+    assert.equal(invalidated?.status, '已拒绝');
     assert.match(invalidated?.decision_comment ?? '', /运行已终止/);
-    assert.equal(rig.runs.resolvePendingApproval(permission.callId, { behavior: 'allow' }), false);
+    assert.equal(rig.runs.resolvePendingApproval(run.id, permission.callId, { behavior: 'allow' }), false);
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService 审批：两个并发运行使用相同 callId 时互不唤醒', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-shared',
+    tool: 'Bash',
+    command: 'npm install lodash',
+    raw: { source: 'test' },
+  };
+  const rig = createWiredRig(() => new HookDrivenAdapter(permission));
+  try {
+    const first = seedGoalTask(rig.db);
+    const second = seedGoalTask(rig.db);
+    const runA = rig.runs.start({ taskId: first.taskId, commit: 'a1b2c3d' }, ACTOR);
+    const runB = rig.runs.start({ taskId: second.taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const rows = rig.db
+        .prepare('SELECT status FROM approvals WHERE run_id IN (?, ?)')
+        .all<{ status: string }>(runA.id, runB.id);
+      return rows.length === 2 && rows.every((r) => r.status === '待审批');
+    }, '两个运行各自建审批单并挂起');
+    assert.equal(rig.runs.get(runA.id).status, '待人工干预');
+    assert.equal(rig.runs.get(runB.id).status, '待人工干预');
+
+    const approvalA = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').get<any>(runA.id);
+    const approvalB = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').get<any>(runB.id);
+    assert.equal(approvalA.pending_call_id, permission.callId);
+    assert.equal(approvalB.pending_call_id, permission.callId);
+
+    rig.domain.decideApproval(
+      approvalA.id,
+      { decision: '已批准', expectedVersion: Number(approvalA.version) },
+      USER
+    );
+    await waitForRun(rig.runs, runA.id);
+
+    assert.equal(rig.runs.get(runA.id).status, '已完成');
+    assert.equal(rig.runs.get(runB.id).status, '待人工干预');
+    assert.equal(
+      rig.db.prepare('SELECT status FROM approvals WHERE id = ?').get<{ status: string }>(approvalB.id)?.status,
+      '待审批'
+    );
+    assert.equal(
+      rig.runs.events(runB.id).diagnostics.some((d) => d.kind === 'permission.resolved'),
+      false
+    );
+
+    rig.runs.terminate(runB.id, USER);
+    await waitForRun(rig.runs, runB.id);
   } finally {
     await rig.close();
   }
