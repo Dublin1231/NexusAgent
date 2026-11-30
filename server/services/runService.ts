@@ -45,9 +45,15 @@ type ApprovalType = '敏感发布' | '批量删除' | '外部通知' | '高危�
 
 interface PendingApproval {
   runId: string;
+  callId: string;
   approvalId: string;
   resolve: (decision: PermissionDecision) => void;
   resume: () => void;
+}
+
+/** 审批回传键：callId 只在单个 session 内唯一，必须带上 runId 才能隔离并发运行 */
+function pendingApprovalKey(runId: string, callId: string): string {
+  return `${runId}:${callId}`;
 }
 
 /** PermissionRequest → PolicyAction；无法可靠归类时返回 null，由调用方 fail-closed 转人工审批。 */
@@ -252,7 +258,7 @@ export function createRunService(deps: {
       if (!a || a.status !== '待审批') return;
       const now = nowIso();
       db.prepare(
-        `UPDATE approvals SET status = '已驳回', decision_comment = ?, decided_by = ?, decided_at = ?,
+        `UPDATE approvals SET status = '已拒绝', decision_comment = ?, decided_by = ?, decided_at = ?,
            version = version + 1, updated_at = ? WHERE id = ?`
       ).run(reason, SYSTEM.id, now, now, approvalId);
       appendStateEvent(db, 'approval_state_events', {
@@ -260,15 +266,16 @@ export function createRunService(deps: {
         eventType: 'approval.decided',
         actorType: SYSTEM.type,
         actorId: SYSTEM.id,
-        payload: { from: '待审批', to: '已驳回', decision: '驳回', comment: reason, reason: 'run_ended' },
+        payload: { from: '待审批', to: '已拒绝', decision: '已拒绝', comment: reason, reason: 'run_ended' },
       });
     });
   }
 
-  function resolvePendingApproval(callId: string, decision: PermissionDecision): boolean {
-    const pending = pendingApprovals.get(callId);
+  function resolvePendingApproval(runId: string, callId: string, decision: PermissionDecision): boolean {
+    const key = pendingApprovalKey(runId, callId);
+    const pending = pendingApprovals.get(key);
     if (!pending) return false;
-    pendingApprovals.delete(callId);
+    pendingApprovals.delete(key);
     if (getRow(pending.runId).status === '待人工干预') {
       transition(
         pending.runId,
@@ -290,26 +297,29 @@ export function createRunService(deps: {
   }
 
   function invalidatePendingApprovals(runId: string, reason: string): void {
-    for (const [callId, pending] of [...pendingApprovals]) {
+    for (const [key, pending] of [...pendingApprovals]) {
       if (pending.runId !== runId) continue;
-      pendingApprovals.delete(callId);
+      pendingApprovals.delete(key);
       invalidateApprovalRow(pending.approvalId, reason);
-      diagnostic(runId, 'permission.cancelled', { callId, approvalId: pending.approvalId, reason });
+      diagnostic(runId, 'permission.cancelled', { callId: pending.callId, approvalId: pending.approvalId, reason });
       pending.resolve({ behavior: 'deny', message: reason, interrupt: false });
     }
   }
 
-  // 审批决策没有独立回调：订阅 Outbox 提交后发布的 approval.decided，按 pending_call_id 唤醒挂起运行。
+  // 审批决策没有独立回调：订阅 Outbox 提交后发布的 approval.decided，按 run_id + pending_call_id 唤醒挂起运行。
   // 延后到微任务，避免在 EventHub.flush() 的同步回调里再开事务造成递归发布。
   getEventHub(db)?.subscribe((ev) => {
     if (ev.aggregateType !== 'approval' || ev.eventType !== 'approval.decided') return;
     const row = db
-      .prepare('SELECT status, pending_call_id, decision_comment FROM approvals WHERE id = ?')
-      .get<{ status: string; pending_call_id: string | null; decision_comment: string | null }>(ev.aggregateId);
-    if (!row?.pending_call_id) return;
+      .prepare('SELECT status, run_id, pending_call_id, decision_comment FROM approvals WHERE id = ?')
+      .get<{ status: string; run_id: string | null; pending_call_id: string | null; decision_comment: string | null }>(
+        ev.aggregateId
+      );
+    if (!row?.run_id || !row.pending_call_id) return;
+    const runId = row.run_id;
     const callId = row.pending_call_id;
     const decision = decisionFromApproval(row.status, row.decision_comment);
-    queueMicrotask(() => resolvePendingApproval(callId, decision));
+    queueMicrotask(() => resolvePendingApproval(runId, callId, decision));
   });
 
   const getRow = (id: string) => {
@@ -495,6 +505,11 @@ export function createRunService(deps: {
           charCount: promptResult.charCount,
         });
       }
+      // Dispatcher 的零消耗校验读 process.env.ANTHROPIC_BASE_URL；会话创建必须收到同一个值，否则两边网关口径分叉
+      const adapterEnv: Record<string, string> = {};
+      if (process.env.ANTHROPIC_BASE_URL !== undefined) {
+        adapterEnv.ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL;
+      }
       const session = await adapter.createSession({
         task: {
           taskId: task.id,
@@ -504,7 +519,7 @@ export function createRunService(deps: {
           model: task.goal_model ?? undefined,
           permission: '只读',
         },
-        env: {},
+        env: adapterEnv,
         approvalMode,
         hooks: {
           onPermissionRequest: async (req): Promise<PermissionDecision> => {
@@ -586,7 +601,13 @@ export function createRunService(deps: {
               reason: policy?.reason ?? null,
             });
             return new Promise<PermissionDecision>((resolve) => {
-              pendingApprovals.set(req.callId, { runId, approvalId, resolve, resume: () => tracker.resume() });
+              pendingApprovals.set(pendingApprovalKey(runId, req.callId), {
+                runId,
+                callId: req.callId,
+                approvalId,
+                resolve,
+                resume: () => tracker.resume(),
+              });
             });
           },
         },
@@ -753,7 +774,7 @@ export function createRunService(deps: {
       return toDto(getRow(id));
     },
 
-    /** 供审批决策路径回传：批准 → allow；已拒绝 → deny+interrupt；驳回 → deny（保留会话） */
+    /** 供审批决策路径回传（runId + callId 定位挂起会话）：批准 → allow；已拒绝 → deny+interrupt；驳回 → deny（保留会话） */
     resolvePendingApproval,
 
     /** 测试用：等待某个运行的编排协程结束 */

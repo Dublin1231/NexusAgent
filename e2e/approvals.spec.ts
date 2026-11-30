@@ -382,7 +382,7 @@ test.describe('BE-326：运行触发审批 → 决策回传挂起 hooks', () => 
     }
   });
 
-  test('运行终止时：挂起审批单自动作废为已驳回，并释放挂起 Promise', async ({ page, request }) => {
+  test('运行终止时：挂起审批单自动作废为已拒绝，并释放挂起 Promise', async ({ page, request }) => {
     test.slow();
     const { ctx, project, run, approval } = await preparePendingRun(request, page, 'BE326-终止');
     try {
@@ -391,7 +391,7 @@ test.describe('BE-326：运行触发审批 → 决策回传挂起 hooks', () => 
       expect(runDetail.status).toBe('已终止');
 
       const invalidated = await api(ctx, 'GET', `/api/v1/approvals/${approval.id}`);
-      expect(invalidated.status).toBe('已驳回');
+      expect(invalidated.status).toBe('已拒绝');
       expect(invalidated.decisionComment).toBe('运行已终止，挂起审批自动作废');
       expect(
         runDetail.diagnostics.some((d: any) => d.kind === 'permission.cancelled' && d.detail.approvalId === approval.id)
