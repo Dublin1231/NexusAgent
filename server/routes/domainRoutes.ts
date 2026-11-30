@@ -2,11 +2,12 @@ import express from 'express';
 import type { ApprovalItem, GoalDivisionMode } from '../../src/types/platform';
 import type { SqlDatabase } from '../db/driver';
 import type { DomainService } from '../services/domainService';
+import type { Dispatcher } from '../orchestrator/dispatcher';
 import { LOCAL_USER } from '../services/actor';
 import { runIdempotent } from '../services/idempotency';
 import { TASK_STATUSES } from '../services/stateMachines';
 import { Checker, body, queryStr, readExpectedVersion, readPageQuery } from '../validation';
-import { handle } from './handler';
+import { handle, handleAsync } from './handler';
 
 const BRANCH_PATTERN = /^[a-zA-Z0-9._/-]+$/;
 const ID_PATTERN = /^[A-Za-z0-9._:-]{1,80}$/;
@@ -21,7 +22,7 @@ const isImpact = (x: any) => x && typeof x.category === 'string' && typeof x.det
 const isEvidenceSummary = (x: any) => x && typeof x.label === 'string' && typeof x.passed === 'boolean';
 
 /** 目标 / 任务 / 审批接口（v3.0 契约 7、9、11）。校验只在这里做一次；业务判断全部在 service。 */
-export function createDomainRouter(db: SqlDatabase, svc: DomainService): express.Router {
+export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatcher: Dispatcher): express.Router {
   const r = express.Router();
   const idemKey = (req: express.Request) => req.get('idempotency-key') ?? undefined;
 
@@ -69,6 +70,35 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService): express
       };
       c.done();
       return svc.decideSplit(req.params.id, input, LOCAL_USER);
+    })
+  );
+
+  r.post(
+    '/api/v1/goals/:id/dispatch',
+    handleAsync(async (req) => {
+      const b = body(req);
+      const c = new Checker(b);
+      const willExecuteCommand = c.bool('willExecuteCommand');
+      const commit = c.str('commit', { pattern: SHA_PATTERN });
+      const rawPriority = b.priority;
+      if (
+        rawPriority !== undefined &&
+        (typeof rawPriority !== 'number' || !Number.isInteger(rawPriority) || rawPriority < -10 || rawPriority > 10)
+      ) {
+        c.errors.push({ field: 'priority', rule: 'int:-10..10', message: 'priority 必须是 -10..10 的整数' });
+      }
+      const priority = typeof rawPriority === 'number' ? rawPriority : undefined;
+      c.done();
+      const goalId = req.params.id;
+      const precheck = await dispatcher.precheckGoal(goalId, { willExecuteCommand, commit, priority });
+      const { data, replayed } = runIdempotent(
+        db,
+        'POST /goals/:id/dispatch',
+        idemKey(req),
+        { goalId, willExecuteCommand, commit, priority },
+        () => dispatcher.startPrechecked(precheck, LOCAL_USER, { willExecuteCommand, commit, priority })
+      );
+      return { data, replayed };
     })
   );
 

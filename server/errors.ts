@@ -24,6 +24,8 @@ export const HTTP_STATUS_BY_CODE: Partial<Record<ApiStatusCode, number>> = {
   [ApiStatusCode.COMMIT_SHA_MISMATCH]: 409,
   [ApiStatusCode.REVISION_GAP]: 409,
   [ApiStatusCode.BUDGET_PAUSED]: 409,
+  [ApiStatusCode.DISPATCH_PRECHECK_FAILED]: 422,
+  [ApiStatusCode.CAPABILITY_GATE_FAILED]: 422,
   [ApiStatusCode.AGENT_UNAVAILABLE]: 422,
   [ApiStatusCode.INTERNAL_ERROR]: 500,
 };

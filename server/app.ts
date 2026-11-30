@@ -29,6 +29,7 @@ import { createEvidenceService } from './services/evidenceService';
 import { createCatalogService } from './services/catalogService';
 import { createSecretStore } from './services/secretStore';
 import { createRunService, type RunService } from './services/runService';
+import { createDispatcher, type Dispatcher } from './orchestrator/dispatcher';
 import { FakeAgentAdapter, type FakeScript } from './agents/fakeAgentAdapter';
 import { createAdapterFactory } from './agents/adapterFactory';
 import { createAdapterRegistry } from './agents/registry';
@@ -67,6 +68,7 @@ export interface CreatedApp {
   hub: EventHub;
   outbox: Outbox;
   worktrees: WorktreeService;
+  dispatcher: Dispatcher;
   removalScheduler: WorktreeRemovalScheduler;
   sqliteDriver: SqliteDriverName;
   stopPruneSchedule: () => void;
@@ -149,6 +151,11 @@ export function createApp(ctx: AppContext): CreatedApp {
     rootDir: ctx.worktreesRoot ?? path.join(config.dataDir, 'worktrees'),
     ...ctx.worktreeOptions,
   });
+  const adapterFactory = createAdapterFactory({
+    mode: config.adapterMode,
+    fakeOptions: ctx.fakeAdapter ?? {},
+    dataDir: config.dataDir,
+  });
   const runs = createRunService({
     db,
     slots,
@@ -156,11 +163,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     evidence,
     // demo 为内存种子数据（没有真实仓库），不启用 worktree 隔离
     worktrees: config.dataMode === 'real' ? worktrees : null,
-    adapterFactory: createAdapterFactory({
-      mode: config.adapterMode,
-      fakeOptions: ctx.fakeAdapter ?? {},
-      dataDir: config.dataDir,
-    }),
+    adapterFactory,
     queueTimeoutMs: () => settings.get().runQueueTimeoutMs,
   });
   if (config.dataMode === 'real') {
@@ -209,10 +212,19 @@ export function createApp(ctx: AppContext): CreatedApp {
   if (config.adapterMode === 'fake') {
     adapterRegistry.registerAdapter(new FakeAgentAdapter(ctx.fakeAdapter ?? {}));
   }
+  const dispatcher = createDispatcher({
+    db,
+    runs,
+    slots,
+    budget,
+    registry: adapterRegistry,
+    adapterFactory,
+    hub,
+  });
 
   // 领域接口先于 demo 旧接口挂载：同路径（POST /tasks、/approvals/:id/decision）由真实状态机处理
-  app.use(createDomainRouter(db, domain));
-  app.use(createM3Router({ db, evidence, catalog, budget, settings, runs, dataMode: config.dataMode }));
+  app.use(createDomainRouter(db, domain, dispatcher));
+  app.use(createM3Router({ db, evidence, catalog, budget, settings, runs, dispatcher, dataMode: config.dataMode }));
   app.use(createStreamRouter(hub, { heartbeatMs: ctx.stream?.heartbeatMs }));
   app.use(createAgentRouter({ registry: adapterRegistry }));
   if (config.dataMode === 'demo') {
@@ -251,7 +263,19 @@ export function createApp(ctx: AppContext): CreatedApp {
     return `${metaTag}\n${modeTag}\n${html}`;
   }
 
-  return { app, injectLocalTokenIntoHtml, runs, slots, hub, outbox, worktrees, removalScheduler, sqliteDriver: db.driver, stopPruneSchedule };
+  return {
+    app,
+    injectLocalTokenIntoHtml,
+    runs,
+    slots,
+    hub,
+    outbox,
+    worktrees,
+    dispatcher,
+    removalScheduler,
+    sqliteDriver: db.driver,
+    stopPruneSchedule,
+  };
 }
 
 /** 统一兜底错误处理，防止单次异常直接断开 TCP 连接或导致进程退出 */

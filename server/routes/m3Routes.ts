@@ -6,11 +6,12 @@ import type { BudgetService } from '../services/budgetService';
 import type { CatalogService } from '../services/catalogService';
 import type { EvidenceService } from '../services/evidenceService';
 import { runIdempotent } from '../services/idempotency';
+import type { Dispatcher } from '../orchestrator/dispatcher';
 import type { RunService } from '../services/runService';
 import type { SettingsService } from '../services/settingsService';
 import { Checker, body, queryStr, readExpectedVersion, readPageQuery } from '../validation';
 import { validationFailed } from '../errors';
-import { handle } from './handler';
+import { handle, handleAsync } from './handler';
 import { createInitialModelProviders, createRealModelProviders } from '../../src/data/agentCatalog';
 
 const ID_PATTERN = /^[A-Za-z0-9._:-]{1,80}$/;
@@ -29,6 +30,7 @@ export interface M3Deps {
   budget: BudgetService;
   settings: SettingsService;
   runs: RunService;
+  dispatcher: Dispatcher;
   dataMode: 'demo' | 'real';
 }
 
@@ -199,6 +201,11 @@ export function createM3Router(d: M3Deps): express.Router {
     })
   );
   r.post('/api/v1/runs/:id/terminate', handle((req) => d.runs.terminate(req.params.id, LOCAL_USER)));
+  r.post(
+    '/api/v1/runs/:id/cancel-queue',
+    handleAsync(async (req) => d.dispatcher.cancelQueued(req.params.id, LOCAL_USER))
+  );
+  r.post('/api/v1/runs/:id/promote', handle((req) => d.dispatcher.promoteQueued(req.params.id)));
 
   return r;
 }

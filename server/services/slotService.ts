@@ -71,6 +71,16 @@ export class SlotService {
     return true;
   }
 
+  /** 把排队中的申请提到队首；不影响已在运行的，id 不在队列里返回 false */
+  promote(id: string): boolean {
+    const index = this.queue.findIndex((w) => w.id === id);
+    if (index < 0) return false;
+    const [w] = this.queue.splice(index, 1);
+    this.queue.unshift(w);
+    this.pump();
+    return true;
+  }
+
   /** 上限调小后不会中断已在运行的任务，只影响后续放行 */
   pump() {
     const max = Math.max(1, Math.floor(this.limit()));
