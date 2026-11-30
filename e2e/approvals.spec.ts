@@ -353,29 +353,25 @@ test.describe('BE-326：运行触发审批 → 决策回传挂起 hooks', () => 
     }
   });
 
-  test('退回修改：deny + 意见 → 意见回传 Agent，运行继续并完成', async ({ page, request }) => {
+  test('退回修改：运行类审批单无退回入口，驳回被拒且运行保持待人工干预', async ({ page, request }) => {
     test.slow();
     const { ctx, project, run, approval } = await preparePendingRun(request, page, 'AC11-退回');
-    const comment = '请保留 dist 的构建产物';
     try {
       await openInbox(page);
       await page.getByRole('button').filter({ hasText: approval.title }).first().click();
-      await page.once('dialog', (d) => d.accept(comment));
-      await page.getByTestId('approval-return-btn').click();
+      await expect(page.getByTestId('approval-return-btn')).toHaveCount(0);
+      await expect(page.getByTestId('approval-return-unavailable')).toHaveText('运行类审批仅支持 批准 / 拒绝');
 
-      await expect.poll(async () => (await api(ctx, 'GET', `/api/v1/runs/${run.id}`)).status, { timeout: 15_000 }).toBe(
-        '已完成'
-      );
-      const decided = await api(ctx, 'GET', `/api/v1/approvals/${approval.id}`);
-      expect(decided.status).toBe('已驳回');
-      expect(decided.decisionComment).toBe(comment);
-      const runDetail = await api(ctx, 'GET', `/api/v1/runs/${run.id}`);
-      expect(
-        runDetail.events.some(
-          (e: any) =>
-            e.type === 'item.text.delta' && String(e.payload.text ?? '').includes(`已按审批意见调整：${comment}`)
-        )
-      ).toBe(true);
+      const returned = await raw(ctx, 'POST', `/api/v1/approvals/${approval.id}/decision`, {
+        decision: '驳回',
+        comment: '请保留 dist 的构建产物',
+        expectedVersion: approval.version,
+      });
+      expect(returned.status).toBe(409);
+      expect(returned.body.code).toBe(40003);
+
+      expect((await api(ctx, 'GET', `/api/v1/approvals/${approval.id}`)).status).toBe('待审批');
+      expect((await api(ctx, 'GET', `/api/v1/runs/${run.id}`)).status).toBe('待人工干预');
     } finally {
       await terminateIfActive(ctx, run.id);
       fs.rmSync(project.dir, { recursive: true, force: true });
