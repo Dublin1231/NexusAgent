@@ -16,6 +16,7 @@ import { newId, nowIso } from '../ids';
 import { createRunEventSink } from '../orchestrator/runEventSink';
 import { buildPrompt } from '../orchestrator/promptBuilder';
 import { evaluatePolicy, type PolicyAction, type PolicyDecision } from '../orchestrator/policyEngine';
+import { resolveExecutor } from '../orchestrator/executorResolver';
 import { ProcessTreeUnverifiedError } from '../process/errors';
 import { RunTimeoutTracker, type RunTimeoutOptions, type TimeoutClass } from '../process/timeouts';
 import type { WorktreeDto, WorktreeService } from '../worktree';
@@ -450,8 +451,8 @@ export function createRunService(deps: {
       const adapter = deps.adapterFactory();
       const task = db
         .prepare(
-          `SELECT t.id, t.goal_id, t.number, t.title, t.description,
-                  g.model AS goal_model, g.approval_mode AS goal_approval_mode,
+          `SELECT t.id, t.goal_id, t.number, t.title, t.description, t.owner_id,
+                  g.model AS goal_model, g.approval_mode AS goal_approval_mode, g.provider_id AS goal_provider_id,
                   p.id AS project_id, p.name AS project_name, p.directory_path, p.is_git
            FROM tasks t
            LEFT JOIN goals g ON g.id = t.goal_id
@@ -512,6 +513,12 @@ export function createRunService(deps: {
           charCount: promptResult.charCount,
         });
       }
+      const resolvedExecutor = resolveExecutor(
+        db,
+        { provider_id: task.goal_provider_id },
+        { owner_id: task.owner_id }
+      );
+      const permission = resolvedExecutor.issue ? '只读' : resolvedExecutor.executor?.permission ?? '只读';
       // Dispatcher 的零消耗校验读 process.env.ANTHROPIC_BASE_URL；会话创建必须收到同一个值，否则两边网关口径分叉
       const adapterEnv: Record<string, string> = {};
       if (process.env.ANTHROPIC_BASE_URL !== undefined) {
@@ -524,7 +531,7 @@ export function createRunService(deps: {
           prompt: promptResult.prompt,
           workdir,
           model: task.goal_model ?? undefined,
-          permission: '只读',
+          permission,
           willExecuteCommand,
         },
         env: adapterEnv,

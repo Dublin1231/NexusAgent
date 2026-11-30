@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AdapterFactory } from '../agents/adapterFactory';
 import { FakeAgentAdapter } from '../agents/fakeAgentAdapter';
+import { CodexCliAdapter } from '../agents/codex/codexAdapter';
 import { createAdapterRegistry, type AdapterRegistry } from '../agents/registry';
 import type {
   AgentAdapter,
@@ -142,6 +143,19 @@ function seedGoal(
     taskIds.push(taskId);
   }
   return { projectId, goalId, taskIds };
+}
+
+function seedExecutor(
+  db: SqlDatabase,
+  id: string,
+  permission: '只读' | '可写' | '需审批',
+  archived = false
+): void {
+  const now = '2026-11-30T00:00:00.000Z';
+  db.prepare(
+    `INSERT INTO executors (id, name, provider_id, model, role_tag, permission, version, created_at, updated_at, archived_at)
+     VALUES (?, ?, 'claude-code', 'm-stub', '', ?, 1, ?, ?, ?)`
+  ).run(id, id, permission, now, now, archived ? now : null);
 }
 
 function createRig(opts: {
@@ -446,5 +460,77 @@ test('POST /goals/:id/dispatch：42210 信封与 reasons 经 HTTP 路由返回',
     assert.equal(res.body.data.reasons[0].reason, 'not_git');
   } finally {
     await srv.close();
+  }
+});
+
+test('RunService：会话权限取自 executors.permission（可写/需审批）', async () => {
+  for (const permission of ['可写', '需审批'] as const) {
+    const adapter = new BlockingAdapter('claude-code');
+    const rig = createRig({
+      adapter,
+      detect: async () => ({ installed: true, loginState: 'detected' }),
+    });
+    try {
+      const executorId = permission === '可写' ? 'exec-writable' : 'exec-approval';
+      const { goalId } = seedGoal(rig.db, { providerId: 'claude-code', ownerId: executorId });
+      seedExecutor(rig.db, executorId, permission);
+
+      const out = await rig.dispatcher.dispatchGoal(goalId, ACTOR, { willExecuteCommand: false });
+      await waitUntil(() => adapter.createSessionCalls === 1, 'Claude 会话创建');
+      assert.equal(adapter.lastOpts?.task.permission, permission);
+
+      adapter.sessions.forEach((s) => s.complete());
+      await rig.runs.waitFor(out.runId!);
+    } finally {
+      await rig.close();
+    }
+  }
+});
+
+test('RunService：owner_id 为空/不存在/已归档时权限回退只读', async () => {
+  const cases = [
+    { label: 'owner_id 为空', ownerId: '' },
+    { label: '执行者不存在', ownerId: 'exec-missing' },
+    { label: '执行者已归档', ownerId: 'exec-archived', archived: true },
+  ] as const;
+
+  for (const item of cases) {
+    const adapter = new BlockingAdapter('claude-code');
+    const rig = createRig({
+      adapter,
+      detect: async () => ({ installed: true, loginState: 'detected' }),
+    });
+    try {
+      const { taskIds } = seedGoal(rig.db, { providerId: 'claude-code', ownerId: item.ownerId });
+      if ('archived' in item) seedExecutor(rig.db, item.ownerId, '可写', true);
+
+      const run = rig.runs.start({ taskId: taskIds[0], commit: 'abc1234' }, ACTOR);
+      await waitUntil(() => adapter.createSessionCalls === 1, `${item.label} 会话创建`);
+      assert.equal(adapter.lastOpts?.task.permission, '只读', item.label);
+
+      adapter.sessions.forEach((s) => s.complete());
+      await rig.runs.waitFor(run.id);
+    } finally {
+      await rig.close();
+    }
+  }
+});
+
+test('RunService：可写执行者交给 Codex 时门禁拦截，运行落为 failed 而非裸崩溃', async () => {
+  const adapter = new CodexCliAdapter({ platform: 'win32', baseEnv: process.env });
+  const rig = createRig({ adapter });
+  try {
+    const { taskIds } = seedGoal(rig.db, { providerId: 'codex-cli', ownerId: 'exec-codex-writable' });
+    seedExecutor(rig.db, 'exec-codex-writable', '可写');
+
+    const run = rig.runs.start({ taskId: taskIds[0], commit: 'abc1234' }, ACTOR);
+    await waitUntil(() => rig.runs.get(run.id).outcome !== null, 'Codex 门禁运行结束', 5000);
+
+    const done = rig.runs.get(run.id);
+    assert.equal(done.status, '已终止');
+    assert.equal(done.outcome, 'failed');
+    assert.match(done.failureReason ?? '', /42230/);
+  } finally {
+    await rig.close();
   }
 });

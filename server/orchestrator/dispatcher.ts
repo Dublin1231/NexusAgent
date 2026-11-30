@@ -12,6 +12,7 @@ import type { Actor } from '../services/actor';
 import type { BudgetService } from '../services/budgetService';
 import type { RunDto, RunService } from '../services/runService';
 import type { SlotService } from '../services/slotService';
+import { resolveExecutor } from './executorResolver';
 
 const DEFAULT_GATEWAY_URL = 'http://127.0.0.1:3425';
 const DEFAULT_DETECT_TIMEOUT_MS = 5_000;
@@ -154,13 +155,6 @@ interface TaskRow {
   dependencies_json: string;
 }
 
-interface ExecutorRow {
-  id: string;
-  provider_id: string;
-  permission: AgentTaskInput['permission'];
-  archived_at: string | null;
-}
-
 interface GoalDispatchState {
   goalId: string;
   actor: Actor;
@@ -172,19 +166,6 @@ interface GoalDispatchState {
   summary: DispatchPrecheckSummary;
   dispatched: DispatchRunItem[];
   issues: DispatchPrecheckIssue[];
-}
-
-const PROVIDER_ALIASES: Record<string, string> = {
-  codex: 'codex-cli',
-  'codex-cli': 'codex-cli',
-  claude: 'claude-code',
-  'claude-code': 'claude-code',
-  fake: 'fake',
-};
-
-function providerToAdapter(providerId: string | null | undefined): string | null {
-  if (!providerId) return null;
-  return PROVIDER_ALIASES[providerId.trim()] ?? null;
 }
 
 function inferWillExecuteCommand(
@@ -286,50 +267,6 @@ export function createDispatcher(deps: DispatcherDeps) {
         .get(taskId)
     );
 
-  function resolveExecutor(goal: GoalRow, task: TaskRow): {
-    executor: ExecutorRow | null;
-    providerId: string | null;
-    issue: DispatchPrecheckIssue | null;
-  } {
-    const owner = task.owner_id?.trim() ?? '';
-    if (!owner) {
-      return { executor: null, providerId: goal.provider_id || null, issue: null };
-    }
-    const executor = deps.db
-      .prepare('SELECT id, provider_id, permission, archived_at FROM executors WHERE id = ?')
-      .get<ExecutorRow>(owner);
-    if (executor) {
-      if (executor.archived_at) {
-        return {
-          executor,
-          providerId: executor.provider_id,
-          issue: {
-            reason: 'executor_disabled',
-            message: `执行者 ${owner} 已归档，不能派发`,
-            details: { executorId: owner },
-          },
-        };
-      }
-      return { executor, providerId: executor.provider_id, issue: null };
-    }
-    if (/^exec[-_]/i.test(owner)) {
-      return {
-        executor: null,
-        providerId: null,
-        issue: {
-          reason: 'executor_disabled',
-          message: `任务绑定的执行者不存在：${owner}`,
-          details: { executorId: owner },
-        },
-      };
-    }
-    // owner_id 也用于人工指派，只有匹配模型来源别名时才当作派发执行者
-    if (providerToAdapter(owner)) {
-      return { executor: null, providerId: owner, issue: null };
-    }
-    return { executor: null, providerId: goal.provider_id || null, issue: null };
-  }
-
   function resolveAdapterId(): string | null {
     if (!deps.adapterFactory) return null;
     const active = deps.adapterFactory();
@@ -382,7 +319,7 @@ export function createDispatcher(deps: DispatcherDeps) {
       });
     }
 
-    const resolved = resolveExecutor(goal, task);
+    const resolved = resolveExecutor(deps.db, goal, task);
     if (resolved.issue) issues.push(resolved.issue);
     const adapterId = resolveAdapterId();
     const permission = resolved.executor?.permission ?? '只读';
