@@ -31,7 +31,12 @@ const APPROVAL_TRANSITIONS: Readonly<Record<ApprovalStatus, Partial<Record<Appro
   已拒绝: {},
 };
 
-export function nextApprovalStatus(from: ApprovalStatus, action: ApprovalAction): ApprovalStatus | undefined {
+export function nextApprovalStatus(
+  from: ApprovalStatus,
+  action: ApprovalAction,
+  opts: { runBound?: boolean } = {}
+): ApprovalStatus | undefined {
+  if (opts.runBound && action === '驳回') return undefined;
   return APPROVAL_TRANSITIONS[from]?.[action];
 }
 

@@ -567,6 +567,8 @@ export interface ApprovalItem {
   id: string;
   goalId?: string;
   taskId?: string;
+  /** 运行类审批单绑定的运行 id；用户创建的审批单无此值 */
+  runId?: string | null;
   title: string;
   type: '敏感发布' | '批量删除' | '外部通知' | '高危脚本';
   requester: string;
