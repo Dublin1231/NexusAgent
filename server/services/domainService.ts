@@ -150,6 +150,7 @@ interface ApprovalRow {
   id: string;
   goal_id: string | null;
   task_id: string | null;
+  run_id: string | null;
   title: string;
   type: ApprovalItem['type'];
   requester_actor_type: string;
@@ -189,6 +190,7 @@ function approvalRowToDto(r: ApprovalRow): ApprovalDto {
     reason: r.reason,
     validityNote: r.validity_note,
     commitHash: r.commit_hash,
+    runId: r.run_id ?? null,
     revision: Number(r.revision),
     version: Number(r.version),
     decisionComment: r.decision_comment,
@@ -718,7 +720,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           const owner = getTaskRow(a.task_id).owner_id;
           if (owner && owner === actor.id) throw forbidden('任务执行者不能审批自己的任务');
         }
-        const next = nextApprovalStatus(a.status, input.decision);
+        const next = nextApprovalStatus(a.status, input.decision, { runBound: Boolean(a.run_id) });
         if (!next) throw invalidTransition('审批单', a.status, input.decision);
         if (Number(a.version) !== input.expectedVersion) throw versionConflict('审批单', input.expectedVersion, Number(a.version));
         if (input.commitHash && input.commitHash !== a.commit_hash) {
@@ -747,6 +749,12 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
       if (actor.type !== 'USER') throw forbidden('审批单只能由用户重新提交');
       return db.transaction(() => {
         const a = getApprovalRow(id);
+        if (a.run_id) {
+          throw new DomainError(
+            ApiStatusCode.INVALID_STATE_TRANSITION,
+            '运行类审批单不支持重新提交（历史已驳回数据同样不适用）'
+          );
+        }
         if (a.requester_id !== actor.id) throw forbidden('只有发起人可以重新提交');
         const next = nextApprovalStatus(a.status, '重新提交');
         if (!next) throw invalidTransition('审批单', a.status, '待审批');

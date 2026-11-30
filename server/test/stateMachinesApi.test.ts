@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import { startTestServer, makeTempDir, removeTempDirWithRetry, type TestServer } from './helpers';
 import { openDatabase } from '../db/driver';
+import type { SqlDatabase } from '../db/driver';
 import type { SqliteDriverPreference } from '../config';
 import { runMigrations } from '../db/migrate';
 import { createDomainService } from '../services/domainService';
 import { LOCAL_USER, type Actor } from '../services/actor';
 import { DomainError } from '../errors';
+import { nextApprovalStatus } from '../services/stateMachines';
 
 const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
 const SHA = 'a1b2c3d';
@@ -185,4 +187,106 @@ test('审批 actor：AGENT / SYSTEM 不能创建、决策或重新提交', () =>
   } finally {
     db.close();
   }
+});
+
+function assertCode(fn: () => unknown, code: number, label: string) {
+  assert.throws(fn, (err: unknown) => {
+    assert.ok(err instanceof DomainError, label);
+    assert.equal(err.code, code, label);
+    return true;
+  });
+}
+
+function withMemoryDomain(fn: (db: SqlDatabase) => void) {
+  const pref = (process.env.NEXUS_SQLITE_DRIVER || 'auto') as SqliteDriverPreference;
+  const db = openDatabase(':memory:', pref);
+  try {
+    runMigrations(db);
+    fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+function seedRunBoundApproval(db: SqlDatabase, status: '待审批' | '已驳回' = '待审批', version = 1) {
+  const now = '2026-11-30T00:00:00.000Z';
+  db.prepare(
+    `INSERT INTO tasks (id, number, title, status, branch, created_at, updated_at)
+     VALUES ('t-run', '1.', '运行任务', '进行中', 'nexus/t-run', ?, ?)`
+  ).run(now, now);
+  db.prepare(
+    `INSERT INTO runs (id, task_id, adapter_id, status, commit_ref, queued_at, started_at, created_at, updated_at)
+     VALUES ('r-run', 't-run', 'codex-cli', '运行中', ?, ?, ?, ?, ?)`
+  ).run(SHA, now, now, now, now);
+  db.prepare(
+    `INSERT INTO approvals (id, task_id, run_id, title, type, requester_actor_type, requester_id, requester_name,
+       status, action_summary, commit_hash, version, created_at, updated_at)
+     VALUES ('ap-run', 't-run', 'r-run', '运行权限请求', '高危脚本', 'AGENT', 'agent-run', 'Agent Run', ?, '执行 rm -rf', ?, ?, ?, ?)`
+  ).run(status, SHA, version, now, now);
+  return createDomainService(db);
+}
+
+test('审批运行类单：驳回被拒、状态与版本不变、DTO 暴露 runId', () => {
+  withMemoryDomain((db) => {
+    const svc = seedRunBoundApproval(db);
+    const before = svc.getApproval('ap-run');
+    assert.equal(before.status, '待审批');
+    assert.equal(before.runId, 'r-run');
+
+    assertCode(
+      () => svc.decideApproval('ap-run', { decision: '驳回', comment: '退回', expectedVersion: 1 }, LOCAL_USER),
+      40003,
+      '运行类审批单不能驳回'
+    );
+
+    const after = svc.getApproval('ap-run');
+    assert.equal(after.status, '待审批');
+    assert.equal(after.version, 1);
+    assert.equal(after.decisionComment, null);
+  });
+});
+
+test('审批用户单：驳回 → 重新提交完整往返，runId 为 null', () => {
+  withMemoryDomain((db) => {
+    const svc = createDomainService(db);
+    const created = svc.createApproval(
+      { title: '用户审批往返', type: '敏感发布', actionSummary: '合并到 main', commitHash: SHA },
+      LOCAL_USER
+    );
+    assert.equal(created.runId, null);
+
+    const rejected = svc.decideApproval(created.id, { decision: '驳回', comment: '补测试', expectedVersion: 1 }, LOCAL_USER);
+    assert.equal(rejected.status, '已驳回');
+    assert.equal(rejected.version, 2);
+    assert.equal(rejected.revision, 1);
+
+    const resubmitted = svc.resubmitApproval(created.id, { expectedVersion: 2 }, LOCAL_USER);
+    assert.equal(resubmitted.status, '待审批');
+    assert.equal(resubmitted.version, 3);
+    assert.equal(resubmitted.revision, 2);
+    assert.equal(resubmitted.decisionComment, null);
+    assert.equal(resubmitted.decidedBy, null);
+  });
+});
+
+test('审批历史脏数据：运行类单已是已驳回时重新提交被拒且状态不变', () => {
+  withMemoryDomain((db) => {
+    const svc = seedRunBoundApproval(db, '已驳回', 2);
+    assert.equal(svc.getApproval('ap-run').runId, 'r-run');
+
+    assertCode(
+      () => svc.resubmitApproval('ap-run', { expectedVersion: 2 }, LOCAL_USER),
+      40003,
+      '运行类审批单不能重新提交'
+    );
+
+    const after = svc.getApproval('ap-run');
+    assert.equal(after.status, '已驳回');
+    assert.equal(after.version, 2);
+  });
+});
+
+test('状态机：runBound 时待审批不能驳回，非 runBound 保持原行为', () => {
+  assert.equal(nextApprovalStatus('待审批', '驳回', { runBound: true }), undefined);
+  assert.equal(nextApprovalStatus('待审批', '驳回', { runBound: false }), '已驳回');
 });
