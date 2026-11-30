@@ -25,8 +25,13 @@ import {
 } from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { buildInboxSummary, selectPendingDecisionItems } from '../../utils/soloCompanyHelpers';
+import type { ApprovalItem } from '../../types/platform';
 
 type InboxFilterTab = 'all' | 'approval' | 'run' | 'task' | 'draft';
+
+/** 运行类审批单（绑定了运行 id）：后端不允许驳回/重新提交 */
+const isRunBoundApproval = (approval: Pick<ApprovalItem, 'runId'> | null | undefined): boolean =>
+  !!approval && 'runId' in approval && Boolean(approval.runId);
 
 interface UnifiedDecisionItem {
   uid: string;
@@ -116,7 +121,10 @@ export const InboxModule: React.FC = () => {
     }));
   }, [summary]);
 
-  const returnedApprovals = useMemo(() => approvals.filter((a) => a.status === '已驳回'), [approvals]);
+  const returnedApprovals = useMemo(
+    () => approvals.filter((a) => a.status === '已驳回' && !isRunBoundApproval(a)),
+    [approvals]
+  );
 
   const filteredItems = useMemo(() => {
     if (filterTab === 'all') return allItems;
@@ -136,8 +144,7 @@ export const InboxModule: React.FC = () => {
       ? approvals.find((a) => a.id === activeItem.rawId)
       : undefined;
   // runId 由 fix/approval-resubmit-guard 引入；演示数据与后端合并前均可能没有该字段
-  const isRunBoundApproval =
-    !!selectedApproval && 'runId' in selectedApproval && Boolean(selectedApproval.runId);
+  const selectedIsRunBoundApproval = isRunBoundApproval(selectedApproval);
   const selectedRun =
     activeItem?.category === 'run'
       ? runs.find((r) => r.id === activeItem.rawId)
@@ -424,7 +431,7 @@ export const InboxModule: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      {isRunBoundApproval ? (
+                      {selectedIsRunBoundApproval ? (
                         <span
                           data-testid="approval-return-unavailable"
                           className="text-[11.5px] text-[var(--color-text-secondary)]"
