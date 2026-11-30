@@ -135,6 +135,7 @@ for (const driver of drivers) {
       'cost_rmb',
       'usage_source',
       'cwd',
+      'will_execute_command',
     ]) {
       assert.ok(colNames('runs').includes(col), `runs 缺少 ${col}`);
     }
@@ -464,7 +465,7 @@ for (const driver of drivers) {
     }
   });
 
-  test(`[${driver}] 010 → 011 升级：runs/goal_messages 重建不丢数据、索引触发器外键一致、允许 interrupted/start_failed/system`, async () => {
+  test(`[${driver}] 010 → 最新升级：runs/goal_messages 重建不丢数据、索引触发器外键一致、允许 interrupted/start_failed/system`, async () => {
     const dir = makeTempDir('nexus-mig-011-');
     try {
       const file = path.join(dir, 'upgrade-011.db');
@@ -534,7 +535,7 @@ for (const driver of drivers) {
       const dbUp = openDatabase(file, driver);
       const upgraded = runMigrations(dbUp);
       assert.deepEqual(upgraded.skipped, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-      assert.deepEqual(upgraded.applied, [11]);
+      assert.deepEqual(upgraded.applied, ALL_VERSIONS.filter((v) => v > 10));
 
       assert.equal(Number(dbUp.prepare('PRAGMA foreign_keys').get<{ foreign_keys: number }>()?.foreign_keys), 1);
       assert.deepEqual(dbUp.prepare('PRAGMA foreign_key_check').all(), []);
@@ -623,6 +624,7 @@ for (const driver of drivers) {
           cost_rmb: 0.05,
           usage_source: 'agent_event',
           cwd: null,
+          will_execute_command: null,
         }
       );
       assert.equal(runRows[1].id, 'r2');
@@ -675,6 +677,88 @@ for (const driver of drivers) {
           .prepare(
             `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, outcome, commit_ref, queued_at, created_at, updated_at)
              VALUES ('r-bad', 't1', 'g1', 'claude-code', '已终止', 'unknown_outcome', 'abc123', ?, ?, ?)`
+          )
+          .run(now, now, now)
+      );
+      dbUp.close();
+    } finally {
+      await removeTempDirWithRetry(dir, 'migrate.test');
+    }
+  });
+
+  test(`[${driver}] 011 → 012 升级：runs 增加 will_execute_command 可空布尔列，旧行保留且非法值被拒绝`, async () => {
+    const dir = makeTempDir('nexus-mig-012-');
+    try {
+      const file = path.join(dir, 'upgrade-012.db');
+      const db = openDatabase(file, driver);
+      const allMigrations = loadMigrations();
+      const upTo11 = allMigrations.filter((m) => m.version <= 11);
+      assert.deepEqual(runMigrations(db, upTo11).applied, upTo11.map((m) => m.version));
+
+      const now = '2026-11-30T10:00:00.000Z';
+      db.prepare(
+        `INSERT INTO projects (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit, created_at, updated_at)
+         VALUES ('p1', 'demo', '/repo', 1, 'main', 'abc123', 'main', 'abc123', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status, goal_kind, created_at, updated_at)
+         VALUES ('g1', 'p1', '目标1', '做点事', 'single', 'codex-cli', 'gpt-5.3-codex', 'single', 'codex-cli', 'idle', 'single', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO tasks (id, goal_id, project_id, number, title, status, branch, created_at, updated_at)
+         VALUES ('t1', 'g1', 'p1', '1.', '任务1', '待开始', 'nexus/t1', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, created_at, updated_at)
+         VALUES ('r-old', 't1', 'g1', 'codex-cli', '等待中', 'abc123', ?, ?, ?)`
+      ).run(now, now, now);
+      db.close();
+
+      const dbUp = openDatabase(file, driver);
+      const upgraded = runMigrations(dbUp);
+      assert.deepEqual(upgraded.skipped, upTo11.map((m) => m.version));
+      assert.deepEqual(upgraded.applied, [12]);
+
+      const col = dbUp
+        .prepare('PRAGMA table_info(runs)')
+        .all<{ name: string; type: string; notnull: number; dflt_value: string | null }>()
+        .find((c) => c.name === 'will_execute_command');
+      assert.ok(col, 'runs 缺少 will_execute_command');
+      assert.equal(col.type, 'INTEGER');
+      assert.equal(Number(col.notnull), 0);
+      assert.equal(col.dflt_value, null);
+
+      // 升级前的旧运行没有该值，保持 NULL（不伪造 false）
+      assert.equal(
+        dbUp.prepare("SELECT will_execute_command FROM runs WHERE id = 'r-old'").get<any>()?.will_execute_command,
+        null
+      );
+
+      dbUp
+        .prepare(
+          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, created_at, updated_at, will_execute_command)
+           VALUES ('r-true', 't1', 'g1', 'codex-cli', '等待中', 'abc123', ?, ?, ?, 1)`
+        )
+        .run(now, now, now);
+      dbUp
+        .prepare(
+          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, created_at, updated_at, will_execute_command)
+           VALUES ('r-false', 't1', 'g1', 'codex-cli', '等待中', 'abc123', ?, ?, ?, 0)`
+        )
+        .run(now, now, now);
+      assert.equal(
+        Number(dbUp.prepare("SELECT will_execute_command FROM runs WHERE id = 'r-true'").get<any>()?.will_execute_command),
+        1
+      );
+      assert.equal(
+        Number(dbUp.prepare("SELECT will_execute_command FROM runs WHERE id = 'r-false'").get<any>()?.will_execute_command),
+        0
+      );
+      assert.throws(() =>
+        dbUp
+          .prepare(
+            `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, created_at, updated_at, will_execute_command)
+             VALUES ('r-bad', 't1', 'g1', 'codex-cli', '等待中', 'abc123', ?, ?, ?, 2)`
           )
           .run(now, now, now)
       );

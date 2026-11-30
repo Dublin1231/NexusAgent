@@ -88,8 +88,8 @@ test(
           workdir: worktreeDir,
           model: TARGET_MODEL,
           permission: '只读',
+          willExecuteCommand: false,
         },
-        willExecuteCommand: false,
         env: {},
         hooks: {
           onPermissionRequest: async (req): Promise<PermissionDecision> => {
@@ -186,8 +186,8 @@ test(
           workdir: worktreeDir,
           model: TARGET_MODEL,
           permission: '需审批',
+          willExecuteCommand: false,
         },
-        willExecuteCommand: false,
         allowManagedFileWriteOnly: true,
         commandWhitelist: {
           fileWriteOnly: true,

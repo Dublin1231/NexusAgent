@@ -69,11 +69,6 @@ export interface CodexCommandWhitelistOptions {
 
 export interface CodexStartOptions extends AgentStartOptions {
   /**
-   * 显式声明任务是否会执行一般命令（如 npm test / 构建脚本等）。
-   * 未传时：permission 为「可写」或「需审批」默认视为 true；「只读」默认视为 false。
-   */
-  willExecuteCommand?: boolean;
-  /**
    * S1 过渡期仅用于「单纯写文件」受限探针（关闭一般命令执行，仅允许 worktree 内文件写/fileChange）。
    */
   allowManagedFileWriteOnly?: boolean;
@@ -1552,10 +1547,8 @@ export class CodexCliAdapter implements AgentAdapter {
     const capStatus = this.loadLiveCapabilities();
 
     // 1. S1 运行时能力门禁二次确认（不止提示词层面，代码层面直接 fail closed）
-    const requiresCommandExecution =
-      opts.willExecuteCommand === true ||
-      ((opts.task.permission === '可写' || opts.task.permission === '需审批') &&
-        opts.willExecuteCommand !== false);
+    // 门禁只认 Dispatcher 持久化后传入的同一个值，不再由 permission 自行推导
+    const requiresCommandExecution = opts.task.willExecuteCommand === true;
 
     if (requiresCommandExecution && capStatus.processTreeKill.status !== 'verified') {
       throw new CodexCapabilityGateError(
@@ -1565,7 +1558,7 @@ export class CodexCliAdapter implements AgentAdapter {
     }
 
     if (opts.task.permission === '可写' || opts.task.permission === '需审批') {
-      if (opts.allowManagedFileWriteOnly && opts.willExecuteCommand === false) {
+      if (opts.allowManagedFileWriteOnly && opts.task.willExecuteCommand === false) {
         if (capStatus.approvalControl.status !== 'verified') {
           throw new CodexCapabilityGateError(
             `能力门禁拦截（42230）：Codex approvalControl=${capStatus.approvalControl.status}，拒绝创建受限文件写入会话`,
@@ -1789,7 +1782,7 @@ export class CodexCliAdapter implements AgentAdapter {
       hooks: opts.hooks,
       workdir: opts.task.workdir,
       approvalMode: opts.approvalMode ?? 'on_request',
-      willExecuteCommand: opts.willExecuteCommand === true,
+      willExecuteCommand: opts.task.willExecuteCommand === true,
       commandWhitelist: opts.commandWhitelist,
       platform,
       rpcTimeoutMs: this.opts.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,

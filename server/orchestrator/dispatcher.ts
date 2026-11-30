@@ -532,6 +532,7 @@ export function createDispatcher(deps: DispatcherDeps) {
         taskId: task.id,
         commit: commitFor(goal, state.options),
         priority: state.options.priority,
+        willExecuteCommand: summary.executor.willExecuteCommand,
       },
       state.actor
     );
