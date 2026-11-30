@@ -53,6 +53,33 @@ test('槽位：排队可取消、可超时；上限读取实时设置', async ()
   [first, y, z].forEach((l) => l.release());
 });
 
+test('槽位：promote 把排队项移到队首；不在队列或已在运行时返回 false', async () => {
+  const slots = new SlotService(() => 1);
+  const running = await slots.acquire('running');
+  const order: string[] = [];
+  const queued = ['low', 'mid', 'high'].map((id) => slots.acquire(id).then((l) => (order.push(id), l)));
+  assert.deepEqual(slots.queuedIds, ['low', 'mid', 'high']);
+  assert.equal(slots.promote('high'), true);
+  assert.deepEqual(slots.queuedIds, ['high', 'low', 'mid']);
+  assert.equal(slots.promote('high'), true, '已在队首仍返回 true');
+  assert.deepEqual(slots.queuedIds, ['high', 'low', 'mid']);
+  assert.equal(slots.promote('missing'), false);
+  assert.equal(slots.promote('running'), false, '已在运行时不在队列里');
+  running.release();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['high']);
+  const high = await queued[2];
+  high.release();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['high', 'low']);
+  const low = await queued[0];
+  low.release();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(order, ['high', 'low', 'mid']);
+  const mid = await queued[1];
+  mid.release();
+});
+
 // ---------------------------------------------------------------- 预算
 test('预算：未设置不拦截；80% 预警；100% 暂停', () => {
   assert.deepEqual(budgetLevel(999, null), { level: 'unset', ratio: null });
