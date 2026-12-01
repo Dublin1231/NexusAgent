@@ -325,7 +325,7 @@ curl.exe -s -X POST -H "content-type: application/json" -H $H -H "idempotency-ke
 - 预算 80% 预警 / 100% 硬停 / `null` 不拦截：已实现；拦截创建目标、创建任务、接受拆分、启动运行。
 - real 模型来源不返回演示账号/登录态/固定端口/演示厂商：已实现；订阅来源 `models` 仍是静态目录，前端标注“未验证模型名”。
 - 真实 Agent 适配器、worktree、Job Object、运行超时：未实现（见第九节）。
-- 预算实际用量累计（网关 token + 价格表）：未实现；当前 `budgetService.recordUsage()` 没有调用方。
+- 预算实际用量累计（网关 token + 价格表）：运行事件侧已接入（BE-327，2026-12-01：`runService.emitUsage` 调 `usageService.recordUsage()`，并累加 `runs` 汇总列）；网关侧 token 采集与真实价格表仍未接入，内置 6 条价格为占位值。
 
 ---
 
@@ -420,13 +420,13 @@ curl.exe -s -N --max-time 3 -H $H `
 
 ### 4. 预算
 
-**结论：80% / 100% / null 与 DOMAIN_MODEL §7 一致；实际用量累计未实现。**
+**结论：80% / 100% / null 与 DOMAIN_MODEL §7 一致；实际用量累计已接入运行事件侧（BE-327），网关侧采集仍未接入。**
 
 - 阈值：`server/services/budgetService.ts`；`null / <=0 / 非有限数` 返回 `unset`，不告警不暂停。
 - 100% 拦截创建目标、接受拆分并创建任务、创建任务、启动运行，返回 `40904`。
 - 测试：`server/test/units.test.ts` 覆盖 null / 80% / 100% / 本机时区切日；`server/test/m3Api.test.ts` 覆盖未设置不拦截、80% 预警不拦截、100% 拦截、修改预算解除。
 - real 前端顶栏/设置页读取 `GET /api/v1/budget`，`null` 显示“未设置预算”；demo 仍本地 `18.4/null`。
-- 未实现：`budgetService.recordUsage()` 无调用方；没有网关 token/价格表累计；发送消息/运行指令后端接口不存在，因此没有对应拦截点。
+- 已实现（BE-327，2026-12-01）：运行事件（`run.usage`）经 `emitUsage` 写入 `usage_records` 并累加 `runs` 的 `input_tokens/output_tokens/cost_rmb/usage_source`；仍未接入：网关 token 采集、真实价格表（内置价为占位值）。发送消息/运行指令后端接口不存在，因此没有对应拦截点。
 
 ### 5. 密钥
 
@@ -514,7 +514,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 2. **Worktree 生命周期**：创建、清理、未提交改动保护、手动清理入口均未实现；只有 `worktreeMaxParallel` 设置和槽位服务。
 3. **Windows 进程树终止 / Job Object**：未实现；运行终止只改数据库状态并调用适配器 `stop()`。
 4. **运行超时执行**：OQ-03 的 chat/coding/long 超时只写进 `settingsService` 默认值，没有执行器读取或计时。
-5. **预算实际用量累计**：`budgetService.recordUsage()` 无调用方；没有网关 token/价格表接入；测试直接插 `usage_records`。
+5. **预算用量的网关侧采集**：运行事件侧已接入（BE-327，2026-12-01）；网关 token 采集与真实价格表未接入，内置 6 条价格为占位值，需人工核实替换。
 6. **发送消息 / 运行指令拦截**：没有 `/api/v1/conversations/:id/messages`（real）或 `/runs/:id/steer` 后端实现；预算只拦截目标/任务/运行创建。
 7. **Goal threadStatus 自动转换**：running / pending_approval / idle 的自动推进未实现。
 8. **Run 暂停/恢复/待人工干预/steer**：未实现；Run 只有排队、运行、完成、终止路径。
