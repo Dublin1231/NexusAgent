@@ -63,37 +63,6 @@ export function createBudgetService(db: SqlDatabase, settings: SettingsService, 
       settings.set('dailyBudgetRmb', value);
       return this.status();
     },
-    recordUsage(input: {
-      id: string;
-      runId?: string | null;
-      projectId?: string | null;
-      providerId?: string | null;
-      model?: string | null;
-      inputTokens?: number | null;
-      outputTokens?: number | null;
-      totalTokens?: number | null;
-      costRmb?: number | null;
-      source: 'gateway' | 'estimate';
-    }) {
-      const at = now();
-      db.prepare(
-        `INSERT INTO usage_records (id, run_id, project_id, provider_id, model, input_tokens, output_tokens, total_tokens, cost_rmb, source, local_date, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        input.id,
-        input.runId ?? null,
-        input.projectId ?? null,
-        input.providerId ?? null,
-        input.model ?? null,
-        input.inputTokens ?? null,
-        input.outputTokens ?? null,
-        input.totalTokens ?? null,
-        input.costRmb ?? null,
-        input.source,
-        localDateOf(at, opts.timeZone),
-        at.toISOString()
-      );
-    },
   };
 }
 

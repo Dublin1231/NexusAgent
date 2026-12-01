@@ -24,6 +24,7 @@ import { seedDemoDatabase, upsertDemoProject } from './db/demoSeed';
 import { createM3Router } from './routes/m3Routes';
 import { createSettingsService } from './services/settingsService';
 import { createBudgetService } from './services/budgetService';
+import { createUsageService, seedBuiltinPricing } from './services/usageService';
 import { SlotService } from './services/slotService';
 import { createEvidenceService } from './services/evidenceService';
 import { createCatalogService } from './services/catalogService';
@@ -142,6 +143,7 @@ export function createApp(ctx: AppContext): CreatedApp {
   const outbox = createOutbox(db, hub);
   const settings = createSettingsService(db);
   const budget = createBudgetService(db, settings);
+  const usage = createUsageService(db);
   const domain = createDomainService(db, { assertBudget: (a) => budget.assertNotPaused(a) });
   const evidence = createEvidenceService(db);
   const catalog = createCatalogService(db, createSecretStore(config.dataMode === 'real' ? config.dataDir : null));
@@ -161,6 +163,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     slots,
     budget,
     evidence,
+    usage,
     // demo 为内存种子数据（没有真实仓库），不启用 worktree 隔离
     worktrees: config.dataMode === 'real' ? worktrees : null,
     adapterFactory,
@@ -205,6 +208,8 @@ export function createApp(ctx: AppContext): CreatedApp {
     });
   }
 
+  seedBuiltinPricing(db);
+
   const removalScheduler = new WorktreeRemovalScheduler({ service: worktrees });
   const stopPruneSchedule = startPruneSchedule(hub);
 
@@ -224,7 +229,9 @@ export function createApp(ctx: AppContext): CreatedApp {
 
   // 领域接口先于 demo 旧接口挂载：同路径（POST /tasks、/approvals/:id/decision）由真实状态机处理
   app.use(createDomainRouter(db, domain, dispatcher));
-  app.use(createM3Router({ db, evidence, catalog, budget, settings, runs, dispatcher, dataMode: config.dataMode }));
+  app.use(
+    createM3Router({ db, evidence, catalog, budget, settings, usage, runs, dispatcher, dataMode: config.dataMode })
+  );
   app.use(createStreamRouter(hub, { heartbeatMs: ctx.stream?.heartbeatMs }));
   app.use(createAgentRouter({ registry: adapterRegistry }));
   if (config.dataMode === 'demo') {

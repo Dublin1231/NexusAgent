@@ -9,6 +9,7 @@ import { runIdempotent } from '../services/idempotency';
 import type { Dispatcher } from '../orchestrator/dispatcher';
 import type { RunService } from '../services/runService';
 import type { SettingsService } from '../services/settingsService';
+import type { UsageService } from '../services/usageService';
 import { Checker, body, queryStr, readExpectedVersion, readPageQuery } from '../validation';
 import { validationFailed } from '../errors';
 import { handle, handleAsync } from './handler';
@@ -29,6 +30,7 @@ export interface M3Deps {
   catalog: CatalogService;
   budget: BudgetService;
   settings: SettingsService;
+  usage: UsageService;
   runs: RunService;
   dispatcher: Dispatcher;
   dataMode: 'demo' | 'real';
@@ -160,6 +162,8 @@ export function createM3Router(d: M3Deps): express.Router {
 
   // ---------------- budget ----------------
   r.get('/api/v1/budget', handle(() => d.budget.status()));
+  // TASKS.md BE-327 原文把 /budget/today 列为独立交付项；语义与上面相同（localDateOf 当天）
+  r.get('/api/v1/budget/today', handle(() => d.budget.status()));
   r.put(
     '/api/v1/budget',
     handle((req) => {
@@ -168,6 +172,45 @@ export function createM3Router(d: M3Deps): express.Router {
         throw validationFailed([{ field: 'dailyBudgetRmb', rule: 'positive|null', message: 'dailyBudgetRmb 必须是正数或 null（未设置）' }]);
       }
       return d.budget.setDailyBudget(raw as number | null);
+    })
+  );
+
+  // ---------------- pricing ----------------
+  r.get('/api/v1/pricing', handle(() => ({ items: d.usage.listPricing() })));
+  r.put(
+    '/api/v1/pricing',
+    handle((req) => {
+      const b = body(req);
+      const modelPattern = typeof b.modelPattern === 'string' ? b.modelPattern.trim() : '';
+      const vendorId = typeof b.vendorId === 'string' && b.vendorId.trim() ? b.vendorId.trim() : null;
+      const input = b.inputPerMtokRmb;
+      const output = b.outputPerMtokRmb;
+      const cached = b.cachedInputPerMtokRmb;
+      const errors = [];
+      if (!modelPattern || modelPattern.length > 200) {
+        errors.push({ field: 'modelPattern', rule: 'required|max:200', message: 'modelPattern 必须为 1-200 个字符' });
+      }
+      if (typeof input !== 'number' || !Number.isFinite(input) || input <= 0) {
+        errors.push({ field: 'inputPerMtokRmb', rule: 'positive', message: 'inputPerMtokRmb 必须是正数' });
+      }
+      if (typeof output !== 'number' || !Number.isFinite(output) || output <= 0) {
+        errors.push({ field: 'outputPerMtokRmb', rule: 'positive', message: 'outputPerMtokRmb 必须是正数' });
+      }
+      if (
+        cached !== undefined &&
+        cached !== null &&
+        (typeof cached !== 'number' || !Number.isFinite(cached) || cached <= 0)
+      ) {
+        errors.push({ field: 'cachedInputPerMtokRmb', rule: 'positive|null', message: 'cachedInputPerMtokRmb 必须是正数或 null' });
+      }
+      if (errors.length) throw validationFailed(errors);
+      return d.usage.upsertUserPrice({
+        modelPattern,
+        vendorId,
+        inputPerMtokRmb: input as number,
+        cachedInputPerMtokRmb: (cached as number | null | undefined) ?? null,
+        outputPerMtokRmb: output as number,
+      });
     })
   );
 

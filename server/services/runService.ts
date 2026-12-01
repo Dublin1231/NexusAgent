@@ -13,7 +13,7 @@ import { appendStateEvent, redactPayload, redactText } from '../events/stateEven
 import { DomainError, notFound } from '../errors';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { newId, nowIso } from '../ids';
-import { createRunEventSink } from '../orchestrator/runEventSink';
+import { createRunEventSink, type ProjectedRunUsage } from '../orchestrator/runEventSink';
 import { buildPrompt } from '../orchestrator/promptBuilder';
 import { evaluatePolicy, type PolicyAction, type PolicyDecision } from '../orchestrator/policyEngine';
 import { resolveExecutor } from '../orchestrator/executorResolver';
@@ -24,6 +24,7 @@ import type { Actor } from './actor';
 import type { BudgetService } from './budgetService';
 import type { EvidenceService } from './evidenceService';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
+import { USAGE_SOURCES, type UsageService, type UsageSource } from './usageService';
 
 const SYSTEM: Actor = { type: 'SYSTEM', id: 'run-orchestrator', name: '运行编排' };
 /** 架构 §7.2 分级超时；goals/tasks 暂无 timeout_class 字段，本批统一按 coding 档 */
@@ -152,6 +153,8 @@ export function createRunService(deps: {
   slots: SlotService;
   budget: BudgetService;
   evidence: EvidenceService;
+  /** 用量入账服务；未注入时保持纯投影行为（BE-323 的既有测试不受影响） */
+  usage?: UsageService;
   /** 返回 null 表示当前模式不允许任何适配器（real 默认） */
   adapterFactory: AdapterFactory | null;
   /** null 表示当前模式不启用 worktree 隔离（demo 内存种子数据没有真实仓库） */
@@ -161,7 +164,7 @@ export function createRunService(deps: {
   /** 可注入超时跟踪器工厂（测试替换时钟）；默认 new RunTimeoutTracker */
   timeoutTrackerFactory?: (options: RunTimeoutOptions) => RunTimeoutTracker;
 }) {
-  const { db, slots, budget, evidence, worktrees } = deps;
+  const { db, slots, budget, evidence, worktrees, usage } = deps;
   const running = new Map<string, Promise<void>>();
   const sink = createRunEventSink({
     projectStep: (runId, step) => {
@@ -176,6 +179,48 @@ export function createRunService(deps: {
            ended_at = excluded.ended_at`
       ).run(runId, step.seq, step.kind, step.title, step.status, step.detailJson, step.startedAt, step.endedAt);
     },
+    emitUsage: usage
+      ? (runId: string, u: ProjectedRunUsage) => {
+          const row = db
+            .prepare(
+              `SELECT t.project_id, r.executor_id, e.provider_id
+               FROM runs r
+               LEFT JOIN tasks t ON t.id = r.task_id
+               LEFT JOIN executors e ON e.id = r.executor_id
+               WHERE r.id = ?`
+            )
+            .get<{ project_id: string | null; executor_id: string | null; provider_id: string | null }>(runId);
+          const source: UsageSource = (USAGE_SOURCES as readonly string[]).includes(u.source)
+            ? (u.source as UsageSource)
+            : 'agent_event';
+          db.transaction(() => {
+            const recorded = usage.recordUsage({
+              id: newId('usage'),
+              runId,
+              projectId: row?.project_id ?? null,
+              executorId: row?.executor_id ?? null,
+              providerId: row?.provider_id ?? null,
+              vendorId: null,
+              model: u.model,
+              inputTokens: u.inputTokens,
+              cachedInputTokens: u.cachedInputTokens,
+              outputTokens: u.outputTokens,
+              totalTokens: u.totalTokens,
+              source,
+              at: new Date(u.at),
+            });
+            db.prepare(
+              `UPDATE runs SET
+                 input_tokens = COALESCE(input_tokens, 0) + ?,
+                 output_tokens = COALESCE(output_tokens, 0) + ?,
+                 cost_rmb = CASE WHEN ? IS NULL THEN cost_rmb ELSE COALESCE(cost_rmb, 0) + ? END,
+                 usage_source = ?,
+                 updated_at = ?
+               WHERE id = ?`
+            ).run(u.inputTokens, u.outputTokens, recorded.costRmb, recorded.costRmb, source, nowIso(), runId);
+          });
+        }
+      : undefined,
   });
 
   const pendingApprovals = new Map<string, PendingApproval>();
