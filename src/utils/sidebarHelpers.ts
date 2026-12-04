@@ -1280,7 +1280,7 @@ export function buildGoalSubAgents(params: {
       name: findSeedName('sub-ast', 'SubAgent-AST-Scanner'),
       providerId: codexExec.providerId,
       executorName: codexExec.name,
-      status: goal.threadStatus === 'idle' ? 'completed' : 'running',
+      status: goal.threadStatus === 'idle' || goal.threadStatus === 'done' ? 'completed' : 'running',
       relativeTime: '刚刚',
       taskId: effectiveTasks[2]?.id,
       taskNumber: effectiveTasks[2]?.number || '3. 前端',

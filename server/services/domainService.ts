@@ -15,6 +15,7 @@ import { DomainError, forbidden, invalidTransition, notFound, versionConflict } 
 import { newId, nowIso } from '../ids';
 import type { Actor } from './actor';
 import { buildDispatchPlan, buildSplitSuggestion } from './dispatchPlan';
+import { projectGoal } from './goalProjector';
 import {
   canTransitionTask,
   nextApprovalStatus,
@@ -370,6 +371,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
       actorId: actor.id,
       payload: { status: input.status ?? '待开始', goalId: input.goalId ?? null },
     });
+    if (input.goalId) projectGoal(db, input.goalId);
     return id;
   }
 
@@ -406,6 +408,12 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
       JSON.stringify(approvalRowToDto(r)),
       nowIso()
     );
+  }
+
+  function approvalGoalId(a: ApprovalRow): string | null {
+    if (a.goal_id) return a.goal_id;
+    if (!a.task_id) return null;
+    return db.prepare('SELECT goal_id FROM tasks WHERE id = ?').get<{ goal_id: string | null }>(a.task_id)?.goal_id ?? null;
   }
 
   return {
@@ -626,6 +634,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           actorId: actor.id,
           payload: { from: t.status, to: input.status, note: input.note ?? null, commitHash: input.commitHash ?? null },
         });
+        if (t.goal_id) projectGoal(db, t.goal_id);
         return taskRowToDto(getTaskRow(id));
       });
     },
@@ -704,6 +713,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           actorId: actor.id,
           payload: { revision: 1, type: input.type, commitHash: input.commitHash },
         });
+        if (goalId) projectGoal(db, goalId);
         return approvalRowToDto(getApprovalRow(id));
       });
     },
@@ -741,6 +751,8 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           actorId: actor.id,
           payload: { from: a.status, to: next, decision: input.decision, comment: input.comment ?? null, revision: Number(a.revision) },
         });
+        const goalId = approvalGoalId(a);
+        if (goalId) projectGoal(db, goalId);
         return approvalRowToDto(getApprovalRow(id));
       });
     },
@@ -786,6 +798,8 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           actorId: actor.id,
           payload: { from: a.status, to: next, revision: Number(a.revision) + 1, rejectedComment: a.decision_comment },
         });
+        const goalId = approvalGoalId(a);
+        if (goalId) projectGoal(db, goalId);
         return approvalRowToDto(getApprovalRow(id));
       });
     },

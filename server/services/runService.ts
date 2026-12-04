@@ -24,6 +24,7 @@ import type { WorktreeDto, WorktreeService } from '../worktree';
 import type { Actor } from './actor';
 import type { BudgetService } from './budgetService';
 import type { EvidenceService } from './evidenceService';
+import { projectGoal } from './goalProjector';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
 import { USAGE_SOURCES, type UsageService, type UsageSource } from './usageService';
 
@@ -327,7 +328,9 @@ export function createRunService(deps: {
 
   function invalidateApprovalRow(approvalId: string, reason: string): void {
     db.transaction(() => {
-      const a = db.prepare('SELECT status FROM approvals WHERE id = ?').get<{ status: string }>(approvalId);
+      const a = db
+        .prepare('SELECT status, goal_id, task_id FROM approvals WHERE id = ?')
+        .get<{ status: string; goal_id: string | null; task_id: string | null }>(approvalId);
       if (!a || a.status !== '待审批') return;
       const now = nowIso();
       db.prepare(
@@ -341,6 +344,12 @@ export function createRunService(deps: {
         actorId: SYSTEM.id,
         payload: { from: '待审批', to: '已拒绝', decision: '已拒绝', comment: reason, reason: 'run_ended' },
       });
+      const goalId =
+        a.goal_id ??
+        (a.task_id
+          ? db.prepare('SELECT goal_id FROM tasks WHERE id = ?').get<{ goal_id: string | null }>(a.task_id)?.goal_id ?? null
+          : null);
+      if (goalId) projectGoal(db, goalId);
     });
   }
 
@@ -401,6 +410,18 @@ export function createRunService(deps: {
     return r;
   };
 
+  function goalIdForRun(runId: string): string | null {
+    return (
+      db
+        .prepare(
+          `SELECT COALESCE(r.goal_id, t.goal_id) AS goal_id
+           FROM runs r LEFT JOIN tasks t ON t.id = r.task_id
+           WHERE r.id = ?`
+        )
+        .get<{ goal_id: string | null }>(runId)?.goal_id ?? null
+    );
+  }
+
   function transition(id: string, fields: Record<string, unknown>, eventType: string, payload: Record<string, unknown> = {}) {
     db.transaction(() => {
       const sets = Object.keys(fields).map((k) => `${k} = ?`);
@@ -410,6 +431,8 @@ export function createRunService(deps: {
         id
       );
       appendStateEvent(db, 'run_state_events', { aggregateId: id, eventType, actorType: SYSTEM.type, actorId: SYSTEM.id, payload });
+      const goalId = goalIdForRun(id);
+      if (goalId) projectGoal(db, goalId);
     });
   }
 
@@ -850,6 +873,7 @@ export function createRunService(deps: {
           now
         );
         appendStateEvent(db, 'run_state_events', { aggregateId: id, eventType: 'run.queued', actorType: actor.type, actorId: actor.id, payload: { priority: input.priority ?? 0 } });
+        if (task.goal_id) projectGoal(db, task.goal_id);
       });
       const p = execute(id).catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message })).finally(() => running.delete(id));
       running.set(id, p);
@@ -880,6 +904,8 @@ export function createRunService(deps: {
             '用户终止', nowIso(), nowIso(), id
           );
           appendStateEvent(db, 'run_state_events', { aggregateId: id, eventType: 'run.cancelled', actorType: actor.type, actorId: actor.id, payload: {} });
+          const goalId = goalIdForRun(id);
+          if (goalId) projectGoal(db, goalId);
         });
       }
       invalidatePendingApprovals(id, '运行已终止，挂起审批自动作废');
