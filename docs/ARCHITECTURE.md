@@ -582,7 +582,7 @@ ALTER TABLE runs ADD COLUMN cwd TEXT;   -- 派发时写入 worktree 绝对路径
 
 ### 8.2 价格表
 
-内置 `pricing`（按厂商公开价格换算成人民币，汇率可在设置里改），用户可以覆盖。匹配顺序：精确匹配 > 前缀匹配 > 未知。未知价格按 0 计并标“价格未知”（Q-05）。**订阅制不计入预算（Q-A 已决）**：通过订阅登录（不经过网关、不走 API Key）的运行，只记 token 作参考，金额记 0，标注“订阅额度”，不参与 80%/100% 判定，也不触发软停。只有走 API Key（自定义厂商或经 Magpie 网关）的用量才计入每日预算。**判断依据（2026-12-01 修正）**：按 `AGENT_CATALOG.kind === 'subscription'` 判定（`server/services/usageService.ts`，`SUBSCRIPTION_PROVIDERS` 常量），不是本节曾写的"`usage_records.vendor_id` 为空 = 订阅"——`executors.provider_id='custom-api'` 只是自定义厂商的哨兵值，不等同于 `model_vendors.id`，无法从 `vendor_id` 空值反推订阅状态；该映射缺口见 TASKS.md BE-332。`vendorId` 非空时覆盖按 API Key 计费。
+内置 `pricing`（按厂商公开价格换算成人民币，汇率可在设置里改），用户可以覆盖。匹配顺序：精确匹配 > 前缀匹配 > 未知。未知价格按 0 计并标“价格未知”（Q-05）。**订阅制不计入预算（Q-A 已决）**：通过订阅登录（不经过网关、不走 API Key）的运行，只记 token 作参考，金额记 0，标注“订阅额度”，不参与 80%/100% 判定，也不触发软停。只有走 API Key（自定义厂商或经 Magpie 网关）的用量才计入每日预算。**判断依据（2026-12-01 修正）**：按 `AGENT_CATALOG.kind === 'subscription'` 判定（`server/services/usageService.ts`，`SUBSCRIPTION_PROVIDERS` 常量），不是本节曾写的"`usage_records.vendor_id` 为空 = 订阅"——`executors.provider_id='custom-api'` 只是自定义厂商的哨兵值，不等同于 `model_vendors.id`，无法从 `vendor_id` 空值反推订阅状态；该映射缺口已由 BE-332 补齐（`executors.vendor_id` 外键，013 迁移）。`vendorId` 非空时覆盖按 API Key 计费。
 
 ### 8.3 BudgetGate
 
