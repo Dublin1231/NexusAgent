@@ -109,6 +109,7 @@ export function createM3Router(d: M3Deps): express.Router {
         model: c.str('model', { required: true, max: 120 })!,
         roleTag: c.str('roleTag', { max: 60 }) ?? '',
         permission: c.oneOf('permission', PERMISSIONS, { required: true })!,
+        vendorId: c.str('vendorId', { max: 80 }) ?? null,
       };
       c.done();
       const out = runIdempotent(d.db, 'POST /executors', idemKey(req), b, () => d.catalog.createExecutor(input));
@@ -118,14 +119,17 @@ export function createM3Router(d: M3Deps): express.Router {
   r.patch(
     '/api/v1/executors/:id',
     handle((req) => {
-      const c = new Checker(body(req));
-      const patch = {
+      const b = body(req);
+      const c = new Checker(b);
+      const patch: Partial<Omit<ExecutorConfig, 'id'>> = {
         name: c.str('name', { max: 60 }),
         providerId: c.str('providerId', { max: 40 }) as ExecutorConfig['providerId'] | undefined,
         model: c.str('model', { max: 120 }),
         roleTag: c.str('roleTag', { max: 60 }),
         permission: c.oneOf('permission', PERMISSIONS),
       };
+      // 显式传 vendorId（含 null / 空串）表示修改绑定；未传则保持原值
+      if ('vendorId' in b) patch.vendorId = c.str('vendorId', { max: 80 }) ?? null;
       c.done();
       return d.catalog.updateExecutor(req.params.id, patch, readExpectedVersion(req));
     })
