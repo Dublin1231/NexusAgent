@@ -686,7 +686,7 @@ for (const driver of drivers) {
     }
   });
 
-  test(`[${driver}] 011 → 012 升级：runs 增加 will_execute_command 可空布尔列，旧行保留且非法值被拒绝`, async () => {
+  test(`[${driver}] 011 → 最新升级：runs 增加 will_execute_command 可空布尔列，旧行保留且非法值被拒绝`, async () => {
     const dir = makeTempDir('nexus-mig-012-');
     try {
       const file = path.join(dir, 'upgrade-012.db');
@@ -717,7 +717,7 @@ for (const driver of drivers) {
       const dbUp = openDatabase(file, driver);
       const upgraded = runMigrations(dbUp);
       assert.deepEqual(upgraded.skipped, upTo11.map((m) => m.version));
-      assert.deepEqual(upgraded.applied, [12]);
+      assert.deepEqual(upgraded.applied, ALL_VERSIONS.filter((v) => v > 11));
 
       const col = dbUp
         .prepare('PRAGMA table_info(runs)')

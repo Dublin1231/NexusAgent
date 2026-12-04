@@ -37,6 +37,8 @@ export interface ExecutorConfig {
   model: string;
   roleTag: string;
   permission: ExecutorPermission;
+  /** 仅 providerId = custom-api 时可绑定具体厂商（model_vendors.id），用于厂商专属计价 */
+  vendorId?: string | null;
   /** 后端乐观锁版本；演示数据无此字段 */
   version?: number;
   createdAt?: string;

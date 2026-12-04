@@ -1,6 +1,6 @@
 import type { CustomModelVendor, ExecutorConfig, ModelProviderConfig } from '../../src/types/platform';
 import type { SqlDatabase } from '../db/driver';
-import { DomainError, notFound, versionConflict } from '../errors';
+import { DomainError, notFound, validationFailed, versionConflict } from '../errors';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { newId, nowIso } from '../ids';
 import type { SecretStore } from './secretStore';
@@ -49,6 +49,7 @@ export function createCatalogService(db: SqlDatabase, secrets: SecretStore) {
     model: r.model,
     roleTag: r.role_tag,
     permission: r.permission,
+    vendorId: r.vendor_id ?? null,
     version: Number(r.version),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -59,6 +60,19 @@ export function createCatalogService(db: SqlDatabase, secrets: SecretStore) {
     }
   };
   const vendorHasStoredKey = (vendorId: string) => Boolean(db.prepare('SELECT 1 FROM provider_secrets WHERE vendor_id = ?').get(vendorId));
+  const assertVendorAssignable = (providerId: string, vendorId: string | null | undefined): string | null => {
+    const v = vendorId?.trim() || null;
+    if (!v) return null;
+    if (providerId !== 'custom-api') {
+      throw validationFailed([
+        { field: 'vendorId', rule: 'only-for-custom-api', message: '只有 providerId=custom-api 的执行者可以绑定自定义厂商' },
+      ]);
+    }
+    if (!db.prepare('SELECT 1 FROM model_vendors WHERE id = ? AND deleted_at IS NULL').get(v)) {
+      throw validationFailed([{ field: 'vendorId', rule: 'not-found-or-deleted', message: `自定义厂商不存在或已删除：${v}` }]);
+    }
+    return v;
+  };
   const listVendors = () =>
     db
       .prepare('SELECT * FROM model_vendors WHERE deleted_at IS NULL ORDER BY preset DESC, created_at, id')
@@ -77,30 +91,38 @@ export function createCatalogService(db: SqlDatabase, secrets: SecretStore) {
     getExecutor: (id: string) => execToDto(execRow(id)),
     createExecutor(input: Omit<ExecutorConfig, 'id'>): ExecutorDto {
       assertDispatchable(input.providerId);
+      const vendorId = assertVendorAssignable(input.providerId, input.vendorId);
       const id = newId('exec');
       const now = nowIso();
       db.prepare(
-        'INSERT INTO executors (id, name, provider_id, model, role_tag, permission, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)'
-      ).run(id, input.name, input.providerId, input.model, input.roleTag, input.permission, now, now);
+        'INSERT INTO executors (id, name, provider_id, model, role_tag, permission, vendor_id, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)'
+      ).run(id, input.name, input.providerId, input.model, input.roleTag, input.permission, vendorId, now, now);
       return execToDto(execRow(id));
     },
     updateExecutor(id: string, patch: Partial<Omit<ExecutorConfig, 'id'>>, expectedVersion: number): ExecutorDto {
       return db.transaction(() => {
         const r = execRow(id);
         if (patch.providerId && patch.providerId !== r.provider_id) assertDispatchable(patch.providerId);
+        const hasVendorPatch = Object.prototype.hasOwnProperty.call(patch, 'vendorId');
+        const providerId = patch.providerId ?? r.provider_id;
+        const vendorId =
+          hasVendorPatch || providerId !== r.provider_id
+            ? assertVendorAssignable(providerId, hasVendorPatch ? patch.vendorId : r.vendor_id)
+            : (r.vendor_id ?? null);
         const next = {
           name: patch.name ?? r.name,
-          provider_id: patch.providerId ?? r.provider_id,
+          provider_id: providerId,
           model: patch.model ?? r.model,
           role_tag: patch.roleTag ?? r.role_tag,
           permission: patch.permission ?? r.permission,
+          vendor_id: vendorId,
         };
         const same = Object.entries(next).every(([k, v]) => r[k] === v);
         if (same) return execToDto(r); // PATCH 同一内容幂等
         if (Number(r.version) !== expectedVersion) throw versionConflict('执行者', expectedVersion, Number(r.version));
         db.prepare(
-          'UPDATE executors SET name = ?, provider_id = ?, model = ?, role_tag = ?, permission = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?'
-        ).run(next.name, next.provider_id, next.model, next.role_tag, next.permission, nowIso(), id, expectedVersion);
+          'UPDATE executors SET name = ?, provider_id = ?, model = ?, role_tag = ?, permission = ?, vendor_id = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?'
+        ).run(next.name, next.provider_id, next.model, next.role_tag, next.permission, next.vendor_id, nowIso(), id, expectedVersion);
         return execToDto(execRow(id));
       });
     },

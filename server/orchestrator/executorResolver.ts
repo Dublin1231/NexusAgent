@@ -4,6 +4,7 @@ import type { SqlDatabase } from '../db/driver';
 export interface ExecutorRow {
   id: string;
   provider_id: string;
+  vendor_id: string | null;
   permission: AgentTaskInput['permission'];
   archived_at: string | null;
 }
@@ -47,7 +48,7 @@ export function resolveExecutor(
     return { executor: null, providerId: goal.provider_id || null, issue: null };
   }
   const executor = db
-    .prepare('SELECT id, provider_id, permission, archived_at FROM executors WHERE id = ?')
+    .prepare('SELECT id, provider_id, vendor_id, permission, archived_at FROM executors WHERE id = ?')
     .get<ExecutorRow>(owner);
   if (executor) {
     if (executor.archived_at) {

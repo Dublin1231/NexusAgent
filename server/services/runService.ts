@@ -206,13 +206,13 @@ export function createRunService(deps: {
       ? (runId: string, u: ProjectedRunUsage) => {
           const row = db
             .prepare(
-              `SELECT t.project_id, r.executor_id, e.provider_id
+              `SELECT t.project_id, r.executor_id, e.provider_id, e.vendor_id
                FROM runs r
                LEFT JOIN tasks t ON t.id = r.task_id
                LEFT JOIN executors e ON e.id = r.executor_id
                WHERE r.id = ?`
             )
-            .get<{ project_id: string | null; executor_id: string | null; provider_id: string | null }>(runId);
+            .get<{ project_id: string | null; executor_id: string | null; provider_id: string | null; vendor_id: string | null }>(runId);
           const source: UsageSource = (USAGE_SOURCES as readonly string[]).includes(u.source)
             ? (u.source as UsageSource)
             : 'agent_event';
@@ -223,7 +223,7 @@ export function createRunService(deps: {
               projectId: row?.project_id ?? null,
               executorId: row?.executor_id ?? null,
               providerId: row?.provider_id ?? null,
-              vendorId: null,
+              vendorId: row?.vendor_id ?? null,
               model: u.model,
               inputTokens: u.inputTokens,
               cachedInputTokens: u.cachedInputTokens,
@@ -587,6 +587,10 @@ export function createRunService(deps: {
         { provider_id: task.goal_provider_id },
         { owner_id: task.owner_id }
       );
+      // runs.executor_id 是用量归因（provider/vendor）的唯一来源；建行时尚未解析执行者，这里补齐（含 requeue 恢复的运行）
+      if (resolvedExecutor.executor && !resolvedExecutor.issue) {
+        db.prepare('UPDATE runs SET executor_id = ? WHERE id = ? AND executor_id IS NULL').run(resolvedExecutor.executor.id, runId);
+      }
       const permission = resolvedExecutor.issue ? '只读' : resolvedExecutor.executor?.permission ?? '只读';
       // Dispatcher 的零消耗校验读 process.env.ANTHROPIC_BASE_URL；会话创建必须收到同一个值，否则两边网关口径分叉
       const adapterEnv: Record<string, string> = {};
