@@ -4,6 +4,7 @@ import type { AdapterFactory } from '../agents/adapterFactory';
 import {
   AgentAdapterError,
   type AgentEvent,
+  type AgentSession,
   type PermissionDecision,
   type PermissionRequest,
 } from '../agents/types';
@@ -29,6 +30,9 @@ import { USAGE_SOURCES, type UsageService, type UsageSource } from './usageServi
 const SYSTEM: Actor = { type: 'SYSTEM', id: 'run-orchestrator', name: '运行编排' };
 /** 架构 §7.2 分级超时；goals/tasks 暂无 timeout_class 字段，本批统一按 coding 档 */
 const TIMEOUT_CLASS: TimeoutClass = 'coding';
+/** 预算软停：默认 graceMs，让当前 turn 自然结束后再停（架构 §8.3 的可选项才是 0） */
+const BUDGET_STOP_GRACE_MS = 5000;
+const BUDGET_STOP_REASON = '今日预算已达上限，运行在当前 turn 结束后软停';
 
 const DELETE_TOOLS = new Set(['delete', 'deletefile', 'delete_file', 'remove', 'removefile', 'rm', 'unlink']);
 const FILE_CHANGE_TOOLS = new Set([
@@ -166,6 +170,25 @@ export function createRunService(deps: {
 }) {
   const { db, slots, budget, evidence, worktrees, usage } = deps;
   const running = new Map<string, Promise<void>>();
+  /** 运行中的会话引用；预算 100% 时由 stopAllForBudget 逐个 stop('budget') */
+  const activeSessions = new Map<string, AgentSession>();
+  /** 已被预算软停的 run，事件循环结束后按 cancelled 收尾 */
+  const budgetStoppedRuns = new Set<string>();
+
+  function stopAllForBudget(): string[] {
+    const stopped: string[] = [];
+    for (const [id, session] of [...activeSessions]) {
+      activeSessions.delete(id);
+      budgetStoppedRuns.add(id);
+      stopped.push(id);
+      diagnostic(id, 'budget.soft_stop', { level: 'paused', graceMs: BUDGET_STOP_GRACE_MS });
+      session.stop('budget', BUDGET_STOP_GRACE_MS).catch((err) => {
+        diagnostic(id, 'session.stop_failed', { reason: 'budget', message: (err as Error).message });
+      });
+    }
+    return stopped;
+  }
+
   const sink = createRunEventSink({
     projectStep: (runId, step) => {
       db.prepare(
@@ -219,6 +242,7 @@ export function createRunService(deps: {
                WHERE id = ?`
             ).run(u.inputTokens, u.outputTokens, recorded.costRmb, recorded.costRmb, source, nowIso(), runId);
           });
+          if (budget.checkAfterUsage().level === 'paused') stopAllForBudget();
         }
       : undefined,
   });
@@ -687,6 +711,7 @@ export function createRunService(deps: {
         { adapterId: adapter.id }
       );
       sessionEstablished = true;
+      activeSessions.set(runId, session);
       const validator = new RunEventValidator();
       let timedOut = false;
       const tracker = (deps.timeoutTrackerFactory ?? ((options: RunTimeoutOptions) => new RunTimeoutTracker(options)))({
@@ -713,6 +738,7 @@ export function createRunService(deps: {
       try {
         for await (const ev of session.events()) {
           if (timedOut) break;
+          if (budgetStoppedRuns.has(runId)) break;
           if (getRow(runId).status === '已终止') {
             await session.stop('user', 5000);
             break;
@@ -732,7 +758,11 @@ export function createRunService(deps: {
       } finally {
         tracker.dispose();
       }
-      if (!validator.hasEnded) finish(runId, 'failed', '事件流在结束事件之前中断', null);
+      if (budgetStoppedRuns.has(runId)) {
+        finish(runId, 'cancelled', BUDGET_STOP_REASON, null);
+      } else if (!validator.hasEnded) {
+        finish(runId, 'failed', '事件流在结束事件之前中断', null);
+      }
     } catch (err) {
       diagnostic(runId, 'adapter.error', { message: (err as Error).message });
       if (!sessionEstablished && isStartFailure(err)) {
@@ -741,6 +771,8 @@ export function createRunService(deps: {
         finish(runId, 'failed', `适配器异常：${(err as Error).message}`, null);
       }
     } finally {
+      activeSessions.delete(runId);
+      budgetStoppedRuns.delete(runId);
       invalidatePendingApprovals(runId, '运行已结束，挂起审批自动作废');
       sink.dispose(runId);
       lease.release();
