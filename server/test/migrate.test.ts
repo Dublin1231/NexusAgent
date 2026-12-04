@@ -767,6 +767,92 @@ for (const driver of drivers) {
       await removeTempDirWithRetry(dir, 'migrate.test');
     }
   });
+
+  test(`[${driver}] 013 → 最新升级：goals 全字段保留、done 可写、非法状态仍被拒绝`, async () => {
+    const dir = makeTempDir('nexus-mig-014-');
+    try {
+      const file = path.join(dir, 'upgrade-014.db');
+      const db = openDatabase(file, driver);
+      const allMigrations = loadMigrations();
+      const upTo13 = allMigrations.filter((m) => m.version <= 13);
+      assert.deepEqual(runMigrations(db, upTo13).applied, upTo13.map((m) => m.version));
+
+      const now = '2026-12-04T10:00:00.000Z';
+      db.prepare(
+        `INSERT INTO projects (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit, created_at, updated_at)
+         VALUES ('p1', 'demo', '/repo', 1, 'main', 'abc123', 'main', 'abc123', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO goals (
+           id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status,
+           goal_kind, goal_auto_classified, split_suggestion_dismissed, pinned, version, created_at, updated_at,
+           archived_at, last_activity_at, approval_mode
+         ) VALUES (
+           'g1', 'p1', '目标1', '做点事', 'collab', 'codex-cli', 'gpt-5.3-codex', 'router', 'codex-cli', 'pending_approval',
+           'collab', 1, 1, 1, 3, ?, ?, ?, ?, 'full_access'
+         )`
+      ).run(now, now, now, now);
+      db.prepare(
+        `INSERT INTO tasks (id, goal_id, project_id, number, title, status, branch, created_at, updated_at)
+         VALUES ('t1', 'g1', 'p1', '1.', '任务1', '已完成', 'nexus/t1', ?, ?)`
+      ).run(now, now);
+      db.close();
+
+      const dbUp = openDatabase(file, driver);
+      const upgraded = runMigrations(dbUp);
+      assert.deepEqual(upgraded.skipped, upTo13.map((m) => m.version));
+      assert.deepEqual(upgraded.applied, ALL_VERSIONS.filter((v) => v > 13));
+
+      assert.deepEqual({ ...dbUp.prepare("SELECT * FROM goals WHERE id = 'g1'").get<any>() }, {
+        id: 'g1',
+        project_id: 'p1',
+        title: '目标1',
+        prompt: '做点事',
+        division_mode: 'collab',
+        provider_id: 'codex-cli',
+        model: 'gpt-5.3-codex',
+        mode: 'router',
+        primary_agent_id: 'codex-cli',
+        thread_status: 'pending_approval',
+        goal_kind: 'collab',
+        goal_auto_classified: 1,
+        split_suggestion_dismissed: 1,
+        pinned: 1,
+        version: 3,
+        created_at: now,
+        updated_at: now,
+        archived_at: now,
+        last_activity_at: now,
+        approval_mode: 'full_access',
+      });
+
+      assert.equal(Number(dbUp.prepare('PRAGMA foreign_keys').get<{ foreign_keys: number }>()?.foreign_keys), 1);
+      assert.deepEqual(dbUp.prepare('PRAGMA foreign_key_check').all(), []);
+      assert.ok(
+        dbUp.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'index' AND name = 'ix_goals_project'").get()
+      );
+      assert.ok(
+        dbUp.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_goals_no_delete'").get()
+      );
+
+      dbUp.prepare(
+        `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status, goal_kind, created_at, updated_at)
+         VALUES ('g-done', 'p1', '已完成目标', '做完了', 'single', 'codex-cli', 'gpt-5.3-codex', 'single', 'codex-cli', 'done', 'single', ?, ?)`
+      ).run(now, now);
+      assert.equal(dbUp.prepare("SELECT thread_status FROM goals WHERE id = 'g-done'").get<any>()?.thread_status, 'done');
+      assert.throws(() =>
+        dbUp
+          .prepare(
+            `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status, goal_kind, created_at, updated_at)
+             VALUES ('g-bad', 'p1', '非法目标', 'x', 'single', 'codex-cli', 'gpt-5.3-codex', 'single', 'codex-cli', 'archived', 'single', ?, ?)`
+          )
+          .run(now, now)
+      );
+      dbUp.close();
+    } finally {
+      await removeTempDirWithRetry(dir, 'migrate.test');
+    }
+  });
 }
 
 test('迁移文件按序号命名且校验和忽略换行差异', () => {

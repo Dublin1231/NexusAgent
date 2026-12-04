@@ -313,7 +313,7 @@ export interface Conversation {
   updatedAt: string;
   mode: 'router' | 'single' | 'multi';
   primaryAgentId: string;
-  threadStatus?: 'idle' | 'running' | 'pending_approval';
+  threadStatus?: 'idle' | 'running' | 'pending_approval' | 'done';
   /** 目标视图标记：独立完成或团队协作目标（演示阶段映射到现有会话） */
   goalKind?: 'single' | 'collab';
   goalAutoClassified?: boolean;
