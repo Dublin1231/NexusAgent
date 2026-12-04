@@ -1,6 +1,8 @@
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import type { SqlDatabase } from '../db/driver';
 import { DomainError } from '../errors';
+import { getOutbox } from '../events/outbox';
+import { nowIso } from '../ids';
 import type { SettingsService } from './settingsService';
 
 export type BudgetLevel = 'unset' | 'ok' | 'warning' | 'paused';
@@ -28,6 +30,37 @@ export function budgetLevel(used: number, budget: number | null): { level: Budge
   if (ratio >= 1) return { level: 'paused', ratio };
   if (ratio >= 0.8) return { level: 'warning', ratio };
   return { level: 'ok', ratio };
+}
+
+/** 提醒去重键：`<localDate>:<level>`；跨天或级别变化才会再次推送 */
+const NOTIFIED_LEVEL_KEY = 'budget.notifiedLevelKey';
+
+function readNotifiedLevel(db: SqlDatabase): string | null {
+  const row = db
+    .prepare('SELECT value_json FROM app_state WHERE key = ?')
+    .get<{ value_json: string }>(NOTIFIED_LEVEL_KEY);
+  return row ? (JSON.parse(row.value_json) as string) : null;
+}
+
+function writeNotifiedLevel(db: SqlDatabase, value: string): void {
+  db.prepare(
+    `INSERT INTO app_state (key, value_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+  ).run(NOTIFIED_LEVEL_KEY, JSON.stringify(value), nowIso());
+}
+
+/** 预算不是实体，没有 *_state_events 表；直接写 sse_log 并交给 Outbox 发布（与聚合事件同一条链路） */
+function appendBudgetUpdated(db: SqlDatabase): void {
+  const next =
+    Number(
+      db
+        .prepare("SELECT COALESCE(MAX(sequence), 0) AS s FROM sse_log WHERE aggregate_type = 'budget'")
+        .get<{ s: number }>()?.s ?? 0
+    ) + 1;
+  db.prepare(
+    `INSERT INTO sse_log (aggregate_type, aggregate_id, goal_id, event_type, sequence, actor_type, created_at, published)
+     VALUES ('budget', 'budget:global', NULL, 'budget.updated', ?, 'SYSTEM', ?, 0)`
+  ).run(next, nowIso());
 }
 
 /**
@@ -58,6 +91,23 @@ export function createBudgetService(db: SqlDatabase, settings: SettingsService, 
           budget: s,
         });
       }
+    },
+    /**
+     * 每次用量入账后调用：当天首次进入 warning（80%）或 paused（100%）时推一次 `budget.updated`。
+     * 去重键为 `<localDate>:<level>`，跨天后自然重新允许提醒；`ok`/`unset` 只更新键、不推送。
+     */
+    checkAfterUsage(): BudgetStatus {
+      const s = this.status();
+      const key = `${s.localDate}:${s.level}`;
+      if (readNotifiedLevel(db) === key) return s;
+      db.transaction(() => {
+        writeNotifiedLevel(db, key);
+        if (s.level === 'warning' || s.level === 'paused') {
+          appendBudgetUpdated(db);
+          getOutbox(db)?.scheduleAfterCommit();
+        }
+      });
+      return s;
     },
     setDailyBudget(value: number | null) {
       settings.set('dailyBudgetRmb', value);
