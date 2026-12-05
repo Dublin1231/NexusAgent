@@ -853,6 +853,92 @@ for (const driver of drivers) {
       await removeTempDirWithRetry(dir, 'migrate.test');
     }
   });
+
+  test(`[${driver}] 014 → 最新升级：split_suggestions.usage_multiplier 可空，旧假倍数置 NULL`, async () => {
+    const dir = makeTempDir('nexus-mig-015-');
+    try {
+      const file = path.join(dir, 'upgrade-015.db');
+      const db = openDatabase(file, driver);
+      const allMigrations = loadMigrations();
+      const upTo14 = allMigrations.filter((m) => m.version <= 14);
+      assert.deepEqual(runMigrations(db, upTo14).applied, upTo14.map((m) => m.version));
+
+      const now = '2026-12-05T10:00:00.000Z';
+      db.prepare(
+        `INSERT INTO projects (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit, created_at, updated_at)
+         VALUES ('p1', 'demo', '/repo', 1, 'main', 'abc123', 'main', 'abc123', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status, goal_kind, created_at, updated_at)
+         VALUES ('g1', 'p1', '目标1', '做点事', 'auto', 'codex-cli', 'gpt-5.3-codex', 'single', 'codex-cli', 'idle', 'single', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO split_suggestions (id, goal_id, plan_id, plan_json, reason, task_count, executor_count, usage_multiplier, status, result_json, created_at, decided_at)
+         VALUES ('s1', 'g1', 'plan-1', '{}', '历史假倍数（演示规则）', 3, 1, 3, 'pending', NULL, ?, NULL)`
+      ).run(now);
+      db.close();
+
+      const dbUp = openDatabase(file, driver);
+      try {
+        const upgraded = runMigrations(dbUp);
+        assert.deepEqual(upgraded.skipped, upTo14.map((m) => m.version));
+        assert.deepEqual(upgraded.applied, ALL_VERSIONS.filter((v) => v > 14));
+
+        const col = dbUp
+          .prepare('PRAGMA table_info(split_suggestions)')
+          .all<{ name: string; notnull: number }>()
+          .find((c) => c.name === 'usage_multiplier');
+        assert.ok(col, 'split_suggestions 缺少 usage_multiplier');
+        assert.equal(Number(col.notnull), 0);
+        assert.equal(
+          dbUp.prepare("SELECT usage_multiplier FROM split_suggestions WHERE id = 's1'").get<any>()?.usage_multiplier,
+          null
+        );
+        assert.deepEqual(
+          {
+            ...dbUp
+              .prepare("SELECT id, goal_id, plan_id, reason, task_count, executor_count, status, result_json, created_at, decided_at FROM split_suggestions WHERE id = 's1'")
+              .get<any>(),
+          },
+          {
+            id: 's1',
+            goal_id: 'g1',
+            plan_id: 'plan-1',
+            reason: '历史假倍数（演示规则）',
+            task_count: 3,
+            executor_count: 1,
+            status: 'pending',
+            result_json: null,
+            created_at: now,
+            decided_at: null,
+          }
+        );
+
+        assert.equal(Number(dbUp.prepare('PRAGMA foreign_keys').get<{ foreign_keys: number }>()?.foreign_keys), 1);
+        assert.deepEqual(dbUp.prepare('PRAGMA foreign_key_check').all(), []);
+        assert.ok(
+          dbUp
+            .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'index' AND name = 'ix_split_suggestions_goal'")
+            .get()
+        );
+
+        dbUp
+          .prepare(
+            `INSERT INTO split_suggestions (id, goal_id, plan_id, plan_json, reason, task_count, executor_count, usage_multiplier, status, created_at)
+             VALUES ('s2', 'g1', 'plan-2', '{}', '暂无估算（规则判定）', 3, 1, NULL, 'pending', ?)`
+          )
+          .run(now);
+        assert.equal(
+          dbUp.prepare("SELECT usage_multiplier FROM split_suggestions WHERE id = 's2'").get<any>()?.usage_multiplier,
+          null
+        );
+      } finally {
+        dbUp.close();
+      }
+    } finally {
+      await removeTempDirWithRetry(dir, 'migrate.test');
+    }
+  });
 }
 
 test('迁移文件按序号命名且校验和忽略换行差异', () => {

@@ -8,7 +8,8 @@ import type {
   TaskNode,
 } from '../../src/types/platform';
 import type { TaskStatus } from '../../src/shared/domain';
-import { classifyGoal, resolveGoalSubmitStrategy } from '../../src/utils/workbenchHelpers';
+import { classifyGoal } from '../orchestrator/splitPlanner';
+import { resolveGoalSubmitStrategy } from '../../src/utils/workbenchHelpers';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { appendStateEvent } from '../events/stateEvents';
 import { DomainError, forbidden, invalidTransition, notFound, versionConflict } from '../errors';
@@ -477,7 +478,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           eventType: 'goal.created',
           actorType: actor.type,
           actorId: actor.id,
-          payload: { strategy, classification: classification.kind, isDemoRule: true, autoDispatch: input.autoDispatch },
+          payload: { strategy, classification: classification.kind, ruleSource: classification.ruleSource, autoDispatch: input.autoDispatch },
         });
         appendMessage(id, { id: newId('msg'), senderType: 'user', timestamp: now, content: input.prompt });
 
@@ -537,7 +538,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
         getGoalRow(goalId);
         const s = db
           .prepare('SELECT * FROM split_suggestions WHERE id = ? AND goal_id = ?')
-          .get<{ id: string; plan_id: string; plan_json: string; reason: string; task_count: number; executor_count: number; usage_multiplier: number; status: 'pending' | 'accepted' | 'dismissed'; result_json: string | null }>(input.suggestionId, goalId);
+          .get<{ id: string; plan_id: string; plan_json: string; reason: string; task_count: number; executor_count: number; usage_multiplier: number | null; status: 'pending' | 'accepted' | 'dismissed'; result_json: string | null }>(input.suggestionId, goalId);
         if (!s) throw notFound('拆分建议', input.suggestionId);
         if (input.planId && input.planId !== s.plan_id) throw notFound('派发计划', input.planId);
 

@@ -131,8 +131,35 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  test.fixme('AC-05 拆分卡显示「暂无法估算」（待 BE-330 / FE-03）', async () => {
-    // 现状：前端没有「暂无法估算」文案，拆分卡用量估算仍依赖前端 mock；BE-330 splitPlanner 未合入。
+  test('AC-05 拆分卡显示「暂无法估算」，不出现倍数', async ({ page, request }) => {
+    const ctx: ApiCtx = { request, base: srv.base };
+    const { dir, project } = await openProject(ctx);
+    await page.goto(`${srv.base}/?autostart=1`);
+
+    const prompt = `重构 E2E 拆分卡并补测试，然后更新文档 ${Date.now()}`;
+    const composer = page.getByTestId('start-page-composer-input');
+    await expect(composer).toBeVisible();
+    await composer.fill(prompt);
+    await composer.press('Enter');
+
+    const card = page.getByTestId('split-suggestion-card');
+    await expect(card).toBeVisible();
+    await expect(card.getByTestId('split-usage-estimate')).toHaveText('预计用量：暂无法估算');
+    await expect(card).not.toContainText('倍');
+    await expect(card).toContainText('规则判定');
+
+    await expect
+      .poll(async () => {
+        const list = await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`);
+        const goal = list.items.find((g: any) => g.title === prompt);
+        if (!goal) return 'goal-missing';
+        const detail = await api(ctx, 'GET', `/api/v1/goals/${goal.id}`);
+        const splitMessage = detail.messages.find((m: any) => m.splitSuggestion);
+        return splitMessage ? splitMessage.splitSuggestion.usageMultiplier : 'suggestion-missing';
+      })
+      .toBeNull();
+
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   test.fixme('AC-06 确认派发生成独立 worktree，主工作区无变化（待 BE-325 Dispatcher）', async () => {

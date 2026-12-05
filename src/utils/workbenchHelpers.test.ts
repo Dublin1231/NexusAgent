@@ -23,7 +23,7 @@ test('START_TITLE matches confirmed product copy', () => {
 test('classifyGoal classifies short single-action prompts as simple and multi-step/broad prompts as complex', () => {
   const simple = classifyGoal('把 README 里的错别字改了');
   assert.equal(simple.kind, 'simple');
-  assert.equal(simple.isDemoRule, true);
+  assert.equal(simple.ruleSource, 'rule');
 
   const complex1 = classifyGoal('重构支付模块并补测试，然后更新文档');
   assert.equal(complex1.kind, 'complex');
@@ -65,7 +65,7 @@ test('applySplitSuggestionDecision supports accepting split (团队协作) and c
     id: 'split-test-1',
     taskCount: 3,
     executorCount: 3,
-    usageMultiplier: 3,
+    usageMultiplier: null,
     reason: '包含多阶段关键词',
     proposedPlan: {
       id: 'plan-test-1',

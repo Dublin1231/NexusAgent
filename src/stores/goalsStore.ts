@@ -850,7 +850,7 @@ export function createGoalsStore(
                 id: `split-${Date.now()}`,
                 taskCount: stepCount,
                 executorCount: uniqueExecCount,
-                usageMultiplier: stepCount,
+                usageMultiplier: null,
                 reason: classification.reason,
                 proposedPlan: previewPlan,
                 status: 'pending',

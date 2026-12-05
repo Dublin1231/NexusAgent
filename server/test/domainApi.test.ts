@@ -44,6 +44,7 @@ test('goals：自动模式 + 复杂目标 → 单任务 + 拆分建议；列表�
     assert.equal(goal.version, 1);
     assert.equal(splitSuggestion.status, 'pending');
     assert.equal(splitSuggestion.taskCount, 3);
+    assert.equal(splitSuggestion.usageMultiplier, null, '无真实历史估算时必须返回 null');
     assert.equal(splitSuggestion.proposedPlan.totalEstimatedCostRmb, 0, '价格表未配置时金额为 0，不编造');
     assert.deepEqual(events(srv, 'goal_state_events', goal.id).map((e) => e.event_type), ['goal.created']);
 
@@ -52,6 +53,8 @@ test('goals：自动模式 + 复杂目标 → 单任务 + 拆分建议；列表�
     assert.equal(list.body.data.items[0].messages.length, 0, '列表省略消息');
     const detail = await srv.api(`/api/v1/goals/${goal.id}`);
     assert.equal(detail.body.data.messages.length, 2);
+    const splitMessage = detail.body.data.messages.find((m: any) => m.splitSuggestion);
+    assert.equal(splitMessage.splitSuggestion.usageMultiplier, null, 'GET 目标消息 JSON 不得把 null 吞成 0');
   });
 });
 
@@ -111,6 +114,10 @@ test('幂等：tasks / approvals 同键不同请求体返回 40901', async () =>
 test('goals/split：接受拆分创建任务且幂等；已接受后改为继续独立返回 40003', async () => {
   await withReal(async (srv, projectId) => {
     const { goal, splitSuggestion } = (await srv.api('/api/v1/goals', { method: 'POST', json: goalBody(projectId) })).body.data;
+    const storedBefore = srv.db!
+      .prepare('SELECT usage_multiplier FROM split_suggestions WHERE id = ?')
+      .get<{ usage_multiplier: number | null }>(splitSuggestion.id);
+    assert.equal(storedBefore?.usage_multiplier, null, '落库必须保留 NULL');
     const accept = { decision: 'accept', suggestionId: splitSuggestion.id, planId: splitSuggestion.proposedPlan.id };
     const r1 = await srv.api(`/api/v1/goals/${goal.id}/split`, { method: 'POST', json: accept });
     assert.equal(r1.status, 200, JSON.stringify(r1.body));

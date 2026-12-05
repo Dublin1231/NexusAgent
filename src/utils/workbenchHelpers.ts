@@ -94,13 +94,13 @@ export function getBudgetState(used: number, budget: number | null | undefined):
 }
 
 /**
- * 「自动」分工方式的演示判定规则（纯函数，非 AI 调用）。
- * 上线接入后端适配器后，将由后端任务拆分引擎决定并移除此演示规则。
+ * 仅 demo 使用，real 模式以后端 server/orchestrator/splitPlanner 为准。
+ * 本副本必须与后端规则保持一致；防分叉测试见 server/test/splitPlanner.test.ts。
  */
 export interface GoalClassificationResult {
   kind: 'simple' | 'complex';
   reason: string;
-  isDemoRule: true;
+  ruleSource: 'rule';
 }
 
 const COMPLEX_GOAL_KEYWORDS = [
@@ -129,15 +129,15 @@ export function classifyGoal(
 ): GoalClassificationResult {
   const trimmed = (text || '').trim();
   if (!trimmed) {
-    return { kind: 'simple', reason: '内容为空，默认独立完成', isDemoRule: true };
+    return { kind: 'simple', reason: '内容为空，默认独立完成（规则判定）', ruleSource: 'rule' };
   }
 
   const matchedKeyword = COMPLEX_GOAL_KEYWORDS.find((kw) => trimmed.includes(kw));
   if (matchedKeyword) {
     return {
       kind: 'complex',
-      reason: `包含多步/大范围关键词「${matchedKeyword}」（演示规则）`,
-      isDemoRule: true,
+      reason: `包含多步/大范围关键词「${matchedKeyword}」（规则判定）`,
+      ruleSource: 'rule',
     };
   }
 
@@ -145,8 +145,8 @@ export function classifyGoal(
   if (/先.+再/.test(trimmed) || /(?:^|\s)[1-9][.、）)].*(?:\n|\s)[2-9][.、）)]/.test(trimmed)) {
     return {
       kind: 'complex',
-      reason: '包含多阶段步骤描述（演示规则）',
-      isDemoRule: true,
+      reason: '包含多阶段步骤描述（规则判定）',
+      ruleSource: 'rule',
     };
   }
 
@@ -155,16 +155,16 @@ export function classifyGoal(
   if (trimmed.length > 48 || clauseCount >= 3) {
     return {
       kind: 'complex',
-      reason: '目标包含多个子句或较长上下文（演示规则）',
-      isDemoRule: true,
+      reason: '目标包含多个子句或较长上下文（规则判定）',
+      ruleSource: 'rule',
     };
   }
 
   void context;
   return {
     kind: 'simple',
-    reason: '简短单一任务，先由一个执行者独立完成（演示规则）',
-    isDemoRule: true,
+    reason: '简短单一任务，先由一个执行者独立完成（规则判定）',
+    ruleSource: 'rule',
   };
 }
 

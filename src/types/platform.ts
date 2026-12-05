@@ -267,7 +267,8 @@ export interface SplitSuggestionData {
   id: string;
   taskCount: number;
   executorCount: number;
-  usageMultiplier: number;
+  /** null 表示暂无真实历史估算，显示「暂无法估算」 */
+  usageMultiplier: number | null;
   reason: string;
   proposedPlan: RouterDispatchPlan;
   status: 'pending' | 'accepted' | 'dismissed';
