@@ -30,7 +30,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 起始页建议 chip | 按项目是否 Git 生成 3 条 + 客户回复模板 | `workbenchHelpers` | 无对应后端字段 | **无对应后端字段**；建议文案本地生成 |
 | 分工方式 | `auto/single/collab` 本地 state | `goalDivisionMode` | `POST /api/v1/goals.divisionMode` | 目标接口待实现 |
-| 自动复杂度判定 | 关键词/长度/分句规则，`isDemoRule: true` | `classifyGoal` | 目标契约：后端拆分引擎 | 当前不是 AI 判定 |
+| 自动复杂度判定 | 关键词/长度/分句规则，`ruleSource: 'rule'`（BE-330 已移至后端 `server/orchestrator/splitPlanner.ts`；前端 `workbenchHelpers.ts` 同名函数仅 demo 模式使用） | `classifyGoal` | 目标契约：后端拆分引擎 | 后端规则判定已接入，非 AI；demo 分支仍保留本地副本 |
 | 提交目标 | 本地创建 Conversation/Task，计费 | `submitStartPagePrompt` | `POST /api/v1/goals` | 未调用目标接口 |
 | 客户回复草稿 | 本地规则生成，敏感词本地匹配 | `generateCustomerReplyDraft` | 目标契约：`customerReplyDraft` | 无真实模型/知识库 |
 

@@ -781,9 +781,9 @@ mock 中的说明（`initialData.ts` 会话 4）：
 | `divisionMode === 'auto'` 且 `classification.kind === 'complex'` 且未 dismissed | `single_with_split_suggestion` |
 | 其他 | `direct_single` |
 
-### 6.3 自动判定规则（演示）
+### 6.3 自动判定规则
 
-`classifyGoal` 是**纯函数演示规则**，`isDemoRule: true`，不是 AI 判定：
+`classifyGoal` 是**纯函数规则判定**（BE-330 起移至后端 `server/orchestrator/splitPlanner.ts`，`ruleSource: 'rule'`），不是 AI 判定。前端 `src/utils/workbenchHelpers.ts` 保留同名函数仅供 demo 模式使用，real 模式以后端实现为准：
 
 - 关键词命中：`并且`、`然后`、`同时`、`多个`、`重构`、`迁移`、`上线`、`发布`、`拆分`、`并行`、`联调`、`架构`、`全量`、`以及`、`同步更新`、`并补`、`并更新`。
 - 多阶段句式：`先…再…`、`1. … 2. …`。

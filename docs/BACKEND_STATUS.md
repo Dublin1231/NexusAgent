@@ -518,7 +518,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 6. **发送消息 / 运行指令拦截**：没有 `/api/v1/conversations/:id/messages`（real）或 `/runs/:id/steer` 后端实现；预算只拦截目标/任务/运行创建。
 7. **Goal threadStatus 自动转换**：running / pending_approval / idle 的自动推进未实现。
 8. **Run 暂停/恢复/待人工干预/steer**：未实现；Run 只有排队、运行、完成、终止路径。
-9. **真实 AI 拆分/派发**：`classifyGoal` 与 `buildDispatchPlan` 是规则判定，状态事件 payload 明确写 `isDemoRule: true`。
+9. **真实 AI 拆分/派发**：`classifyGoal`（BE-330 起在 `server/orchestrator/splitPlanner.ts`）与 `buildDispatchPlan` 是规则判定，非 AI；状态事件 payload 字段为 `ruleSource: 'rule'`（原 `isDemoRule: true` 已随 BE-330 替换）；预计用量 `usageMultiplier` 在无真实历史估算前恒为 `null`（“暂无法估算”），不再用步骤数冒充倍数。
 10. **独立 Change 表 / change.goal_id**：OQ-13 要求 task/run/evidence/change 均带 `goal_id`；当前 tasks/runs/evidence/artifacts 有 `goal_id`，没有独立 `changes` 表，变更仍由前端派生。
 11. **真实模型网关/登录态**：Magpie 子进程、动态端口、健康检查、登录态检测均未接入；real 模式显示“未验证”，启动/停止/连接测试禁用。
 12. **执行者删除接口**：`DELETE /api/v1/executors/:id` 未实现；real 前端删除按钮禁用。
