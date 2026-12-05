@@ -42,12 +42,13 @@ export function buildDispatchPlan(prompt: string, providerId: string): RouterDis
 }
 
 export function buildSplitSuggestion(plan: RouterDispatchPlan, reason: string): SplitSuggestionData {
+  const normalizedReason = reason.replace(/演示规则/g, '规则判定');
   return {
     id: newId('split'),
     taskCount: plan.steps.length,
     executorCount: new Set(plan.steps.map((s) => s.agentId)).size,
-    usageMultiplier: plan.steps.length,
-    reason: /演示规则|规则判定/.test(reason) ? reason : `${reason}（规则判定，非 AI）`,
+    usageMultiplier: null,
+    reason: normalizedReason.includes('规则判定') ? normalizedReason : `${normalizedReason}（规则判定）`,
     proposedPlan: plan,
     status: 'pending',
   };

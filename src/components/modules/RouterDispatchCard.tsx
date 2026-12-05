@@ -169,6 +169,7 @@ export const SplitSuggestionCard: React.FC<SplitSuggestionCardProps> = ({
   onContinueSingle,
 }) => {
   const isPending = suggestion.status === 'pending';
+  const reasonText = suggestion.reason.replace(/演示规则/g, '规则判定');
 
   return (
     <div
@@ -182,7 +183,7 @@ export const SplitSuggestionCard: React.FC<SplitSuggestionCardProps> = ({
               任务拆分建议
             </span>
             <span className="px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]">
-              演示规则
+              规则判定
             </span>
             {suggestion.status === 'accepted' && (
               <span className="px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium bg-[var(--color-success-bg)] text-[var(--color-success)]">
@@ -197,11 +198,18 @@ export const SplitSuggestionCard: React.FC<SplitSuggestionCardProps> = ({
           </div>
           <p className="text-[12.5px] text-[var(--color-text)] mt-1 leading-relaxed">
             建议拆成 <strong>{suggestion.taskCount}</strong> 个任务，由{' '}
-            <strong>{suggestion.executorCount}</strong> 个执行者团队协作，预计用量约为独立完成的{' '}
-            <strong>{suggestion.usageMultiplier} 倍</strong>。
+            <strong>{suggestion.executorCount}</strong> 个执行者团队协作，
+            {suggestion.usageMultiplier == null ? (
+              <span data-testid="split-usage-estimate">预计用量：暂无法估算</span>
+            ) : (
+              <span data-testid="split-usage-estimate">
+                预计用量：约为独立完成的 <strong>{suggestion.usageMultiplier}</strong> 倍
+              </span>
+            )}
+            。
           </p>
           <p className="text-[11.5px] text-[var(--color-text-secondary)] mt-0.5">
-            判定依据：{suggestion.reason}
+            判定依据：{reasonText}
           </p>
         </div>
       </div>
