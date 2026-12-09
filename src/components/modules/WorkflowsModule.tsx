@@ -401,7 +401,7 @@ export const WorkflowsModule: React.FC = () => {
     // Sequential stepping through nodes
     const nowStr = new Date().toTimeString().split(' ')[0];
     setTestLogs([
-      `[${nowStr}] 启动流水线试运行: ${currentWf.name}`,
+      `[${nowStr}] ${previewOnly ? '启动流水线试运行' : '启动流水线仿真'}: ${currentWf.name}`,
       `[${nowStr}] 目标: ${targetLabel}`,
     ]);
 
