@@ -304,6 +304,13 @@ function stateEventTypes(db: SqlDatabase, runId: string): string[] {
     .map((r) => r.event_type);
 }
 
+function stateEventPayloads(db: SqlDatabase, runId: string, eventType: string): Array<Record<string, any>> {
+  return db
+    .prepare('SELECT payload_json FROM run_state_events WHERE aggregate_id = ? AND event_type = ? ORDER BY id')
+    .all<{ payload_json: string }>(runId, eventType)
+    .map((r) => JSON.parse(r.payload_json));
+}
+
 test('runService：adapterFactory=null 时 start 抛 42201（AGENT_UNAVAILABLE）', async () => {
   const rig = createRig(null);
   try {
@@ -595,6 +602,10 @@ test('runService：Git 项目经 WorktreeService.ensureForTask 绑定 workdir �
     }>(run.id);
     assert.equal(row?.worktree_id, 'wt-1');
     assert.equal(row?.timeout_class, 'coding');
+    assert.deepEqual(stateEventPayloads(rig.db, run.id, 'run.started').at(-1), {
+      adapterId: 'codex-cli',
+      branch: 'nexus/1',
+    });
   } finally {
     await rig.close();
   }
