@@ -611,15 +611,16 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 
 | 项 | 结果 |
 | :--- | :--- |
-| 合入方式 | `merge/be-333-fe-09-fe-10` 以 `--ff-only` 合入 main，HEAD `2891264`；三个源分支 `feat/be-dispatch-branch-queue-sse` @ `7cead70`、`feat/fe-09-workflow-preview` @ `5a1b4ce`、`feat/fe-10-real-hide` @ `8d598de`；BE-333b 随后以 `merge/be-333b` 快进合入 main `1cdbef1` |
+| 合入方式 | `merge/be-333-fe-09-fe-10` 以 `--ff-only` 合入 main，HEAD `2891264`；三个源分支 `feat/be-dispatch-branch-queue-sse` @ `7cead70`、`feat/fe-09-workflow-preview` @ `5a1b4ce`、`feat/fe-10-real-hide` @ `8d598de`；BE-333b 随后以 `merge/be-333b` 快进合入 main `1cdbef1`；BE-310b 随后以 `merge/be-310b` 合入 main `4ab766c` |
 | BE-333a | ✅ 已完成（`7cead70`）：`DispatchResult` / `DispatchRunItem.branch`（string \| null）；`run.queued` / `run.updated` payload 带 `queuePosition`；`run.started` payload 带 `branch`；SlotService 五种队列变化（入队、放行、cancel、promote、超时移除）都有回调。333b ✅ 已完成（`1cdbef1`）：按 OQ-07 维持「事件只通知、不带业务数据」，`RunDto` 增加 queuePosition/branch 计算字段，bootstrap 返回活跃 runs，requeue 补发 `run.queued`，前端 `STREAM_EVENT_TYPES` 加 `run.updated` |
 | FE-09 | ✅ 已完成（`a6facf1`、`5a1b4ce`）：real 模式预览横幅、禁用单步调试与试运行入口、去除“仿真”文案、编排页 AC-27；`?dev=1` 例外：real + `?dev=1` 下运行入口仍可用 |
 | FE-10 | 10a ✅ 已完成（`8d598de`）：real 模式隐藏 Gemini 兜底、侧边聊天、仿真入口、暂停/继续、设置里无关分区，资料页演示统计、存证「演示」角标、开发者开关不再显示，短文案替换完成；走查 H4：基线 5 处（AuthModal:904、SpaceAndCodexModals:515、AgentsModule:1623/1714、SettingsModule:2299），4 处已改成短说法，SettingsModule:2303 保留；派发卡（RouterDispatchCard）当前没有这句完整口径，随 FE-03 S-10 摘要行处理；10b 未开始：real 模式交互 toast 与菜单/弹窗仍含「演示」（`DirectThreadComponents:1424/1581`、`FilesModule:409/417/425`、`GoalOutputPanel:541/545/549`、`RightPanelTabViews:627`、`EvidencePanelViews:1318`） |
-| 验证 | `npm ci`、`npm run lint`、`npm test` 通过（500 tests / 493 pass / 0 fail / 7 skipped）；build、e2e（16 tests / 13 passed / 3 skipped）、procguard（13 tests / 0 failed）、doctor、dev:fake（4322，首页与 `/api/health` 均 200）均已复验 |
+| 验证 | `npm ci`、`npm run lint`、`npm test` 通过（505 tests / 498 pass / 0 fail / 7 skipped）；build、e2e（16 tests / 13 passed / 3 skipped）、procguard（17 tests / 0 failed）、doctor、dev:fake（首页、`/api/health`、`/api/v1/bootstrap` 均 200，`runs` 为数组）均已复验 |
 
 **遗留（非阻断）**
 
 - BE-333b（已按读模型完成，`1cdbef1`）：不再给 `sse_log` 加 payload 列；SSE 只发通知，`RunDto` 提供 queuePosition/branch，前端收到 `run.updated` 后重拉。遗留：前端 store 还没消费 `snap.runs`（留给 FE-03/FE-04）；`RealRunSnapshot` 是手写的 RunDto 镜像；requeue 幂等测试只覆盖「已结束」路径，「已在队列或正在执行」时不补发事件这条没有测到。
+- BE-310b（合入 `4ab766c`，源分支 `feat/be-310b-job-members` @ `6401113`）：procguard job-info 运行期刷新 Job 成员 PID（`--job-info-interval-ms`，默认 0 时不变），processManager 保留 job-info 并提供 `readJobMembers`；BE-310 第二段仍未关闭，关闭条件是 VR-212 脚本改用产品 procguard 并复测通过。遗留：轮询（1000ms）会漏掉短命进程；`process-jobs/` 在自然退出和崩溃后都会残留，清理责任未定；`JobMembers` 没有暴露 `refreshFailures`；`updatedAt` 是毫秒级 epoch 数字；`thread::spawn` 失败时会泄漏句柄；P2 的断链断言对时序敏感，建议改成有界轮询。
 - FE-10 10b：real 模式交互 toast / 菜单 / 弹窗仍含「演示」文案（位置见上表）；同类还有 `evidenceStore:157` 的删除 toast。需统一改文案，并补「demo 与 `?dev=1` 下仍可见」的自动化回归。
 - AC-27 的页面文字扫描已覆盖一级页面与设置分区，但不覆盖点击后才出现的 toast / 菜单 / 弹窗；10b 完成后应补交互层扫描。
 - `npm ci` 仍报告 3 个依赖漏洞（1 moderate / 1 high / 1 critical），既有依赖未处理。
