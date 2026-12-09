@@ -585,6 +585,7 @@ node scripts/p2/p2b-readiness.mjs --codex-home "%LOCALAPPDATA%\nexus-p2b\codex-h
   - **Codex：未验证（网关断流）**。使用 C2 托管目录，策略为只接受 cwd 在实验仓库内、内容为 `npm test` 的 `commandExecution`，其他一律 `decline`。`thread/start` 正常（`model="workbuddy-ai/deepseek-v4.1-flash-sg"`、`provider="magpie"`、`sandbox=workspaceWrite`），但 turn 收到 4 次 `responseStreamDisconnected` / `Reconnecting... waiting for network`，未产生任何 `commandExecution` 审批，未跑到 `npm test`。Job 关闭 `34ms`、`residual=0`。Codex 的 Job 路径仍为 `unverified`。
   - **预算**：有效调用 `8/8`，尝试 `9`。第 7 次为 `aws-quick/smart` `model_not_found` 404，0 上游消耗，不计有效调用；随后 Claude、Codex 各 1 次。按要求不再重试。
   - **启动前零消耗检查**：`workbuddy-ai/deepseek-v4.1-flash-sg` 在 `/v1/models` 中（HTTP 200，`count=66`），两侧才启动真实回合。
+  - **2026-12-09 追加（产品宿主复测，通过）**：`p2b-vr212-procguard.mjs --agent codex` 改用产品 `tools/procguard/bin/nexus-procguard.exe`（`--parent-pid`、`--job-info-interval-ms 500`），先做零调用预检（端口、`/v1/models`、`thread/start` 沙箱字段、Job 成员），再发起唯一一次真实调用。证据：[p2b-vr212-codex.product-procguard.jsonl](server/agents/codex/fixtures/p2b-vr212-codex.product-procguard.jsonl)。codex 40004 与 node 39640/13788 均在 `memberPids`（seq=21，共 7 个成员：codex、conhost、pwsh、conhost、node、cmd、node）；11 份快照 `limitFlags=0x2000`、`hasBreakawayOk=false`、`hasSilentBreakawayOk=false`、`refreshFailures=0`；Job 关闭 650ms、残留 0，15 秒窗口复核 tree/tracked/setInterval 全 0、无 `.git/index.lock`；无 `responseStreamDisconnected`；`turn/start` 审批走普通 `accept`，未写入 execpolicy。预算由 7/8 用至 8/8。`p2b-vr212-codex.jsonl` 保留为旧一轮（网关断流）的非协议样本，供 `codexProtocol.test.ts` 的 fail-closed 用例使用。
 
 - **命令**：
 ```powershell
@@ -610,7 +611,7 @@ node scripts/p2/p2b-vr212-procguard.mjs --agent codex
      job_kill_result residual=0 trackedCount=5 elapsedMs=56
      post_kill_15s treeRemainingCount=0 trackedRemainingCount=0 setIntervalRemainingCount=0 indexLockExists=false
      ```
-  3. Codex（[p2b-vr212-codex.jsonl](server/agents/codex/fixtures/p2b-vr212-codex.jsonl)）：
+  3. Codex（[p2b-vr212-codex.jsonl](server/agents/codex/fixtures/p2b-vr212-codex.jsonl)，旧一轮、网关断流；新证据见上方 2026-12-09 追加）：
      ```text
      thread_start model="workbuddy-ai/deepseek-v4.1-flash-sg" modelProvider="magpie" sandbox.type="workspaceWrite"
      error {"message":"Reconnecting... waiting for network","codexErrorInfo":{"responseStreamDisconnected":...}}
@@ -641,7 +642,7 @@ node scripts/p2/p2b-vr212-procguard.mjs --agent codex
   - 产品约束成立：**Agent 进程必须一出生就在 Job 里**（`CREATE_SUSPENDED` 或 `PROC_THREAD_ATTRIBUTE_JOB_LIST`），**不能用 adopt**。先 spawn 后接管的竞态窗口会漏掉已派生的子进程。
   - Claude `processTreeKill` 标为 `verified (caveat: 子进程归属未经 Job 查询确认)`（零调用 `dry-run` 与 `bash.exe` 夹具已由 `QueryInformationJobObject`/`IsProcessInJob` 验证断链子进程仍在 Job 内且 `LimitFlags=0x2000` 无 breakaway，但 VR-212 Claude 当次实跑未做运行时 Job 查询）。
   - Codex `processTreeKill` 按新口径保持 `unverified`：VR-205 的 `taskkill /T /F` 路径曾通过，但产品已改为必须 Job 内出生；真实 Codex 会话因网关断流未跑到 `npm test`。
-  - 在 Codex Job 路径（VR-212）复测通过前，Dispatcher 暂停向 Codex 派发**所有会执行命令的任务**（不只是可写任务；返回 `42230`），下一轮预算 1 次复测；Claude 不受影响。
+  - 在 Codex Job 路径（VR-212）复测通过前，Dispatcher 暂停向 Codex 派发**所有会执行命令的任务**（不只是可写任务；返回 `42230`）。2026-12-09 产品宿主复测已通过；P2b 预算已用完（8/8），再做真实调用需产品负责人重新批预算；S1 门禁解除待产品决策（`capabilities.json` 仍为 `unverified`，代码仍 fail-closed）。Claude 不受影响。
 
 ---
 

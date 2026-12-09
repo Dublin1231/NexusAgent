@@ -35,7 +35,7 @@ P2 Windows 验证 ✅ + P2b 补测（Y）──┐ │
 FE-00 拆 store ─► FE-01…FE-10（按域跟随后端接口完成） ─┴─► P5b 端到端验收 ─► P6 Electron
 ```
 
-关键路径：**P2 ✅ → P2b（仅剩 VR-212 Codex 1 次复测） + BE-310 Rust procguard → P3b → P3c → P5a → P5b**。P3a（除 BE-305 依赖 BE-310 外）和 FE-00 不依赖 P2，可以马上开始。**在 VR-212 Codex 通过前，暂停向 Codex 派发所有会执行命令的任务（不只是可写任务；下轮预算 1 次复测）；Claude 不受影响**（`processTreeKill` 与 `worktreeCompatible` 均已验证）。
+关键路径：**P2 ✅ → P2b（VR-212 Codex 已通过，预算已用完 8/8） + BE-310 Rust procguard → P3b → P3c → P5a → P5b**。P3a（除 BE-305 依赖 BE-310 外）和 FE-00 不依赖 P2，可以马上开始。**在 VR-212 Codex 通过前，暂停向 Codex 派发所有会执行命令的任务（不只是可写任务）；VR-212 Codex 已通过；S1 门禁解除待产品决策，capabilities.json 仍为 unverified，代码仍 fail-closed；P2b 预算已用完（8/8），再做真实调用需产品负责人重新批预算；Claude 不受影响**（`processTreeKill` 与 `worktreeCompatible` 均已验证）。
 
 ---
 
@@ -77,13 +77,13 @@ C 写实验脚本，Y 在本机执行，结果写进 `AGENT_ADAPTER_VERIFICATION
 
 ## P2b Windows 补测（阻塞 Codex 命令执行任务）｜Y + C｜S
 
-提示词见 `docs/P2B_WINDOWS_SUPPLEMENT_PROMPT.md`。本轮有效调用 `8/8`（尝试 `9`，`aws-quick/smart` 404 不计），**下一轮预算 1 次复测（仅 VR-212 Codex）**。
+提示词见 `docs/P2B_WINDOWS_SUPPLEMENT_PROMPT.md`。本轮有效调用 `8/8`（尝试 `9`，`aws-quick/smart` 404 不计），**P2b 预算已用完（8/8）；VR-212 Codex 已通过，再做真实调用需产品负责人重新批预算**。
 
 | ID | 实验 | 验收 / 当前结果（2026-11-25） | 阻塞 |
 |---|---|---|---|
 | VR-210 | worktree 兼容：在 `git worktree add` 出来的目录里，Codex（app-server，`workspace-write`）和 Claude（SDK）各改一个文件；然后由沙箱外的平台进程 `git add/commit`；检查 ACL、`git worktree remove` | **Claude：`verified`**；**Codex：拆分为 `verified (elevated, ~/.codex)` 与托管目录 + `unelevated` 下 `unverified`**。“Agent 只写、平台提交”成立；另证实 `icacls /remove:g *SID` 对无映射能力 SID 固定返回 `exit=1332` 无法清理 | 托管+unelevated worktree 写仍待 Codex 路径闭环；Claude 不受阻 |
 | VR-211 | 网关隔离 + 沙箱边界：Codex 隔离 `CODEX_HOME`（固定 `%LOCALAPPDATA%`）+ `[windows] sandbox = "unelevated"`；Claude `settingSources: []` + 假 key | **两边 `customGateway = verified`（Q-G 撤销：网关模式下两边均无需本地登录态）**；零调用 `codex sandbox` 补测确认 `unelevated` 外部写入被拒边界成立。默认 `sandbox = "unelevated"`，**`elevated` 不排期（`path deny` 超时中断会造成宿主 ACL 半途写入）** | 已解除（AC-24） |
-| VR-212 | procguard 原型接入真实 Agent：用 `CREATE_SUSPENDED` Job 包住真实 `claude.exe` 和 `codex.exe`，各跑一次 `npm test` 类任务后终止 | **`dry-run`（23ms）与 `Claude`（56ms）均已实测 `CREATE_SUSPENDED`（非 `adopt`），Claude `processTreeKill = verified (caveat: 子进程归属未经 Job 查询确认)`**（另零调用 `dry-run` 与 `bash.exe` 夹具已由 `QueryInformationJobObject`/`IsProcessInJob` 证实 `LimitFlags=0x2000` 无 breakaway 且断链子进程仍在 Job 内）；**Codex 因网关断流未跑到 `npm test`，仍 `unverified`（下一轮预算 1 次复测）**；复测脚本已切换产品 procguard（`7d725b7`），扣预算前零调用预检，`--preflight-only` 不扣预算；复测只能跑 `--agent codex`，claude 和 codex 共用同一份预算，误跑会把预算用掉 | 通过前暂停向 Codex 派发**所有会执行命令的任务**；Claude 不受影响 |
+| VR-212 | procguard 原型接入真实 Agent：用 `CREATE_SUSPENDED` Job 包住真实 `claude.exe` 和 `codex.exe`，各跑一次 `npm test` 类任务后终止 | **`dry-run`（23ms）与 `Claude`（56ms）均已实测 `CREATE_SUSPENDED`（非 `adopt`），Claude `processTreeKill = verified (caveat: 子进程归属未经 Job 查询确认)`**（另零调用 `dry-run` 与 `bash.exe` 夹具已由 `QueryInformationJobObject`/`IsProcessInJob` 证实 `LimitFlags=0x2000` 无 breakaway 且断链子进程仍在 Job 内）；**Codex：processTreeKill = verified（2026-12-09，产品 nexus-procguard.exe，main 0ccadc1）**——codex 40004 与 node 39640/13788 均在 `memberPids`（seq=21），7 个成员无 breakaway，关闭 Job 650ms 后残留 0，未断流；证据文件 `p2b-vr212-codex.product-procguard.jsonl`，`p2b-vr212-codex.jsonl` 保留为旧一轮（网关断流）的非协议样本供测试使用；P2b 预算已用完（8/8），再做真实调用需产品负责人重新批预算 | 通过前暂停向 Codex 派发**所有会执行命令的任务**；VR-212 Codex 已通过；S1 门禁解除待产品决策，capabilities.json 仍为 unverified，代码仍 fail-closed；Claude 不受影响 |
 | VR-213 | Codex `turn/steer`（可选）：运行中插入一条消息 | `unverified`（预算用尽未执行） | 不阻塞（FR-CHAT-06 有降级） |
 
 ---
@@ -105,7 +105,7 @@ C 写实验脚本，Y 在本机执行，结果写进 `AGENT_ADAPTER_VERIFICATION
 | BE-310b | **Windows 能力 SID ACL 清理（挂载到卸载 / 回收流程）**：针对无 LSA 映射、导致 `icacls /remove:g *SID` 报 `1332` 的沙箱能力 SID，通过 Win32 ACL API（按二进制 SID 移除 `AccessRule`）实现安全清理；步骤：**① 先备份目标路径 SDDL → ② 只删产品自己添加的沙箱 SID ACE（不动基线已有 ACE）→ ③ 删后重新读取 DACL 校验 0 残留**；清理范围包含 worktree、托管目录及 **`%TEMP%`**（兜底未排除或历史残留情况）；挂载到 BE-304 worktree 回收与 APP-604 卸载流程 | `server/process/aclCleanup.ts`、`server/process/win32Acl.ps1`、`scripts/acl-cleanup-uninstall.ps1`、`server/test/aclCleanup.test.ts` | ✅ 已完成（2026-11-26）；单测/本机集成测试：对含无映射能力 SID 的测试目录与 `%TEMP%` 探测目录备份 SDDL → 按 SID 移除 → 校验该 ACE 消失且基线 ACE 与原权限未损 | — |
 | BE-308b | `stateEvents.ts` 的 `redactPayload`/`redactText` 改为复用 `server/logging.ts` 的 `redact()`/`redactText()`（修 `sk-` 短 key 漏打码、Error/循环引用不处理） | `server/events/stateEvents.ts`、`server/test/stateEventsRedact.test.ts`、`server/test/migrate.test.ts`（同步新打码格式） | ✅ 已完成（2026-11-28）；复用 `server/logging.ts` 的 `redact()`/`redactText()` 并补齐短 key/Error/循环引用单测，双驱动 349 tests（347 pass / 2 skipped）全过；**备注**：stateEvents 占位符从 `[REDACTED]` 改为 `sk-****`/`****` 前缀格式，历史存证正文不可变仍自洽；客户端 `clientHash` 需按新 `redactText` 计算，FE-07 接入 BE-503 时扫一遍 `[REDACTED]` 字面量 | 308 |
 | QA-W2a | 测试稳定性：procguard 写 job-info 改为「写临时文件 + 原子改名」（修 P8 读到半截 JSON）；`reconcile.test.ts` R1 去掉对固定 `stepDelayMs` 的时间依赖；不允许用读侧重试掩盖 | `tools/procguard/src/main.rs`、`server/test/reconcile.test.ts` | ✅ 已完成（2026-11-28）；job-info 原子写（临时文件+改名）、R1 去时间依赖，消除 P8/R1 竞态，读侧无重试；procguard 单测/集成测试与双驱动 349 tests（347 pass / 2 skipped）全过 | 305、307、310 |
-| BE-310c | BE-310c（分支 `feat/be-310b-job-members`，合入 `4ab766c`；历史上误称 310b）：procguard job-info 运行期刷新 Job 成员 PID（`--job-info-interval-ms`，默认 0 时不变），processManager 保留 job-info 并提供 `readJobMembers`（源分支 @ `6401113`）。BE-310 第二段仍未关闭；关闭条件：VR-212 脚本改用产品 procguard 并复测通过 | ✅ 已完成（4ab766c） | 遗留：轮询（1000ms）会漏掉短命进程；`process-jobs/` 在自然退出和崩溃后都会残留，清理责任未定；`refreshFailures` 已在 VR-212 脚本单补上（`7d725b7`）；`updatedAt` 是毫秒级 epoch 数字；`thread::spawn` 失败时会泄漏句柄；P2 的断链断言对时序敏感，建议改成有界轮询 | — |
+| BE-310c | BE-310c（分支 `feat/be-310b-job-members`，合入 `4ab766c`；历史上误称 310b）：procguard job-info 运行期刷新 Job 成员 PID（`--job-info-interval-ms`，默认 0 时不变），processManager 保留 job-info 并提供 `readJobMembers`（源分支 @ `6401113`）。BE-310 第二段：Codex 一半已满足（2026-12-09 产品宿主 + Job 成员查询复测通过）；Claude 一半仍缺产品宿主复测，第二段暂不关闭 | ✅ 已完成（4ab766c） | 遗留：轮询（1000ms）会漏掉短命进程；`process-jobs/` 在自然退出和崩溃后都会残留，清理责任未定；`refreshFailures` 已在 VR-212 脚本单补上（`7d725b7`）；`updatedAt` 是毫秒级 epoch 数字；`thread::spawn` 失败时会泄漏句柄；P2 的断链断言对时序敏感，建议改成有界轮询 | — |
 
 ---
 
@@ -118,7 +118,7 @@ C 写实验脚本，Y 在本机执行，结果写进 `AGENT_ADAPTER_VERIFICATION
 | BE-313 | Codex 协议解码器（app-server 首选、exec-json 回退）：用 VR-201 的 fixture 回放，归一化成平台事件 | `server/agents/codex/codexProtocol.ts`、`server/agents/codex/codexProtocolTypes.ts`、`server/agents/codex/appServerProtocol.ts`、`server/agents/codex/execJsonProtocol.ts`、`server/test/codexProtocol.test.ts` | ✅ 已完成（2026-11-28）；fixture 回放测试 100% 覆盖已录事件（app-server + exec-json），双驱动 372 tests（370 pass / 2 skipped）全过；**备注**：`turn.status` 的 `interrupted` 场景目前通过 `{status: 'failed', outcome: 'interrupted'}` 表达，不在枚举里新增值；下游消费方（尤其 BE-324）必须读 `outcome` 字段才能分清“中断”和“真失败”，不能只看 `status` | VR-201/202/204 |
 | BE-314 | CodexCliAdapter：会话生命周期、审批回传（**支持 `commandExecution` 白名单审批，不假设写入一定走 `fileChange`**）、steer、stop（协议取消 + 经 BE-310 Rust `nexus-procguard.exe` 出生即入 Job，禁止 `adopt`）、env 注入（**托管 `CODEX_HOME` 固定 `%LOCALAPPDATA%`**，禁止 `%TEMP%`；**托管 `config.toml` 显式 `[windows] sandbox = "unelevated"` 与 `[sandbox_workspace_write] exclude_tmpdir_env_var = true`**，**`elevated` 不排期（`path deny` 超时中断会造成宿主 ACL 半途写入），且不得对 `%USERPROFILE%` 及其祖先配置 `deny` 路径**；**`thread/start` 后校验 `sandbox.type === "workspaceWrite"` 与 `sandbox.excludeTmpdirEnvVar === true`，不符 fail closed**；**启动前零消耗校验模型在 `/v1/models`**；网关模式免本地登录态）、续接 | `server/agents/codex/codexAdapter.ts`、`server/test/codexAdapter.test.ts`、`server/test/codexAdapter.real.test.ts` | **✅ 已完成（2026-11-28）**：单测 8 + real 2（默认 skip，门禁 `NEXUS_REAL_AGENT_TESTS=1`）；**S1 门禁下真实测试限只读探测与单纯写文件两类，VR-212 Codex 通过前不放开一般命令执行**。单测覆盖 `sandbox.type`/`excludeTmpdirEnvVar` 不符 fail closed、`/v1/models` 缺失拦截、`commandExecution` 白名单审批、`CODEX_HOME` 路径校验与**禁止配置 `%USERPROFILE%` 及其祖先 `deny` 路径**；`test:real-agents`：只读与写文件（VR-212 Codex 通过后开放命令执行任务） | 313、305、310；命令执行任务需 VR-212 Codex 通过 |
 | BE-315 | Claude 协议/驱动：Agent SDK（首选）+ stream-json（回退）；`canUseTool` 挂起、interrupt、拿 pid | `server/agents/claude/claudeProtocol.ts`、`server/agents/claude/claudeProtocolTypes.ts`、`server/agents/claude/agentSdkProtocol.ts`、`server/agents/claude/streamJsonProtocol.ts`、`server/test/claudeProtocol.test.ts` | 协议解码层已完成（2026-11-28）：`server/agents/claude/claudeProtocol.ts`、`claudeProtocolTypes.ts`、`agentSdkProtocol.ts`、`streamJsonProtocol.ts`、`server/test/claudeProtocol.test.ts`；真实进程拉起与 `canUseTool` 运行时挂起已随 BE-316 落地（2026-11-28）；`test:real-agents` 真实测试待 S6 门禁放开后验收 | VR-203/204 |
-| BE-316 | ClaudeCodeAdapter：同 314；`spawnClaudeCodeProcess` 经 Rust `nexus-procguard.exe`（出生即入 Job，禁止 `adopt`）拉起原生 `claude.exe`；网关模式用 `settingSources: []` + 假 key（免本地登录态）+ 启动前零消耗校验模型在 `/v1/models` | `server/agents/claude/claudeAdapter.ts`、`server/test/claudeAdapter.test.ts`、`server/test/claudeAdapter.real.test.ts` | **✅ 已完成（2026-11-28）**：单测 7 + real 3（默认 skip，门禁 `NEXUS_REAL_AGENT_TESTS=1`）。同 314；`interrupt()` 抛错归类为用户终止；用量按架构 §8.1 口径；VR-210/211/212 已通过，不受 Codex 阻塞。<br>- **重要备注**：当前**未真正引入 `@anthropic-ai/claude-agent-sdk`**，走的是原生 `claude.exe` + 双向 stream-json 等价协议驱动，非 SDK `query()` 路径；SDK 钩子位置已预留，待许可确认后切换。<br>- **processTreeKill caveat 未能去除（2026-11-28）**：接口已提供（BE-310c），尚未用于真实 Codex 复测——`readJobMembers` 已能读取 Job 成员 PID，但 VR-212 复测脚本尚未切换到产品 procguard；去除 caveat 仍以 BE-310 第二段关单为准 | 315、305、310 |
+| BE-316 | ClaudeCodeAdapter：同 314；`spawnClaudeCodeProcess` 经 Rust `nexus-procguard.exe`（出生即入 Job，禁止 `adopt`）拉起原生 `claude.exe`；网关模式用 `settingSources: []` + 假 key（免本地登录态）+ 启动前零消耗校验模型在 `/v1/models` | `server/agents/claude/claudeAdapter.ts`、`server/test/claudeAdapter.test.ts`、`server/test/claudeAdapter.real.test.ts` | **✅ 已完成（2026-11-28）**：单测 7 + real 3（默认 skip，门禁 `NEXUS_REAL_AGENT_TESTS=1`）。同 314；`interrupt()` 抛错归类为用户终止；用量按架构 §8.1 口径；VR-210/211/212 已通过，不受 Codex 阻塞。<br>- **重要备注**：当前**未真正引入 `@anthropic-ai/claude-agent-sdk`**，走的是原生 `claude.exe` + 双向 stream-json 等价协议驱动，非 SDK `query()` 路径；SDK 钩子位置已预留，待许可确认后切换。<br>- **processTreeKill caveat 未能去除（2026-11-28）**：接口已提供（BE-310c），尚未用于真实 Codex 复测——`readJobMembers` 已能读取 Job 成员 PID；Codex 已用产品宿主 + Job 成员查询验证（2026-12-09），Claude 的 caveat 仍在，未用产品宿主复测；去除 caveat 仍以 BE-310 第二段关单为准 | 315、305、310 |
 
 ---
 
@@ -224,8 +224,8 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 
 | 周 | 并行线 1（后端） | 并行线 2 | 你（Y） |
 |---|---|---|---|
-| W1 | P1、BE-301～305、**BE-310 Rust procguard（第一段）**、**BE-310b**；顺序：① P1 / 301 / 303 / 310 / 310b（已完成）→ ② 302（依赖 301）、305（依赖 310，均已完成）→ ③ 304（依赖 301、303、310b，已完成） | FE-00（已完成） | P2 ✅；P2b 主体完成（剩余 **VR-212 Codex 1 次复测**） |
-| W2 | **BE-310 第二段关单**（VR-212 复测通过、去掉 Claude caveat）、BE-306～309、BE-311～313 | FE-01、FE-09、FE-10 | VR-212 Codex（预算 1 次）及 BE-310 成品复测；确认 Claude SDK 许可 |
+| W1 | P1、BE-301～305、**BE-310 Rust procguard（第一段）**、**BE-310b**；顺序：① P1 / 301 / 303 / 310 / 310b（已完成）→ ② 302（依赖 301）、305（依赖 310，均已完成）→ ③ 304（依赖 301、303、310b，已完成） | FE-00（已完成） | P2 ✅；P2b 主体完成（**VR-212 Codex 已通过**，预算已用完 8/8） |
+| W2 | **BE-310 第二段关单**（VR-212 复测通过、去掉 Claude caveat）、BE-306～309、BE-311～313 | FE-01、FE-09、FE-10 | VR-212 Codex 已通过（预算 8/8 用完）；BE-310 成品复测待 Claude 产品宿主，需重新批预算；确认 Claude SDK 许可 |
 | W3 | BE-314～316、BE-321～325 | FE-02 | 真实适配器冒烟 |
 | W4 | BE-326～330、P4 | FE-03、FE-04 | — |
 | W5 | P5a | FE-05～FE-08 | — |
@@ -246,7 +246,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 7. **P2b 补测与沙箱决策（2026-11-26 收尾更新）**：
    - 默认 `sandbox = "unelevated"`（零调用 `codex sandbox` 已证实外部写入被拒）；**`elevated` 不排期（`path deny` 超时中断会造成宿主 ACL 半途写入，且本机未发现针对 `CodexSandboxOffline` 的出站阻断规则，离线账户直连成功）**；产品不得对 `%USERPROFILE%` 及其祖先配置 `deny` 路径（BE-314/BE-405）；Codex 沙箱 setup/ACL 写入阶段不得被 Job 强杀（BE-310）。
    - **Q-G 已撤销**：网关模式下两边均无需本地登录态。
-   - **VR-212 Codex 通过前暂停向 Codex 派发所有会执行命令的任务**（下一轮预算 1 次复测）；Claude 不受影响。实验根目录只剩 `%LOCALAPPDATA%\nexus-p2b`（`H:\nexus-p2b-clean`、`H:\nexus-p2b-strict` 已不存在），保留待产品负责人决定。
+   - **VR-212 Codex 通过前暂停向 Codex 派发所有会执行命令的任务**；VR-212 Codex 已通过；S1 门禁解除待产品决策，capabilities.json 仍为 unverified，代码仍 fail-closed；P2b 预算已用完（8/8），再做真实调用需产品负责人重新批预算；Claude 不受影响。实验根目录只剩 `%LOCALAPPDATA%\nexus-p2b`（`H:\nexus-p2b-clean`、`H:\nexus-p2b-strict` 已不存在），保留待产品负责人决定。
 
 ---
 
