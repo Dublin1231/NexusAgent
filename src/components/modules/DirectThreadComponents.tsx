@@ -816,10 +816,12 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
     modelProviders,
     activeProviderId,
     setActiveProviderId,
+    isRealDataMode,
   } = useSettingsStore((s) => ({
     modelProviders: s.modelProviders,
     activeProviderId: s.activeProviderId,
     setActiveProviderId: s.setActiveProviderId,
+    isRealDataMode: s.isRealDataMode,
   }));
   const navigateToEntity = useUiStore((s) => s.navigateToEntity);
 
@@ -1026,7 +1028,7 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
                 data-testid={`${testIdPrefix}-demo-model-badge`}
                 className="px-1 py-0.2 rounded bg-[var(--color-surface-muted)] text-[10px] text-[var(--color-text-muted)]"
               >
-                演示模型名
+                {isRealDataMode ? '未验证模型名' : '演示模型名'}
               </span>
               <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
             </button>
@@ -1039,7 +1041,7 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
                       {activeProvider ? `${activeProvider.name} 模型` : '模型'}
                     </span>
                     <span className="px-1.5 py-0.2 rounded bg-[var(--color-surface-muted)] text-[10px] shrink-0">
-                      演示模型名
+                      {isRealDataMode ? '未验证模型名' : '演示模型名'}
                     </span>
                   </div>
                   <div className="space-y-0.5">

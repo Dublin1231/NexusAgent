@@ -75,8 +75,9 @@ export const RunsModule: React.FC = () => {
     saveRunStepAsEvidence: s.saveRunStepAsEvidence,
   }));
   const isBudgetPaused = useBudgetStore((s) => s.isBudgetPaused);
-  const { devSpecsVisible, executors } = useSettingsStore((s) => ({
+  const { devSpecsVisible, isRealDataMode, executors } = useSettingsStore((s) => ({
     devSpecsVisible: s.devSpecsVisible,
+    isRealDataMode: s.isRealDataMode,
     executors: s.executors,
   }));
   const {
@@ -850,7 +851,9 @@ export const RunsModule: React.FC = () => {
                                           onClick={() => setTerminalRun(selectedRun)}
                                           className="text-[12px] font-medium text-[var(--color-success)] hover:underline flex items-center gap-0.5 cursor-pointer shrink-0"
                                         >
-                                          <span>查看沙箱终端（演示/只读）</span>
+                                          <span>
+                                            {isRealDataMode ? '查看运行日志（只读）' : '查看沙箱终端（演示/只读）'}
+                                          </span>
                                           <ChevronRight className="w-3.5 h-3.5" />
                                         </button>
                                       </div>
@@ -1048,10 +1051,10 @@ export const RunsModule: React.FC = () => {
               <div className="flex items-center gap-2 min-w-0">
                 <Terminal className="w-4 h-4 text-[var(--color-text)] shrink-0" />
                 <span className="font-semibold text-[14.5px] text-[var(--color-text)] truncate">
-                  沙箱终端: {terminalRun.workdir} ({terminalRun.branch})
+                  {isRealDataMode ? '运行日志' : '沙箱终端'}: {terminalRun.workdir} ({terminalRun.branch})
                 </span>
                 <span className="px-1.5 py-0.5 rounded bg-[var(--color-warning-bg)] text-[var(--color-warning)] text-[11px] font-medium shrink-0">
-                  演示 / 只读
+                  {isRealDataMode ? '只读' : '演示 / 只读'}
                 </span>
               </div>
               <button
@@ -1066,7 +1069,7 @@ export const RunsModule: React.FC = () => {
 
             <div className="my-4 p-4 rounded-[10px] bg-[#141514] text-[#E8E9E4] font-mono text-[12px] leading-[20px] h-[260px] overflow-y-auto space-y-2">
               <div className="text-[#9CA3AF]">
-                # 演示环境只读回放（未连接真实 PTY / 容器终端）
+                {isRealDataMode ? '# 只读回放（未连接真实 PTY / 容器终端）' : '# 演示环境只读回放（未连接真实 PTY / 容器终端）'}
               </div>
               <div>
                 root@sandbox:{terminalRun.workdir}# git branch --show-current

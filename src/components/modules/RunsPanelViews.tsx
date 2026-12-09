@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { AgentRun } from '../../types/platform';
 import { safeCopyText } from '../../utils/clipboard';
+import { useSettingsStore } from '../../stores';
 import {
   RunDetailSegment,
   RunsPanelTabKind,
@@ -120,6 +121,11 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
   moreMenuOpen,
   setMoreMenuOpen,
 }) => {
+  const { isRealDataMode, devSpecsVisible } = useSettingsStore((s) => ({
+    isRealDataMode: s.isRealDataMode,
+    devSpecsVisible: s.devSpecsVisible,
+  }));
+  const demoControlsVisible = !isRealDataMode || devSpecsVisible;
   const [segment, setSegment] = useState<RunDetailSegment>(initialSegment || 'overview');
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
@@ -171,24 +177,26 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            data-testid="runs-panel-pause-btn"
-            onClick={() => onTogglePause(run.id)}
-            className="h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-          >
-            {isRunning ? (
-              <>
-                <Pause className="w-3 h-3" />
-                <span>暂停</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-3 h-3" />
-                <span>继续</span>
-              </>
-            )}
-          </button>
+          {demoControlsVisible && (
+            <button
+              type="button"
+              data-testid="runs-panel-pause-btn"
+              onClick={() => onTogglePause(run.id)}
+              className="h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+            >
+              {isRunning ? (
+                <>
+                  <Pause className="w-3 h-3" />
+                  <span>暂停</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3 h-3" />
+                  <span>继续</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Segmented Switch: 概览 | 日志 | 工具调用 | 资源 */}
@@ -414,7 +422,7 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
               </div>
             </div>
             <div className="px-3 py-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)]/60 text-[11.5px] text-[var(--color-text-muted)]">
-              演示环境未采集宿主机 CPU/内存实时遥测数据（仅展示当前运行会话的统计字段）
+              {isRealDataMode ? '未采集宿主机 CPU/内存实时遥测数据（仅展示当前运行会话的统计字段）' : '演示环境未采集宿主机 CPU/内存实时遥测数据（仅展示当前运行会话的统计字段）'}
             </div>
           </div>
         )}
@@ -432,9 +440,9 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
           className="flex-1 h-8.5 px-3 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium hover:opacity-90 transition-opacity inline-flex items-center justify-center gap-1.5 cursor-pointer"
         >
           <Terminal className="w-3.5 h-3.5 shrink-0" />
-          <span>沙箱终端</span>
+          <span>{isRealDataMode ? '运行日志（只读）' : '沙箱终端'}</span>
           <span className="px-1.5 py-0.5 rounded bg-[var(--color-surface)]/15 text-[10.5px] font-normal opacity-90">
-            演示/只读
+            {isRealDataMode ? '只读' : '演示/只读'}
           </span>
         </button>
 
@@ -660,6 +668,11 @@ export const RunsFilteredListTabView: React.FC<RunsFilteredListTabViewProps> = (
   onOpenRun,
   onTogglePause,
 }) => {
+  const { isRealDataMode, devSpecsVisible } = useSettingsStore((s) => ({
+    isRealDataMode: s.isRealDataMode,
+    devSpecsVisible: s.devSpecsVisible,
+  }));
+  const demoControlsVisible = !isRealDataMode || devSpecsVisible;
   const titleMap: Record<typeof kind, string> = {
     filter_running: '运行中',
     filter_action_needed: '待人工干预',
@@ -715,7 +728,8 @@ export const RunsFilteredListTabView: React.FC<RunsFilteredListTabViewProps> = (
                   <span>打开详情</span>
                   <ArrowRight className="w-3 h-3" />
                 </button>
-                {(r.status === '运行中' || r.status === '等待中' || r.status === '待人工干预') && (
+                {demoControlsVisible &&
+                  (r.status === '运行中' || r.status === '等待中' || r.status === '待人工干预') && (
                   <button
                     type="button"
                     onClick={() => onTogglePause(r.id)}

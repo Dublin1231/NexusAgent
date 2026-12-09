@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEvidenceStore, useGoalsStore, useUiStore } from '../../stores';
+import { useEvidenceStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { EmptyState } from '../common/StateViews';
 import { EvidenceFile } from '../../types/platform';
@@ -75,6 +75,7 @@ export const FilesModule: React.FC = () => {
     deleteEvidenceFile: s.deleteEvidenceFile,
   }));
   const conversations = useGoalsStore((s) => s.conversations);
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const {
     navigateToEntity,
     navigationFocus,
@@ -1152,7 +1153,7 @@ export const FilesModule: React.FC = () => {
                   }}
                   className="px-4 py-1.5 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[13px] font-medium hover:opacity-90 cursor-pointer"
                 >
-                  核验锁定（演示）
+                  {isRealDataMode ? '核验锁定' : '核验锁定（演示）'}
                 </button>
               )}
             </div>

@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentRun, TaskNode } from '../../types/platform';
+import { useSettingsStore } from '../../stores';
 import {
   ChangeScope,
   ChangeSortMode,
@@ -226,6 +227,11 @@ export const SubAgentsTabView: React.FC<SubAgentsTabViewProps> = ({
   onViewSubAgentChanges,
   onUpdateStatus,
 }) => {
+  const { isRealDataMode, devSpecsVisible } = useSettingsStore((s) => ({
+    isRealDataMode: s.isRealDataMode,
+    devSpecsVisible: s.devSpecsVisible,
+  }));
+  const demoControlsVisible = !isRealDataMode || devSpecsVisible;
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const grouped = useMemo(() => groupSubAgentsByStatus(subAgents), [subAgents]);
 
@@ -334,26 +340,28 @@ export const SubAgentsTabView: React.FC<SubAgentsTabViewProps> = ({
 
               {(isRunning || isPaused) && (
                 <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="subagent-pause-btn"
-                    onClick={() =>
-                      onUpdateStatus(sa.id, isPaused ? 'running' : 'paused')
-                    }
-                    className="h-7 px-2.5 rounded-[7px] bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {isPaused ? (
-                      <>
-                        <Play className="w-3 h-3" />
-                        <span>继续</span>
-                      </>
-                    ) : (
-                      <>
-                        <Pause className="w-3 h-3" />
-                        <span>暂停</span>
-                      </>
-                    )}
-                  </button>
+                  {demoControlsVisible && (
+                    <button
+                      type="button"
+                      data-testid="subagent-pause-btn"
+                      onClick={() =>
+                        onUpdateStatus(sa.id, isPaused ? 'running' : 'paused')
+                      }
+                      className="h-7 px-2.5 rounded-[7px] bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {isPaused ? (
+                        <>
+                          <Play className="w-3 h-3" />
+                          <span>继续</span>
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="w-3 h-3" />
+                          <span>暂停</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid="subagent-stop-btn"
@@ -381,7 +389,9 @@ export const SubAgentsTabView: React.FC<SubAgentsTabViewProps> = ({
       <section data-testid="subagents-section-active" className="space-y-1.5">
         <div className="px-2 text-[12.5px] font-medium text-[var(--color-text-secondary)] flex items-center justify-between">
           <span>已开启 · {grouped.active.length}</span>
-          <span className="text-[11px] text-[var(--color-text-muted)]">演示状态</span>
+          {!isRealDataMode && (
+            <span className="text-[11px] text-[var(--color-text-muted)]">演示状态</span>
+          )}
         </div>
         {grouped.active.length === 0 ? (
           <div
@@ -874,6 +884,11 @@ export const NewTabView: React.FC<NewTabViewProps> = ({
   onOpenOutput,
   onOpenCard,
 }) => {
+  const { isRealDataMode, devSpecsVisible } = useSettingsStore((s) => ({
+    isRealDataMode: s.isRealDataMode,
+    devSpecsVisible: s.devSpecsVisible,
+  }));
+  const demoControlsVisible = !isRealDataMode || devSpecsVisible;
   const [query, setQuery] = useState('');
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -928,13 +943,17 @@ export const NewTabView: React.FC<NewTabViewProps> = ({
       icon: <FileDiff className="w-4 h-4 text-[var(--color-text-secondary)]" />,
       isOpen: openKinds.has('changes'),
     },
-    {
-      id: 'sidechat',
-      label: '侧边聊天',
-      hint: '演示',
-      icon: <MessageSquarePlus className="w-4 h-4 text-[var(--color-text-secondary)]" />,
-      isOpen: openKinds.has('sidechat'),
-    },
+    ...(demoControlsVisible
+      ? [
+          {
+            id: 'sidechat' as const,
+            label: '侧边聊天',
+            hint: '演示',
+            icon: <MessageSquarePlus className="w-4 h-4 text-[var(--color-text-secondary)]" />,
+            isOpen: openKinds.has('sidechat'),
+          },
+        ]
+      : []),
     {
       id: 'terminal',
       label: '终端',

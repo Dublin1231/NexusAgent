@@ -334,46 +334,29 @@ export function createGoalsStore(
         }),
       }));
 
-      const currentProjectSnapshot = baseStore.getState().currentProject;
       let aiText = '';
-      let chatUnavailable = false;
+      let chatUnavailable = deps.isRealMode;
       let chatUnavailableTitle = '对话后端未接入';
       let chatUnavailableText = '对话后端未接入。当前 real 模式尚未接入对话后端，本次消息未发送给任何模型。';
       let chatUnavailableToast = 'real 模式未接入对话后端，请使用目标 / 任务流程';
-      try {
-        const res = await fetch('/api/gemini/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: content,
-            projectName: currentProjectSnapshot.name,
-            model: modelName,
-          }),
-        });
-        const data = await res.json().catch(() => null);
-        if (res.ok) {
-          if (data && data.reply) {
+      if (!deps.isRealMode) {
+        const currentProjectSnapshot = baseStore.getState().currentProject;
+        try {
+          const res = await fetch('/api/gemini/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prompt: content,
+              projectName: currentProjectSnapshot.name,
+              model: modelName,
+            }),
+          });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.reply) {
             aiText = data.reply;
-          } else if (deps.isRealMode) {
-            chatUnavailable = true;
-            chatUnavailableTitle = '对话后端未返回内容';
-            chatUnavailableText = '对话后端未返回内容，未生成回复。当前 real 模式不会生成本地模拟回复。';
-            chatUnavailableToast = 'real 模式不会生成本地模拟回复';
           }
-        } else if (data?.code === 42201) {
-          chatUnavailable = true;
-        } else if (deps.isRealMode) {
-          chatUnavailable = true;
-          chatUnavailableTitle = '对话请求失败';
-          chatUnavailableText = `对话请求失败（HTTP ${res.status}），未生成回复。当前 real 模式不会生成本地模拟回复。`;
-          chatUnavailableToast = 'real 模式不会生成本地模拟回复';
-        }
-      } catch {
-        if (deps.isRealMode) {
-          chatUnavailable = true;
-          chatUnavailableTitle = '对话请求失败';
-          chatUnavailableText = '对话请求失败，未生成回复。当前 real 模式不会生成本地模拟回复。';
-          chatUnavailableToast = 'real 模式不会生成本地模拟回复';
+        } catch {
+          // demo 模式沿用本地兜底回复
         }
       }
 

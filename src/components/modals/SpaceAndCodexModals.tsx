@@ -512,7 +512,7 @@ export const CreateCodexProjectModal: React.FC<CreateCodexProjectModalProps> = (
                 >
                   <div className="text-[12.5px] font-semibold">研发项目 (绑定代码库)</div>
                   <div className="text-[11px] text-[var(--color-text-secondary)] mt-0.5">
-                    挂载 Git 仓库、分支与受控工作区（防误写 + 高危审批 + 进程可回收）
+                    挂载 Git 仓库、分支与受控工作区（工作区隔离 · 审批保护）
                   </div>
                 </button>
                 <button

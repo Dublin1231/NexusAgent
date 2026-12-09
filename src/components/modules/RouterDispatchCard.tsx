@@ -20,6 +20,7 @@ import {
 import { safeCopyText } from '../../utils/clipboard';
 import { resolveProviderIdForExecutor } from '../../data/agentCatalog';
 import { AgentIcon } from '../common/AgentIcon';
+import { useSettingsStore } from '../../stores';
 
 interface RouterDispatchCardProps {
   plan: RouterDispatchPlan;
@@ -34,6 +35,7 @@ export const RouterDispatchCard: React.FC<RouterDispatchCardProps> = ({
   onInspectAgent,
   onOpenTasks,
 }) => {
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   return (
     <div
       data-testid="router-dispatch-card"
@@ -48,7 +50,7 @@ export const RouterDispatchCard: React.FC<RouterDispatchCardProps> = ({
                 目标拆解方案
               </span>
               <span className="px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]">
-                演示规则
+                {isRealDataMode ? '规则判定' : '演示规则'}
               </span>
             </div>
             <p className="text-[11.5px] text-[var(--color-text-secondary)] truncate mt-0.5">
