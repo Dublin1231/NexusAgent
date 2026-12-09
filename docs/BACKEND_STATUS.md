@@ -600,7 +600,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - `verifyMagpieResources()` 无生产调用方；`dev:fake` 启动日志为 `gateway=skipped`（P4 未接入）。
 - BE-501：运行结束快照、`changes` 表写入、`change.updated` 事件未接；BE-502 合并状态更新未做；`revert-incomplete` 在 `update-ref` 之后抛出前未同步 worktree 状态；`assertSafeRelativePath` 不做 Windows 反斜杠归一化。
 - BE-504：`listGoals` 每行调用一次 `goalTaskIds`（N+1），后续改为一次 `IN` 查询。
-- e2e `journey-b.spec.ts:165,169` 的 AC-06/07 仍标「待 BE-325」，但 BE-325 已于 11-29 标完成，需核实是 fixme 过时还是 BE-325 未完成。
+- AC-06/07 核查结论（2026-12-09）：fixme 理由已过时；后端已齐、前端未接（结论 C）；BE-325 不分段；分支名出口和排位实时性两项待定。
 - `vite.config.ts:24` 使用 `__dirname`，Vite 提示未来 native config loader 不支持，应改为 `import.meta.dirname`。
-- `.git\` 下有 5 个 `index.lock.stale-*` 与 `objects\maintenance.lock`（11-30）待清理。
+- `.git\` 下 5 个 `index.lock.stale-*` 与 `objects\maintenance.lock`（11-30）已于 2026-12-09 清理。
 - `npm ci` 报告 3 个依赖漏洞（1 moderate / 1 high / 1 critical），属既有依赖，待单独评估。
