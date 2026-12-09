@@ -520,12 +520,12 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 8. **Run 暂停/恢复/待人工干预/steer**：未实现；Run 只有排队、运行、完成、终止路径。
 9. **真实 AI 拆分/派发**：`classifyGoal`（BE-330 起在 `server/orchestrator/splitPlanner.ts`）与 `buildDispatchPlan` 是规则判定，非 AI；状态事件 payload 字段为 `ruleSource: 'rule'`（原 `isDemoRule: true` 已随 BE-330 替换）；预计用量 `usageMultiplier` 在无真实历史估算前恒为 `null`（“暂无法估算”），不再用步骤数冒充倍数。
 10. **独立 Change 表 / change.goal_id**：OQ-13 要求 task/run/evidence/change 均带 `goal_id`；当前 tasks/runs/evidence/artifacts 有 `goal_id`，没有独立 `changes` 表，变更仍由前端派生。
-11. **真实模型网关/登录态**：Magpie 子进程、动态端口、健康检查、登录态检测均未接入；real 模式显示“未验证”，启动/停止/连接测试禁用。
+11. **真实模型网关/登录态**：Magpie 子进程、动态端口、健康检查、登录态检测均未接入；real 模式显示“未验证”，启动/停止/连接测试禁用。资源固定与 SHA256 校验已实现（BE-401，`server/gateway/magpieVerify.ts`），但尚无生产调用方，启动流程未接。
 12. **执行者删除接口**：`DELETE /api/v1/executors/:id` 未实现；real 前端删除按钮禁用。
 13. **模型来源连接测试**：`POST /api/v1/model-providers/:id/test` 未实现；real 前端明确提示未接入。
-14. **会话后端**：`GET /api/v1/conversations`、real 消息 POST、token 级流式事件未实现；SSE 只推领域状态事件。
+14. **会话后端**：BE-504 已实现 `conversationService.ts`/`conversationRoutes.ts`（列表搜索/置顶/归档、seq 游标分页、白名单元数据更新），但路由未在 `server/app.ts` 注册，生产端点仍 404；real 消息 POST、token 级流式事件仍未实现；SSE 只推领域状态事件。
 15. **工作流/智能体/通知后端**：real bootstrap 返回空数组，没有对应 CRUD/查询接口。
-16. **目标上下文/子智能体/变更/回滚**：`GET /goals/:id/context`、`GET /goals/:id/subagents`、`GET /goals/:id/changes`、`POST /goals/:id/changes/revert` 未实现。
+16. **目标上下文/子智能体/变更/回滚**：BE-501 已实现 `changeService.ts`/`changeRoutes.ts`（基线文件级 diff、折叠/二进制、临时索引撤销），但路由未在 `server/app.ts` 注册，生产端点仍 404；`GET /goals/:id/context`、`GET /goals/:id/subagents` 与 BE-502 合并状态更新仍未实现。
 17. **运行日志/暂停恢复接口**：`GET /runs/:id/logs`、`PATCH /runs/:id/state` 未实现。
 18. **预授权规则与低危自动放行**：只有审批单和类型枚举；预授权规则仍是前端本地设置。
 19. **SSE 客户端重连策略**：服务端心跳/续传已实现；客户端退避与最大重试次数未定。
@@ -545,7 +545,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | OQ-06 存证 | 符合 | 永久保留、服务端 SHA-256、`verifiedBy/verifiedAt/note`、二次确认、禁止物理删除；删除项目只归档（当前没有删除项目接口）。 |
 | OQ-07 事件日志 | 部分符合 | 5 分钟/2048 条内存 + 磁盘 7 天 + 40903 + 启动/每小时清理已实现；客户端重连退避未定。 |
 | OQ-08 多项目并发 | 部分符合 | 全局上限 4 + 排队 + 优先级 + 取消 + 槽位/队列超时；真实 worktree/进程级并发未实现。 |
-| OQ-09 Magpie | 未实现 | 未随包固定 Magpie、无版本矩阵、无升级/校验流程；本阶段预期不做。 |
+| OQ-09 Magpie | 部分符合 | 资源已固定到 `resources/magpie/0.1.4651/` 并实现 SHA256 校验（BE-401），但校验尚未接入启动流程；无版本矩阵、无升级流程，网关子进程仍未接入。 |
 | OQ-10 本地鉴权 | 已接受折中 | 回环 + token + 同源校验；token 同时写入 HTML meta 供前端 header 使用（`server/app.ts:168-185`、`src/services/realDataApi.ts:24-27`），HttpOnly cookie 仍保留；未绑定 OS 用户。2026-11-25 已在 OQ-10 记录“已接受折中”。 |
 | OQ-11 Agent 范围 | 部分符合 | 首批目标仍是 Codex CLI + Claude Code；当前只有适配器接口和 Fake，真实两者未接入。 |
 | OQ-12 Mock 替换节奏 | 部分符合 | real 已接项目/目标/任务/审批/存证/预算/模型来源/执行者；运行、编排、智能体、通知、会话消息仍未接。 |
@@ -581,3 +581,25 @@ ok 1 e2e\smoke.spec.ts:23:1 › real 模式冒烟：建目标（界面）→ 审
 ```
 
 e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`NEXUS_ADAPTER=fake`、临时数据目录；覆盖界面建目标、设置/清除预算并观察顶栏、审批驳回/重新提交/批准、存证核验，以及审批 revision/history 断言。
+
+---
+
+## 十三、2026-12-09 批次：BE-401 / BE-501 / BE-504
+
+| 项 | 结果 |
+| :--- | :--- |
+| 合入方式 | `merge/be-401-504-501` 以 `--ff-only` 合入 main，HEAD `fdbce1c` |
+| BE-401 | `feat/be-401-magpie-verify` @ `94644ed`：资源 SHA256 校验，篡改/缺失/缺登记/多余文件均判定失败（4 文件） |
+| BE-501 | `feat/be-501-change-service` @ `3586c71`：基线文件级 diff、折叠/二进制、读写接口 index.lock 独立报错、临时索引撤销并同步 worktree（3 文件） |
+| BE-504 | `feat/be-504-conversation-service` @ `92c60d6`：列表搜索/置顶/归档、seq 游标分页、白名单元数据更新（3 文件） |
+| 验证 | `npm ci`、`npm run lint`、`npm test` 通过（496 tests / 489 pass / 0 fail / 7 skipped）；build、e2e、procguard、doctor、dev:fake 均已独立复验 |
+
+**未接线与遗留（非阻断）**
+
+- `changeRoutes` / `conversationRoutes` 未在 `server/app.ts` 注册，生产端点仍 404；本批只交付 service 与 router。
+- `verifyMagpieResources()` 无生产调用方；`dev:fake` 启动日志为 `gateway=skipped`（P4 未接入）。
+- BE-501：运行结束快照、`changes` 表写入、`change.updated` 事件未接；BE-502 合并状态更新未做；`revert-incomplete` 在 `update-ref` 之后抛出前未同步 worktree 状态；`assertSafeRelativePath` 不做 Windows 反斜杠归一化。
+- BE-504：`listGoals` 每行调用一次 `goalTaskIds`（N+1），后续改为一次 `IN` 查询。
+- e2e `journey-b.spec.ts:165,169` 的 AC-06/07 仍标「待 BE-325」，但 BE-325 已于 11-29 标完成，需核实是 fixme 过时还是 BE-325 未完成。
+- `vite.config.ts:24` 使用 `__dirname`，Vite 提示未来 native config loader 不支持，应改为 `import.meta.dirname`。
+- `.git\` 下有 5 个 `index.lock.stale-*` 与 `objects\maintenance.lock`（11-30）待清理。
