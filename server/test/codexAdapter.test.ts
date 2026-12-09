@@ -301,30 +301,36 @@ const noopHooks: SessionHooks = {
   onPermissionRequest: async () => ({ behavior: 'deny', message: 'unexpected permission request' }),
 };
 
-test('S1 运行时能力门禁：capabilities.json processTreeKill=unverified 时拒绝执行命令与可写/需审批任务', async () => {
+test('S1 运行时能力门禁：processTreeKill=unverified 拒绝执行命令与可写/需审批任务；verified 时只读命令任务放行', async () => {
   await withTempWorkspace(async (root) => {
     const baseEnv = makeTestSandboxEnv(root);
     const workdir = path.join(root, 'wt-1');
     fs.mkdirSync(workdir, { recursive: true });
-    let spawnCount = 0;
-    let fetchCount = 0;
+    let unverifiedSpawnCount = 0;
+    let unverifiedFetchCount = 0;
 
-    const adapter = new CodexCliAdapter({
+    const unverifiedCapabilities = makeAllVerifiedCapabilities();
+    unverifiedCapabilities['codex-cli'].capabilities.processTreeKill = {
+      status: 'unverified',
+    };
+
+    const unverifiedAdapter = new CodexCliAdapter({
       baseEnv,
       platform: 'win32',
+      rawCapabilities: unverifiedCapabilities,
       fetchFn: (async () => {
-        fetchCount += 1;
+        unverifiedFetchCount += 1;
         return new Response(JSON.stringify({ data: [{ id: 'm1' }] }), { status: 200 });
       }) as unknown as typeof fetch,
       spawnFn: (() => {
-        spawnCount += 1;
+        unverifiedSpawnCount += 1;
         throw new Error('should not spawn');
       }) as unknown as typeof import('node:child_process').spawn,
     });
 
-    assert.equal(adapter.id, 'codex-cli');
-    assert.equal(adapter.capabilities.processTreeKill, false);
-    assert.equal(adapter.capabilityStatus().processTreeKill.status, 'unverified');
+    assert.equal(unverifiedAdapter.id, 'codex-cli');
+    assert.equal(unverifiedAdapter.capabilities.processTreeKill, false);
+    assert.equal(unverifiedAdapter.capabilityStatus().processTreeKill.status, 'unverified');
 
     for (const badCase of [
       { permission: '只读' as const, willExecuteCommand: true },
@@ -333,7 +339,7 @@ test('S1 运行时能力门禁：capabilities.json processTreeKill=unverified �
     ]) {
       await assert.rejects(
         () =>
-          adapter.createSession({
+          unverifiedAdapter.createSession({
             task: {
               taskId: 't-s1',
               goalId: 'g1',
@@ -354,8 +360,50 @@ test('S1 运行时能力门禁：capabilities.json processTreeKill=unverified �
       );
     }
 
-    assert.equal(fetchCount, 0, '能力门禁拦截应早于 /v1/models 与子进程拉起');
-    assert.equal(spawnCount, 0);
+    assert.equal(unverifiedFetchCount, 0, '能力门禁拦截应早于 /v1/models 与子进程拉起');
+    assert.equal(unverifiedSpawnCount, 0);
+
+    // verified：只读 + 会执行命令应通过能力门禁。用抛错的 spawnFn 阻断后续流程，
+    // 断言失败原因不是 CodexCapabilityGateError，证明门禁已放行并走到子进程拉起。
+    const verifiedCapabilities = makeAllVerifiedCapabilities();
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+    let verifiedSpawnCount = 0;
+    const verifiedAdapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      rawCapabilities: verifiedCapabilities,
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs'),
+      fetchFn: makeMockFetch(['workbuddy-ai/deepseek-v4.1-flash-sg']),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: (() => {
+        verifiedSpawnCount += 1;
+        throw new Error('spawn blocked by test');
+      }) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    assert.equal(verifiedAdapter.capabilities.processTreeKill, true);
+    assert.equal(verifiedAdapter.capabilityStatus().processTreeKill.status, 'verified');
+
+    await assert.rejects(
+      () =>
+        verifiedAdapter.createSession({
+          task: {
+            taskId: 't-s1-verified',
+            goalId: 'g1',
+            prompt: 'run npm test',
+            workdir,
+            model: 'workbuddy-ai/deepseek-v4.1-flash-sg',
+            permission: '只读',
+            willExecuteCommand: true,
+          },
+          env: {},
+          hooks: noopHooks,
+        }),
+      (err: unknown) => !(err instanceof CodexCapabilityGateError)
+    );
+    assert.equal(verifiedSpawnCount, 1, '门禁放行后应走到子进程拉起');
   });
 });
 

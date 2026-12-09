@@ -35,9 +35,9 @@
         "note": "thread/tokenUsage/updated 同时给 last 增量与 total 累计（含 cachedInputTokens），4 次增量和与总计完全一致；model 来自 thread/start 响应。"
       },
       "processTreeKill": {
-        "status": "unverified",
-        "evidence": "REPORT#vr-205 / REPORT#vr-212",
-        "note": "VR-205 的 taskkill /T /F 路径曾验证通过（251ms、42 进程、0 残留、无 index.lock）；但产品已改为要求 Agent 出生即在 Job 内（禁止 adopt）。CREATE_SUSPENDED Job 仅 dry-run 通过（23ms、0 残留），真实 Codex 会话因网关断流未跑到 npm test，故按新口径保持 unverified；在 VR-212 Codex 通过前，暂停向 Codex 派发所有会执行命令的任务（下一轮预算 1 次复测）。"
+        "status": "verified",
+        "evidence": "REPORT#vr-212",
+        "note": "2026-12-09 产品 nexus-procguard.exe 复测：codex 与 node 子进程都在 Job 成员内（seq=21），7 个成员无 breakaway，关闭 Job 650ms 后残留 0；证据 server/agents/codex/fixtures/p2b-vr212-codex.product-procguard.jsonl"
       },
       "loginDetection": {
         "status": "verified",

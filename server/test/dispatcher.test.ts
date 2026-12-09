@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AdapterFactory } from '../agents/adapterFactory';
 import { FakeAgentAdapter } from '../agents/fakeAgentAdapter';
 import { CodexCliAdapter } from '../agents/codex/codexAdapter';
-import { createAdapterRegistry, type AdapterRegistry } from '../agents/registry';
+import { AdapterRegistry, createAdapterRegistry } from '../agents/registry';
 import type {
   AgentAdapter,
   AgentCapabilities,
@@ -236,6 +238,19 @@ const modelsFetch = (ids: string[]): typeof fetch =>
       headers: { 'content-type': 'application/json' },
     })) as typeof fetch;
 
+const CAPABILITIES_JSON = fileURLToPath(new URL('../agents/capabilities.json', import.meta.url));
+
+function codexRegistryWithProcessTreeKill(
+  status: 'verified' | 'unverified'
+): AdapterRegistry {
+  const raw = JSON.parse(fs.readFileSync(CAPABILITIES_JSON, 'utf8')) as Record<string, any>;
+  raw['codex-cli'].capabilities.processTreeKill = {
+    status,
+    evidence: 'DISPATCHER_TEST_INJECTED',
+  };
+  return new AdapterRegistry({ rawCapabilities: raw });
+}
+
 test('Dispatcher：第 5 个运行排队并显示排位；promote/cancel-queue 生效', async () => {
   const adapter = new BlockingAdapter('fake');
   const rig = createRig({ adapter, limit: 4 });
@@ -376,10 +391,11 @@ test('Dispatcher：前一个任务完成后自动派发下一个', async () => {
   }
 });
 
-test('Dispatcher：Codex 命令执行任务被 42230 拦截，Claude 正常派发', async () => {
+test('Dispatcher：注入 processTreeKill=unverified 时 Codex 命令执行任务被 42230 拦截，Claude 正常派发', async () => {
   const codex = new BlockingAdapter('codex-cli');
   const codexRig = createRig({
     adapter: codex,
+    registry: codexRegistryWithProcessTreeKill('unverified'),
     detect: async () => ({ installed: true, loginState: 'detected' }),
     fetchFn: modelsFetch(['m-stub']),
   });
@@ -415,6 +431,45 @@ test('Dispatcher：Codex 命令执行任务被 42230 拦截，Claude 正常派�
     assert.equal(claudeRig.runs.get(out.runId!).status, '已完成');
   } finally {
     await claudeRig.close();
+  }
+});
+
+test('Dispatcher：真实 capabilities.json 下 Codex 只读命令任务放行，可写任务仍被 42230 拦截', async () => {
+  const codex = new BlockingAdapter('codex-cli');
+  const rig = createRig({
+    adapter: codex,
+    detect: async () => ({ installed: true, loginState: 'detected' }),
+    fetchFn: modelsFetch(['m-stub']),
+  });
+  try {
+    const readable = seedGoal(rig.db, { providerId: 'codex-cli' });
+    const out = await rig.dispatcher.dispatchGoal(readable.goalId, ACTOR, {
+      willExecuteCommand: true,
+    });
+    assert.ok(out.runId);
+    await waitUntil(() => codex.createSessionCalls === 1, 'Codex 只读命令会话创建');
+    assert.equal(codex.lastOpts?.task.willExecuteCommand, true);
+    codex.sessions.forEach((s) => s.complete());
+    await rig.runs.waitFor(out.runId!);
+    assert.equal(rig.runs.get(out.runId!).status, '已完成');
+
+    const writable = seedGoal(rig.db, {
+      providerId: 'codex-cli',
+      ownerId: 'exec-codex-writable',
+    });
+    seedExecutor(rig.db, 'exec-codex-writable', '可写');
+    await assert.rejects(
+      rig.dispatcher.dispatchGoal(writable.goalId, ACTOR, { willExecuteCommand: false }),
+      (err: unknown) =>
+        err instanceof DomainError &&
+        err.code === ApiStatusCode.CAPABILITY_GATE_FAILED &&
+        JSON.stringify(err.extra).includes('worktreeCompatible')
+    );
+    assert.equal(codex.createSessionCalls, 1);
+    assert.equal(rig.runs.list({}).length, 1);
+  } finally {
+    codex.sessions.forEach((s) => s.complete());
+    await rig.close();
   }
 });
 

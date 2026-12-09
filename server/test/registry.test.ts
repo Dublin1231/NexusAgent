@@ -77,29 +77,30 @@ test('AdapterRegistry：按 adapterId 查 capabilities / capabilityStatus 与真
   const codexStatus = registry.getCapabilityStatus('codex-cli');
   assert.ok(codexCaps && codexStatus);
   assert.equal(codexCaps.approvalControl, true);
-  assert.equal(codexCaps.processTreeKill, false);
+  assert.equal(codexCaps.processTreeKill, true);
   assert.equal(codexCaps.worktreeCompatible, false);
-  assert.equal(codexStatus.processTreeKill.status, 'unverified');
+  assert.equal(codexStatus.processTreeKill.status, 'verified');
   assert.equal(codexStatus.worktreeCompatible.status, 'unverified');
   assert.equal(codexStatus.worktreeCompatible.rawStatus, 'verified (elevated, ~/.codex)');
 
-  // 门禁实际结果：Claude 可写放行；Codex 可写及只读命令任务均拦截 42230，非命令只读放行
+  // 门禁实际结果：Claude 可写放行；Codex 可写仍拦截 42230（worktreeCompatible），
+  // 只读命令任务放行，非命令只读放行
   assert.equal(registry.checkCapabilityGate({ adapterId: 'claude-code', permission: '可写' }).allowed, true);
   assert.equal(registry.checkCapabilityGate({ adapterId: 'claude-code', permission: '需审批' }).allowed, true);
 
   const codexWriteGate = registry.checkCapabilityGate({ adapterId: 'codex-cli', permission: '可写' });
   assert.equal(codexWriteGate.allowed, false);
   assert.equal(codexWriteGate.code, CAPABILITY_GATE_ERROR_CODE);
-  assert.deepEqual(codexWriteGate.missingCapabilities, ['processTreeKill', 'worktreeCompatible']);
+  assert.deepEqual(codexWriteGate.missingCapabilities, ['worktreeCompatible']);
 
   const codexCmdReadGate = registry.checkCapabilityGate({
     adapterId: 'codex-cli',
     permission: '只读',
     willExecuteCommand: true,
   });
-  assert.equal(codexCmdReadGate.allowed, false);
-  assert.equal(codexCmdReadGate.code, 42230);
-  assert.deepEqual(codexCmdReadGate.missingCapabilities, ['processTreeKill']);
+  assert.equal(codexCmdReadGate.allowed, true);
+  assert.equal(codexCmdReadGate.code, null);
+  assert.deepEqual(codexCmdReadGate.missingCapabilities, []);
 
   const codexPureReadGate = registry.checkCapabilityGate({
     adapterId: 'codex-cli',

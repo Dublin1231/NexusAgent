@@ -1552,7 +1552,7 @@ export class CodexCliAdapter implements AgentAdapter {
 
     if (requiresCommandExecution && capStatus.processTreeKill.status !== 'verified') {
       throw new CodexCapabilityGateError(
-        `S1 能力门禁拦截（42230）：Codex processTreeKill=${capStatus.processTreeKill.status}（VR-212 Codex 尚未通过），拒绝创建需要执行命令的任务会话`,
+        `S1 能力门禁拦截（42230）：Codex processTreeKill=${capStatus.processTreeKill.status}，拒绝创建需要执行命令的任务会话`,
         ['processTreeKill']
       );
     }
