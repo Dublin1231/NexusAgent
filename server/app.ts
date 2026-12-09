@@ -181,7 +181,7 @@ export function createApp(ctx: AppContext): CreatedApp {
           conversations: snap.conversations,
           tasks: snap.tasks,
           evidenceFiles: evidence.all(),
-          runs: [],
+          runs: runs.listActive(),
           workflows: [],
           agents: [],
           approvals: snap.approvals,
