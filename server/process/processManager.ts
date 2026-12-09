@@ -58,7 +58,7 @@ export interface AgentExit {
   signal: NodeJS.Signals | null;
 }
 
-/** procguard job-info 的只读视图（BE-310b）。 */
+/** procguard job-info 的只读视图（BE-310c）。 */
 export interface JobMembers {
   memberPids: number[];
   memberCount: number;

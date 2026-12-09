@@ -1,17 +1,21 @@
 /**
- * VR-212: procguard process-tree termination via Windows Job Object
+ * VR-212: 产品 nexus-procguard.exe 的 Job Object 进程树终止验证
  *
- * 测试目标：验证平台可用 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 对 Agent 进程树
- * 做原子终止（非 taskkill /T /F）。
+ * 测试目标：验证产品宿主 nexus-procguard.exe（JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE）
+ * 对 Agent 进程树做原子终止（非 taskkill /T /F），并采集 Job 成员证据。
  *
- * 默认使用 CREATE_SUSPENDED -> AssignProcessToJobObject -> ResumeThread
- * （零竞态窗口：子进程在主线程恢复前即处于 Job 内），并通过 loopback TCP 侧信道
- * 收发控制指令以保持 stdio 管道 100% 纯净。
+ * 默认使用产品版 tools/procguard/bin/nexus-procguard.exe：--parent-pid +
+ * --job-info-file + --job-info-interval-ms；旧的 PowerShell 宿主
+ * （p2b-job-host.ps1 / CREATE_SUSPENDED）只在显式传 --mechanism-only 时启用。
  *
  * 用法：
- *   node scripts/p2/p2b-vr212-procguard.mjs --agent dry-run  (0 次调用：测 stdio 纯净 + CREATE_SUSPENDED 全树终止)
- *   node scripts/p2/p2b-vr212-procguard.mjs --agent claude   (有效调用 7/8：Claude SDK + CREATE_SUSPENDED Job)
- *   node scripts/p2/p2b-vr212-procguard.mjs --agent codex    (有效调用 8/8：Codex app-server + CREATE_SUSPENDED Job)
+ *   node scripts/p2/p2b-vr212-procguard.mjs --agent dry-run            (0 次调用：测 stdio 纯净 + 全树终止)
+ *   node scripts/p2/p2b-vr212-procguard.mjs --agent codex --preflight-only  (0 次调用：端口/模型/沙箱/Job 成员四项预检)
+ *   node scripts/p2/p2b-vr212-procguard.mjs --agent codex              (真实调用：Codex app-server)
+ *   node scripts/p2/p2b-vr212-procguard.mjs --agent codex --mechanism-only  (仅机制验证，productHost=false)
+ *
+ * 注意：只能跑 --agent codex 做正式复测；claude 与 codex 共用同一份调用预算，
+ * 误跑会把预算用掉。--preflight-only 不扣预算，但会真实拉起 Codex。
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -29,6 +33,7 @@ import {
 } from './lib/common.mjs';
 import {
   consumeCallBudget,
+  getBudgetFilePath,
   isTcpPortListening,
   parseTomlModelProviderBaseUrl,
   readJobInfoFile,
@@ -918,7 +923,7 @@ async function runClaude() {
 // ─── CODEX branch (Effective Call 8/8, Attempt 9/9) ─────────────────────────
 
 async function runCodex() {
-  const outFile = path.resolve('server/agents/codex/fixtures/p2b-vr212-codex.jsonl');
+  const outFile = path.resolve('server/agents/codex/fixtures/p2b-vr212-codex.product-procguard.jsonl');
   const logger = createJsonlLogger(outFile);
   const seenSeqs = new Set();
   const jobInfoPath = defaultJobInfoPath('vr212-codex');
@@ -1393,6 +1398,9 @@ async function runCodex() {
 const budget = readCallBudget();
 console.log(`\n=== VR-212 procguard ===`);
 console.log(`agent=${agent}  effectiveBudget=${budget.used}/${budget.limit}`);
+if (budget.missing) {
+  console.warn(`[BUDGET] ${budget.warning}（${getBudgetFilePath()}）`);
+}
 
 let summary;
 if (agent === 'dry-run') {

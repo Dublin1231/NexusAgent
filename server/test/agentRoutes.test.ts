@@ -59,17 +59,17 @@ test('agentRoutes：GET /api/v1/agents/:id/capabilities 返回 registry 字段�
       enforcement: 'client-boundary',
     });
     assert.equal(codex.capabilities.steer, false);
-    assert.equal(codex.capabilities.processTreeKill, false);
+    assert.equal(codex.capabilities.processTreeKill, true);
     assert.equal(codex.capabilities.worktreeCompatible, false);
     assert.equal(codex.capabilityStatus.steer.status, 'unverified');
-    assert.equal(codex.capabilityStatus.processTreeKill.status, 'unverified');
+    assert.equal(codex.capabilityStatus.processTreeKill.status, 'verified');
     assert.equal(codex.capabilityStatus.worktreeCompatible.status, 'unverified');
     assert.equal(codex.capabilityStatus.worktreeCompatible.rawStatus, 'verified (elevated, ~/.codex)');
-    assert.deepEqual(codex.unverifiedCapabilities, ['worktreeCompatible', 'processTreeKill', 'steer']);
+    assert.deepEqual(codex.unverifiedCapabilities, ['worktreeCompatible', 'steer']);
     assert.equal(codex.gates.write.allowed, false);
     assert.equal(codex.gates.write.code, CAPABILITY_GATE_ERROR_CODE);
-    assert.equal(codex.gates.readCommand.allowed, false);
-    assert.equal(codex.gates.readCommand.code, CAPABILITY_GATE_ERROR_CODE);
+    assert.equal(codex.gates.readCommand.allowed, true);
+    assert.equal(codex.gates.readCommand.code, null);
 
     // 别名 codex 解析与 codex-cli 一致
     const aliasRes = await srv.api('/api/v1/agents/codex/capabilities');
