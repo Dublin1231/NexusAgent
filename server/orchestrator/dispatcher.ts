@@ -86,6 +86,7 @@ export interface DispatchRunItem {
   taskId: string;
   runId: string;
   queuePosition: number;
+  branch: string | null;
 }
 
 export interface DispatchResult {
@@ -93,6 +94,7 @@ export interface DispatchResult {
   status: 'dispatching' | 'done' | 'stopped';
   taskId: string | null;
   runId: string | null;
+  branch: string | null;
   queuePosition: number;
   queueLength: number;
   precheck: DispatchPrecheckSummary;
@@ -459,6 +461,16 @@ export function createDispatcher(deps: DispatcherDeps) {
     return index < 0 ? 0 : index + 1;
   }
 
+  /** 已绑定的 worktree 分支；排队中/未绑定/非 Git 项目均为 null */
+  function boundBranchOf(goal: GoalRow, taskId: string): string | null {
+    if (Number(goal.is_git) !== 1) return null;
+    return (
+      deps.db
+        .prepare("SELECT branch FROM worktrees WHERE task_id = ? AND status IN ('ready', 'in_use', 'merged')")
+        .get<{ branch: string }>(taskId)?.branch ?? null
+    );
+  }
+
   function commitFor(goal: GoalRow, options: DispatchOptions): string {
     return options.commit ?? (goal.commit_ref?.trim() || '0000000');
   }
@@ -474,7 +486,7 @@ export function createDispatcher(deps: DispatcherDeps) {
       state.actor
     );
     state.activeRunId = run.id;
-    state.dispatched.push({ taskId: task.id, runId: run.id, queuePosition: 0 });
+    state.dispatched.push({ taskId: task.id, runId: run.id, queuePosition: 0, branch: boundBranchOf(goal, task.id) });
     state.summary = summary;
   }
 
@@ -521,6 +533,7 @@ export function createDispatcher(deps: DispatcherDeps) {
         status: existing.status,
         taskId: active?.taskId ?? null,
         runId: existing.activeRunId,
+        branch: active?.branch ?? null,
         queuePosition: existing.activeRunId ? queuePositionOf(existing.activeRunId) : 0,
         queueLength: deps.slots.queuedIds.length,
         precheck: existing.summary,
@@ -555,6 +568,7 @@ export function createDispatcher(deps: DispatcherDeps) {
       status: state.status,
       taskId: first.taskId,
       runId: first.runId,
+      branch: first.branch,
       queuePosition: first.queuePosition,
       queueLength: deps.slots.queuedIds.length,
       precheck: state.summary,

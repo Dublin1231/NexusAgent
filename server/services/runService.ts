@@ -436,6 +436,21 @@ export function createRunService(deps: {
     });
   }
 
+  // 排队位置只在内存队列里变化，不改 runs 行；按架构 §3.4 的 run.updated 事件追加新排位。
+  deps.slots.onQueueChange((changes) => {
+    db.transaction(() => {
+      for (const change of changes) {
+        appendStateEvent(db, 'run_state_events', {
+          aggregateId: change.id,
+          eventType: 'run.updated',
+          actorType: SYSTEM.type,
+          actorId: SYSTEM.id,
+          payload: { status: '等待中', queuePosition: change.queuePosition },
+        });
+      }
+    });
+  });
+
   function diagnostic(runId: string, kind: string, detail: Record<string, unknown>) {
     db.prepare('INSERT INTO run_diagnostics (run_id, kind, detail_json, created_at) VALUES (?, ?, ?, ?)').run(
       runId,
@@ -735,7 +750,7 @@ export function createRunService(deps: {
           worktree_id: worktree?.id ?? null,
         },
         'run.started',
-        { adapterId: adapter.id }
+        { adapterId: adapter.id, branch: worktree?.branch ?? null }
       );
       sessionEstablished = true;
       activeSessions.set(runId, session);
@@ -856,6 +871,7 @@ export function createRunService(deps: {
       const now = nowIso();
       const willExecuteCommand =
         input.willExecuteCommand === undefined ? null : input.willExecuteCommand ? 1 : 0;
+      const queuePosition = deps.slots.queuePositionForNew(input.priority ?? 0);
       db.transaction(() => {
         db.prepare(
           `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, priority, will_execute_command, queued_at, version, created_at, updated_at)
@@ -872,7 +888,13 @@ export function createRunService(deps: {
           now,
           now
         );
-        appendStateEvent(db, 'run_state_events', { aggregateId: id, eventType: 'run.queued', actorType: actor.type, actorId: actor.id, payload: { priority: input.priority ?? 0 } });
+        appendStateEvent(db, 'run_state_events', {
+          aggregateId: id,
+          eventType: 'run.queued',
+          actorType: actor.type,
+          actorId: actor.id,
+          payload: { priority: input.priority ?? 0, queuePosition },
+        });
         if (task.goal_id) projectGoal(db, task.goal_id);
       });
       const p = execute(id).catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message })).finally(() => running.delete(id));

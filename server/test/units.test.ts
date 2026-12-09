@@ -80,6 +80,25 @@ test('槽位：promote 把排队项移到队首；不在队列或已在运行时
   mid.release();
 });
 
+test('槽位：超时移除后，排在后面的运行收到新排位', async () => {
+  const slots = new SlotService(() => 1);
+  const changes: Array<Array<{ id: string; queuePosition: number }>> = [];
+  slots.onQueueChange((c) => changes.push(c));
+  const running = await slots.acquire('a');
+  const b = slots.acquire('b');
+  const timed = slots.acquire('t', { timeoutMs: 20 });
+  const late = slots.acquire('c');
+  const bRejected = assert.rejects(b, SlotCancelledError);
+  const lateRejected = assert.rejects(late, SlotCancelledError);
+  await assert.rejects(timed, SlotTimeoutError);
+  assert.deepEqual(changes.at(-1), [{ id: 'c', queuePosition: 2 }]);
+  slots.cancel('b');
+  slots.cancel('c');
+  await bRejected;
+  await lateRejected;
+  running.release();
+});
+
 // ---------------------------------------------------------------- 预算
 test('预算：未设置不拦截；80% 预警；100% 暂停', () => {
   assert.deepEqual(budgetLevel(999, null), { level: 'unset', ratio: null });

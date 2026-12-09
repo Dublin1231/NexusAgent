@@ -222,6 +222,13 @@ async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 30
   throw new Error(`等待超时：${label}`);
 }
 
+function stateEventPayloads(db: SqlDatabase, runId: string, eventType: string): Array<Record<string, any>> {
+  return db
+    .prepare('SELECT payload_json FROM run_state_events WHERE aggregate_id = ? AND event_type = ? ORDER BY id')
+    .all<{ payload_json: string }>(runId, eventType)
+    .map((r) => JSON.parse(r.payload_json));
+}
+
 const modelsFetch = (ids: string[]): typeof fetch =>
   (async () =>
     new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), {
@@ -242,22 +249,100 @@ test('Dispatcher：第 5 个运行排队并显示排位；promote/cancel-queue �
     await waitUntil(() => rig.slots.activeCount === 4, '前 4 个运行占满槽位');
     assert.deepEqual(rig.slots.queuedIds, [runs[4]]);
     assert.equal(rig.dispatcher.queuePositionOf(runs[4]), 1);
+    assert.equal(stateEventPayloads(rig.db, runs[4], 'run.queued').at(-1)?.queuePosition, 1);
     assert.equal(rig.runs.get(runs[4]).status, '等待中');
 
     const { goalId: sixthGoal } = seedGoal(rig.db);
     const sixth = await rig.dispatcher.dispatchGoal(sixthGoal, ACTOR, { willExecuteCommand: false });
     assert.deepEqual(rig.slots.queuedIds, [runs[4], sixth.runId]);
     assert.equal(rig.dispatcher.queuePositionOf(sixth.runId!), 2);
+    assert.equal(stateEventPayloads(rig.db, sixth.runId!, 'run.queued').at(-1)?.queuePosition, 2);
 
     const promoted = rig.dispatcher.promoteQueued(sixth.runId!);
     assert.equal(promoted.queuePosition, 1);
     assert.deepEqual(rig.slots.queuedIds, [sixth.runId, runs[4]]);
+    assert.deepEqual(stateEventPayloads(rig.db, sixth.runId!, 'run.updated').at(-1), {
+      status: '等待中',
+      queuePosition: 1,
+    });
+    assert.deepEqual(stateEventPayloads(rig.db, runs[4], 'run.updated').at(-1), {
+      status: '等待中',
+      queuePosition: 2,
+    });
 
     const cancelled = await rig.dispatcher.cancelQueued(sixth.runId!, ACTOR);
     assert.equal(cancelled.run.status, '已终止');
     assert.equal(cancelled.run.outcome, 'cancelled');
     assert.deepEqual(rig.slots.queuedIds, [runs[4]]);
+    assert.deepEqual(stateEventPayloads(rig.db, runs[4], 'run.updated').at(-1), {
+      status: '等待中',
+      queuePosition: 1,
+    });
     await rig.dispatcher.cancelQueued(runs[4], ACTOR);
+  } finally {
+    adapter.sessions.forEach((s) => s.complete());
+    await rig.close();
+  }
+});
+
+test('Dispatcher：排位变化事件——队首放行后其余排队依次减 1', async () => {
+  const adapter = new BlockingAdapter('fake');
+  const rig = createRig({ adapter, limit: 4 });
+  try {
+    const runs: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const { goalId } = seedGoal(rig.db);
+      const out = await rig.dispatcher.dispatchGoal(goalId, ACTOR, { willExecuteCommand: false });
+      runs.push(out.runId!);
+    }
+    await waitUntil(() => rig.slots.activeCount === 4 && adapter.sessions.length === 4, '前 4 个运行占满槽位');
+    assert.deepEqual(rig.slots.queuedIds, [runs[4], runs[5]]);
+
+    adapter.sessions[0].complete();
+    await waitUntil(() => rig.slots.activeCount === 4 && rig.slots.queuedIds.length === 1, '队首放行');
+    assert.deepEqual(rig.slots.queuedIds, [runs[5]]);
+    assert.equal(rig.runs.get(runs[4]).status, '运行中');
+    assert.deepEqual(stateEventPayloads(rig.db, runs[5], 'run.updated').at(-1), {
+      status: '等待中',
+      queuePosition: 1,
+    });
+  } finally {
+    for (const id of [...rig.slots.queuedIds]) {
+      if (rig.runs.get(id).status === '等待中') await rig.dispatcher.cancelQueued(id, ACTOR);
+    }
+    for (let i = 0; i < adapter.sessions.length; i += 1) adapter.sessions[i].complete();
+    await rig.close();
+  }
+});
+
+test('Dispatcher：派发响应 branch——未绑定 worktree 为 null，已绑定返回分支名', async () => {
+  const adapter = new BlockingAdapter('fake');
+  const rig = createRig({ adapter, limit: 4 });
+  try {
+    const unbound = await rig.dispatcher.dispatchGoal(seedGoal(rig.db).goalId, ACTOR, { willExecuteCommand: false });
+    assert.equal(unbound.branch, null);
+    assert.equal(unbound.dispatched[0].branch, null);
+
+    const bound = seedGoal(rig.db);
+    const now = '2026-11-30T00:00:00.000Z';
+    rig.db
+      .prepare(
+        `INSERT INTO worktrees (id, task_id, goal_id, project_id, path, branch, base_ref, base_commit, status, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'origin/main', 'abc1234', 'ready', 1, ?, ?)`
+      )
+      .run(
+        `wt-dispatch-${bound.taskIds[0]}`,
+        bound.taskIds[0],
+        bound.goalId,
+        bound.projectId,
+        nextDir(),
+        'nexus/1.',
+        now,
+        now
+      );
+    const dispatched = await rig.dispatcher.dispatchGoal(bound.goalId, ACTOR, { willExecuteCommand: false });
+    assert.equal(dispatched.branch, 'nexus/1.');
+    assert.equal(dispatched.dispatched[0].branch, 'nexus/1.');
   } finally {
     adapter.sessions.forEach((s) => s.complete());
     await rig.close();
