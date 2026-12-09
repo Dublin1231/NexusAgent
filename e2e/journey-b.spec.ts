@@ -163,10 +163,10 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
   });
 
   test.fixme('AC-06 确认派发生成独立 worktree，主工作区无变化（待 FE-03；分支名出口待定）', async () => {
-    // 后端 POST /goals/:id/dispatch 已有（domainRoutes.ts:77），Git 项目经 ensureForTask 分配独立 worktree；前端 confirmRouterDispatch 仍只改本地状态；DispatchResult 不含 branch。
+    // 后端 POST /goals/:id/dispatch 已有（domainRoutes.ts:77），Git 项目经 ensureForTask 分配独立 worktree；前端 confirmRouterDispatch 仍只改本地状态；BE-333a 已有 branch / queuePosition 事件层；首次派发 branch 为 null、SSE 载荷待 BE-333b。
   });
 
   test.fixme('AC-07 第 5 个运行排队显示「排队中 · 第 1 位」并自动开始（待 FE-03）', async () => {
-    // 后端排队、排位、cancel-queue、promote 已有（slotService / dispatcher / m3Routes:252,255）；前端没有排位文案；SSE 不带 queuePosition。
+    // 后端排队、排位、cancel-queue、promote 已有（slotService / dispatcher / m3Routes:252,255）；前端没有排位文案；BE-333a 已有 branch / queuePosition 事件层；首次派发 branch 为 null、SSE 载荷待 BE-333b。
   });
 });
