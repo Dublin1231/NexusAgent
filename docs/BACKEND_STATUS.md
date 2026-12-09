@@ -589,9 +589,9 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | 项 | 结果 |
 | :--- | :--- |
 | 合入方式 | `merge/be-401-504-501` 以 `--ff-only` 合入 main，HEAD `fdbce1c` |
-| BE-401 | `feat/be-401-magpie-verify` @ `94644ed`：资源 SHA256 校验，篡改/缺失/缺登记/多余文件均判定失败（4 文件） |
-| BE-501 | `feat/be-501-change-service` @ `3586c71`：基线文件级 diff、折叠/二进制、读写接口 index.lock 独立报错、临时索引撤销并同步 worktree（3 文件） |
-| BE-504 | `feat/be-504-conversation-service` @ `92c60d6`：列表搜索/置顶/归档、seq 游标分页、白名单元数据更新（3 文件） |
+| BE-401 | 401a 已完成（`feat/be-401-magpie-verify` @ `94644ed`）：资源固定 + SHA256 校验，篡改/缺失/缺登记/多余文件均判定失败（4 文件）；401b 未开始：随 P4 网关拉起接入启动流程 |
+| BE-501 | 501a 已完成（`feat/be-501-change-service` @ `3586c71`）：读接口、文件级 diff、折叠/二进制、index.lock 独立报错、临时索引撤销（3 文件）；501b 未开始：运行结束快照、changes 表写入、change.updated 事件、路由注册 |
+| BE-504 | 504a 已完成（`feat/be-504-conversation-service` @ `92c60d6`）：列表搜索/置顶/归档、seq 游标分页、白名单元数据更新（3 文件）；504b 未开始：卡片消息写入、POST messages real、PATCH /goals/:id、路由注册 |
 | 验证 | `npm ci`、`npm run lint`、`npm test` 通过（496 tests / 489 pass / 0 fail / 7 skipped）；build、e2e、procguard、doctor、dev:fake 均已独立复验 |
 
 **未接线与遗留（非阻断）**
@@ -603,3 +603,4 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - e2e `journey-b.spec.ts:165,169` 的 AC-06/07 仍标「待 BE-325」，但 BE-325 已于 11-29 标完成，需核实是 fixme 过时还是 BE-325 未完成。
 - `vite.config.ts:24` 使用 `__dirname`，Vite 提示未来 native config loader 不支持，应改为 `import.meta.dirname`。
 - `.git\` 下有 5 个 `index.lock.stale-*` 与 `objects\maintenance.lock`（11-30）待清理。
+- `npm ci` 报告 3 个依赖漏洞（1 moderate / 1 high / 1 critical），属既有依赖，待单独评估。
