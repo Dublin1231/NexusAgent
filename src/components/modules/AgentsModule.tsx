@@ -1620,7 +1620,7 @@ export const AgentsModule: React.FC = () => {
                   <div>
                     <h2 className="text-[20px] font-semibold text-[var(--color-text)]">安全红线与权限策略</h2>
                     <p className="text-[13px] text-[var(--color-text-secondary)] mt-0.5">
-                      定义防误写、高危审批与进程可回收策略，防止越权写入、高危命令未审执行与无核验生产提交
+                      定义工作区隔离与审批策略，防止越权写入、高危命令未审执行与无核验生产提交
                     </p>
                   </div>
 
@@ -1711,7 +1711,7 @@ export const AgentsModule: React.FC = () => {
                       onClick={() =>
                         addToast(
                           '防护策略生效中',
-                          '当前权限配置已对齐“防误写 + 高危审批 + 进程可回收”策略'
+                          '当前权限配置已对齐安全红线策略'
                         )
                       }
                       className="h-9 px-4 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[13px] font-medium cursor-pointer"

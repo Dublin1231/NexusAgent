@@ -849,14 +849,16 @@ export const SettingsModule: React.FC = () => {
               </div>
 
               {/* 5-Column Rounded Metric Pill Bar & Token Activity */}
-              {!currentUser.isLoggedIn ? (
+              {!currentUser.isLoggedIn || isRealDataMode ? (
                 <div
                   data-testid="profile-empty-stats"
                   className="w-full max-w-[680px] mx-auto rounded-[16px] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] px-6 py-10 text-center"
                 >
                   <div className="text-[14px] font-medium text-[var(--color-text)]">暂无统计</div>
                   <p className="mt-1.5 text-[12.5px] text-[var(--color-text-muted)]">
-                    当前未登录账户，登录后可查看累计 Token 与任务活动记录。
+                    {isRealDataMode
+                      ? 'real 模式尚未接入 Token 统计服务，暂不展示活动数据。'
+                      : '当前未登录账户，登录后可查看累计 Token 与任务活动记录。'}
                   </p>
                 </div>
               ) : (
@@ -1468,7 +1470,8 @@ export const SettingsModule: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 开发者调试选项 */}
+                {/* 开发者调试选项（real 模式隐藏，仅 ?dev=1 可用） */}
+                {!isRealDataMode && (
                 <div className="px-5 py-4 flex items-center justify-between gap-6">
                   <div>
                     <div className="text-[13.5px] font-medium text-[var(--color-text)]">
@@ -1495,6 +1498,7 @@ export const SettingsModule: React.FC = () => {
                     />
                   </button>
                 </div>
+                )}
               </div>
               </section>
             </div>

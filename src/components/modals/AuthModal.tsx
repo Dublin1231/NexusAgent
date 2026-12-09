@@ -901,7 +901,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isStandalone = false }) =>
       <footer className="w-full max-w-[1620px] 2xl:max-w-[1720px] mx-auto px-6 sm:px-10 lg:px-12 xl:px-16 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[12px] text-[var(--color-text-muted)] shrink-0">
         <div>© 2026 NexusAgent 枢联智元 · 多智能体协同研发工作台</div>
         <div className="flex items-center gap-4">
-          <span>防误写 + 高危审批 + 进程可回收</span>
+          <span>受控工作区 · 审批留痕</span>
           <span>·</span>
           <span>端到端审计追踪</span>
           <span>·</span>

@@ -746,6 +746,7 @@ export const CreateWorkflowModal: React.FC = () => {
     addToast: s.addToast,
   }));
   const createWorkflowDraft = useRunsStore((s) => s.createWorkflowDraft);
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const [wfName, setWfName] = useState('企业级自动化研发流水线');
   const [wfDesc, setWfDesc] = useState('包含静态代码检查、前后端联调测试、人工审批及生产部署存证。');
   const [aiPrompt, setAiPrompt] = useState('根据客服系统的微服务架构，生成一个包含断网恢复测试与安全审批的 CI/CD 流程');
@@ -759,6 +760,10 @@ export const CreateWorkflowModal: React.FC = () => {
   };
 
   const handleAiGenerate = async () => {
+    if (isRealDataMode) {
+      addToast('AI 流水线生成未接入后端', 'real 模式不提供本地兜底生成', 'warning');
+      return;
+    }
     setIsGenerating(true);
     try {
       const res = await fetch('/api/gemini/generate-workflow', {
@@ -776,7 +781,7 @@ export const CreateWorkflowModal: React.FC = () => {
         }
       }
     } catch {
-      // Fallback
+      // demo 模式沿用本地兜底生成
     }
 
     setTimeout(() => {

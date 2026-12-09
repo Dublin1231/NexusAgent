@@ -23,7 +23,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import { useEvidenceStore, useGoalsStore, useUiStore } from '../../stores';
+import { useEvidenceStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
 import { AgentRun, EvidenceFile, TaskNode } from '../../types/platform';
 import {
   GoalChangeFileItem,
@@ -173,6 +173,14 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
     navigateToEntity: s.navigateToEntity,
     addToast: s.addToast,
   }));
+  const { isRealDataMode, devSpecsVisible } = useSettingsStore((s) => ({
+    isRealDataMode: s.isRealDataMode,
+    devSpecsVisible: s.devSpecsVisible,
+  }));
+  const visibleTabs =
+    isRealDataMode && !devSpecsVisible
+      ? tabs.filter((tab) => tab.kind !== 'sidechat')
+      : tabs;
 
   const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
   const [sourceWrap, setSourceWrap] = useState<boolean>(false);
@@ -200,8 +208,11 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
   }, [evidenceFiles]);
 
   const activeTab = useMemo(
-    () => (activeTabId ? tabs.find((t) => t.id === activeTabId) : undefined) || tabs[0] || null,
-    [tabs, activeTabId]
+    () =>
+      (activeTabId ? visibleTabs.find((t) => t.id === activeTabId) : undefined) ||
+      visibleTabs[0] ||
+      null,
+    [visibleTabs, activeTabId]
   );
 
   const activeOutputItem =
@@ -210,8 +221,8 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
       : null;
 
   const openKinds = useMemo(
-    () => new Set<RightPanelTabKind>(tabs.map((t) => t.kind)),
-    [tabs]
+    () => new Set<RightPanelTabKind>(visibleTabs.map((t) => t.kind)),
+    [visibleTabs]
   );
 
   const activeChangesSummary = useMemo(() => {
@@ -297,7 +308,7 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
       return 'right-panel-tab';
     };
 
-    return tabs.map((tab) => ({
+    return visibleTabs.map((tab) => ({
       id: tab.id,
       kind: tab.kind,
       title: tab.title,
@@ -317,7 +328,7 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
         ) : undefined,
       raw: tab,
     }));
-  }, [tabs, outputById, evidenceById, activeChangesSummary]);
+  }, [visibleTabs, outputById, evidenceById, activeChangesSummary]);
 
   // Output document handlers
   const rawSourceText = activeOutputItem?.content || activeOutputItem?.draft?.draftText || '';

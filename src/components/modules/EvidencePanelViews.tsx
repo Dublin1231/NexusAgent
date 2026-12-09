@@ -33,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { Conversation, EvidenceFile } from '../../types/platform';
+import { useSettingsStore } from '../../stores';
 import {
   EvidenceDetailSegment,
   EvidencePanelTabKind,
@@ -136,6 +137,7 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
   onViewInEvidencePage,
   onToast,
 }) => {
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const [segment, setSegment] = useState<EvidenceDetailSegment>('content');
   const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
   const [sourceWrap, setSourceWrap] = useState<boolean>(false);
@@ -811,9 +813,11 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
             <>
               <Shield className="w-3.5 h-3.5 shrink-0" />
               <span>核验锁定</span>
-              <span className="px-1.5 py-0.2 rounded-[4px] bg-[var(--color-surface)]/15 text-[10px] font-normal">
-                演示
-              </span>
+              {!isRealDataMode && (
+                <span className="px-1.5 py-0.2 rounded-[4px] bg-[var(--color-surface)]/15 text-[10px] font-normal">
+                  演示
+                </span>
+              )}
             </>
           )}
         </button>

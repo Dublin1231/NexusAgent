@@ -158,6 +158,7 @@ export const ChatModule: React.FC = () => {
     selectedModel,
     setSelectedModel,
     devSpecsVisible,
+    isRealDataMode,
     agents,
     executors,
     modelProviders,
@@ -166,11 +167,13 @@ export const ChatModule: React.FC = () => {
     selectedModel: s.selectedModel,
     setSelectedModel: s.setSelectedModel,
     devSpecsVisible: s.devSpecsVisible,
+    isRealDataMode: s.isRealDataMode,
     agents: s.agents,
     executors: s.executors,
     modelProviders: s.modelProviders,
     activeProviderId: s.activeProviderId,
   }));
+  const demoControlsVisible = !isRealDataMode || devSpecsVisible;
   const { isBudgetPaused, dailyUsedRmb } = useBudgetStore((s) => ({
     isBudgetPaused: s.isBudgetPaused,
     dailyUsedRmb: s.dailyUsedRmb,
@@ -1596,7 +1599,9 @@ export const ChatModule: React.FC = () => {
             >
               <span>
                 {currentConv.goalAutoClassified
-                  ? '已按独立完成处理（演示规则）'
+                  ? isRealDataMode
+                    ? '已按独立完成处理'
+                    : '已按独立完成处理（演示规则）'
                   : '独立完成线程'}
               </span>
               <span aria-hidden="true">·</span>
@@ -2438,15 +2443,17 @@ export const ChatModule: React.FC = () => {
                       {qp.label}
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    onClick={handleSimulateSwarm}
-                    disabled={isGenerating || isBudgetPaused}
-                    className="px-2.5 py-1 rounded-[6px] bg-[var(--color-surface-muted)] text-[var(--color-text)] font-medium hover:bg-[var(--color-surface-hover)] flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer shrink-0 disabled:opacity-50 ml-auto"
-                  >
-                    <Play className="w-3 h-3 fill-current inline-icon" />
-                    <span>{spaceMode === 'router' ? '总管一键协同派发' : '模拟多角色协同讨论'}</span>
-                  </button>
+                  {demoControlsVisible && (
+                    <button
+                      type="button"
+                      onClick={handleSimulateSwarm}
+                      disabled={isGenerating || isBudgetPaused}
+                      className="px-2.5 py-1 rounded-[6px] bg-[var(--color-surface-muted)] text-[var(--color-text)] font-medium hover:bg-[var(--color-surface-hover)] flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer shrink-0 disabled:opacity-50 ml-auto"
+                    >
+                      <Play className="w-3 h-3 fill-current inline-icon" />
+                      <span>{spaceMode === 'router' ? '总管一键协同派发' : '模拟多角色协同讨论'}</span>
+                    </button>
+                  )}
                 </div>
 
                 {showMentionMenu && (
