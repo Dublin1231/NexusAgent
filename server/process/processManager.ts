@@ -58,6 +58,14 @@ export interface AgentExit {
   signal: NodeJS.Signals | null;
 }
 
+/** procguard job-info 的只读视图（BE-310b）。 */
+export interface JobMembers {
+  memberPids: number[];
+  memberCount: number;
+  seq: number;
+  updatedAt: number;
+}
+
 export interface GracefulStopOptions {
   /** 协议层中断回调（适配器 stop / interrupt）。 */
   interrupt: () => void | Promise<void>;
@@ -109,6 +117,7 @@ export class ManagedAgentProcess {
 
   private settleExit!: (value: AgentExit) => void;
   private exitInfo: AgentExit | null = null;
+  private disposed = false;
 
   constructor(
     readonly runId: string,
@@ -137,8 +146,14 @@ export class ManagedAgentProcess {
     if (this.exitInfo) return;
     this.exitInfo = { code, signal };
     deletePidRecord(this.dataDir, this.runId);
-    if (this.jobInfoPath) fs.rmSync(this.jobInfoPath, { force: true });
     this.settleExit(this.exitInfo);
+  }
+
+  /** 删除 job-info 文件；进程退出后文件保留，供运行期/事后取证读取。 */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.jobInfoPath) fs.rmSync(this.jobInfoPath, { force: true });
   }
 
   async forceKill(): Promise<void> {
@@ -168,6 +183,7 @@ export class ManagedAgentProcess {
     }
 
     if (await this.waitForExit(graceMs)) {
+      this.dispose();
       return { forced: false, exitCode: this.exitInfo?.code ?? this.child.exitCode, leftoverPids: [] };
     }
 
@@ -184,6 +200,7 @@ export class ManagedAgentProcess {
     while (Date.now() < deadline) {
       const leftover = watched.filter(isPidAlive);
       if (leftover.length === 0 && this.exitInfo !== null) {
+        this.dispose();
         return { forced: true, exitCode: this.exitInfo.code, leftoverPids: [] };
       }
       await sleep(50);
@@ -254,7 +271,7 @@ export class ProcessManager {
       );
     }
 
-    const jobInfoPath = path.join(this.dataDir, 'process-jobs', `${safeRunId(runId)}.json`);
+    const jobInfoPath = this.jobInfoFilePath(runId);
     fs.mkdirSync(path.dirname(jobInfoPath), { recursive: true });
     fs.rmSync(jobInfoPath, { force: true });
 
@@ -263,6 +280,8 @@ export class ProcessManager {
       String(process.pid),
       '--job-info-file',
       jobInfoPath,
+      '--job-info-interval-ms',
+      '1000',
       '--',
       executable,
       ...args,
@@ -283,7 +302,6 @@ export class ProcessManager {
       fs.rmSync(jobInfoPath, { force: true });
       throw err;
     }
-    fs.rmSync(jobInfoPath, { force: true });
 
     const snapshot = readProcessSnapshot(rootPid);
     const commandLine = snapshot?.commandLine ?? [executable, ...args].join(' ');
@@ -362,6 +380,39 @@ export class ProcessManager {
   private writeRunPid(runId: string, pid: number): void {
     if (!this.db) return;
     this.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(pid, runId);
+  }
+
+  private jobInfoFilePath(runId: string): string {
+    return path.join(this.dataDir, 'process-jobs', `${safeRunId(runId)}.json`);
+  }
+
+  /**
+   * 只读取 procguard 周期性写入的 job-info 快照。
+   * 文件缺失或损坏时返回 null（不抛错）；运行结束后文件仍保留，直到 dispose。
+   */
+  readJobMembers(runId: string): JobMembers | null {
+    let parsed: Partial<JobMembers>;
+    try {
+      parsed = JSON.parse(fs.readFileSync(this.jobInfoFilePath(runId), 'utf8')) as Partial<JobMembers>;
+    } catch {
+      return null;
+    }
+    if (
+      !Array.isArray(parsed.memberPids) ||
+      typeof parsed.memberCount !== 'number' ||
+      typeof parsed.seq !== 'number' ||
+      typeof parsed.updatedAt !== 'number'
+    ) {
+      return null;
+    }
+    return {
+      memberPids: parsed.memberPids.filter(
+        (pid): pid is number => Number.isInteger(pid) && pid > 0
+      ),
+      memberCount: parsed.memberCount,
+      seq: parsed.seq,
+      updatedAt: parsed.updatedAt,
+    };
   }
 
   /**

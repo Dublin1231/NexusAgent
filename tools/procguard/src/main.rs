@@ -6,8 +6,9 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cli::{help_text, parse_args, CliConfig, ParseAction};
 use win32::{
@@ -15,11 +16,26 @@ use win32::{
     get_exit_code, is_process_in_job, open_alive_parent, open_process_for_wait,
     query_job_limit_flags, query_job_pids, query_process_image_basename, resolve_executable,
     resume_thread, terminate_process, wait_child_or_parent, wait_single_timeout, Dword,
-    OwnedHandle, WaitOutcome, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    Handle, OwnedHandle, WaitOutcome, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 
 const CODEX_SANDBOX_SETUP_EXE: &str = "codex-windows-sandbox-setup.exe";
+const DUPLICATE_SAME_ACCESS: Dword = 0x0000_0002;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> Handle;
+    fn DuplicateHandle(
+        h_source_process_handle: Handle,
+        h_source_handle: Handle,
+        h_target_process_handle: Handle,
+        lp_target_handle: *mut Handle,
+        dw_desired_access: Dword,
+        b_inherit_handle: i32,
+        dw_options: Dword,
+    ) -> i32;
+}
 
 fn main() {
     let action = match parse_args(std::env::args_os()) {
@@ -96,6 +112,10 @@ fn write_job_info_file(
     root_pid: Dword,
     parent_pid: Dword,
     limit_flags: Dword,
+    member_pids: &[Dword],
+    seq: u64,
+    refresh_failures: u64,
+    updated_at_ms: u64,
 ) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -105,8 +125,14 @@ fn write_job_info_file(
     let has_kill_on_close = (limit_flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) != 0;
     let has_breakaway_ok = (limit_flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK) != 0;
     let has_silent_breakaway_ok = (limit_flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK) != 0;
+    let member_list = member_pids
+        .iter()
+        .map(|pid| pid.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
     let json = format!(
-        "{{\"rootPid\":{root_pid},\"parentPid\":{parent_pid},\"limitFlags\":\"0x{limit_flags:X}\",\"limitFlagsInt\":{limit_flags},\"hasKillOnJobClose\":{has_kill_on_close},\"hasBreakawayOk\":{has_breakaway_ok},\"hasSilentBreakawayOk\":{has_silent_breakaway_ok},\"rootInJob\":true}}\n"
+        "{{\"rootPid\":{root_pid},\"parentPid\":{parent_pid},\"limitFlags\":\"0x{limit_flags:X}\",\"limitFlagsInt\":{limit_flags},\"hasKillOnJobClose\":{has_kill_on_close},\"hasBreakawayOk\":{has_breakaway_ok},\"hasSilentBreakawayOk\":{has_silent_breakaway_ok},\"rootInJob\":true,\"memberPids\":[{member_list}],\"memberCount\":{},\"seq\":{seq},\"updatedAt\":{updated_at_ms},\"refreshFailures\":{refresh_failures}}}\n",
+        member_pids.len()
     );
 
     let tmp_path = build_temp_job_info_path(path)?;
@@ -121,6 +147,154 @@ fn write_job_info_file(
         let _ = fs::remove_file(&tmp_path);
     }
     write_res
+}
+
+struct JobInfoWriter {
+    path: PathBuf,
+    root_pid: Dword,
+    parent_pid: Dword,
+    limit_flags: Dword,
+    seq: u64,
+    refresh_failures: u64,
+}
+
+impl JobInfoWriter {
+    fn new(path: PathBuf, root_pid: Dword, parent_pid: Dword, limit_flags: Dword) -> Self {
+        Self {
+            path,
+            root_pid,
+            parent_pid,
+            limit_flags,
+            seq: 1,
+            refresh_failures: 0,
+        }
+    }
+
+    fn write_snapshot(&self, member_pids: &[Dword], seq: u64) -> std::io::Result<()> {
+        let updated_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        write_job_info_file(
+            &self.path,
+            self.root_pid,
+            self.parent_pid,
+            self.limit_flags,
+            member_pids,
+            seq,
+            self.refresh_failures,
+            updated_at_ms,
+        )
+    }
+
+    /// First snapshot, written before ResumeThread. A failed query still records rootPid.
+    fn write_initial(&mut self, job: &OwnedHandle) -> std::io::Result<()> {
+        let member_pids =
+            query_job_pids(job).unwrap_or_else(|_| vec![self.root_pid]);
+        self.write_snapshot(&member_pids, self.seq)
+    }
+
+    /// One refresh tick: query members, then atomically replace the file.
+    /// Any failure (query, temp write, rename/ACCESS_DENIED) only increments
+    /// refreshFailures and skips this round; the child process is untouched.
+    fn refresh_once(&mut self, job: &OwnedHandle) -> bool {
+        let member_pids = match query_job_pids(job) {
+            Ok(pids) => pids,
+            Err(_) => {
+                self.refresh_failures = self.refresh_failures.wrapping_add(1);
+                return false;
+            }
+        };
+        let next_seq = self.seq + 1;
+        match self.write_snapshot(&member_pids, next_seq) {
+            Ok(()) => {
+                self.seq = next_seq;
+                true
+            }
+            Err(_) => {
+                self.refresh_failures = self.refresh_failures.wrapping_add(1);
+                false
+            }
+        }
+    }
+}
+
+struct JobInfoRefresher {
+    stop_tx: mpsc::Sender<()>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl JobInfoRefresher {
+    fn stop(mut self) {
+        let _ = self.stop_tx.send(());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn duplicate_job_handle(job: &OwnedHandle) -> std::io::Result<OwnedHandle> {
+    let current = unsafe { GetCurrentProcess() };
+    let mut duplicate: Handle = std::ptr::null_mut();
+    let ok = unsafe {
+        DuplicateHandle(
+            current,
+            job.raw(),
+            current,
+            &mut duplicate,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    OwnedHandle::from_raw(duplicate)
+}
+
+/// Starts the periodic job-info refresher when interval_ms > 0.
+/// Returns None for interval_ms == 0 (legacy write-once behavior) and when the
+/// Job handle cannot be duplicated (logged, the guarded child keeps running).
+fn start_job_info_refresher(
+    job: &OwnedHandle,
+    state: JobInfoWriter,
+    interval_ms: u64,
+) -> Option<JobInfoRefresher> {
+    if interval_ms == 0 {
+        return None;
+    }
+    let duplicate = match duplicate_job_handle(job) {
+        Ok(handle) => handle,
+        Err(e) => {
+            eprintln!("[nexus-procguard] job-info refresher disabled: DuplicateHandle failed: {e}");
+            return None;
+        }
+    };
+    let raw = duplicate.raw() as usize;
+    std::mem::forget(duplicate);
+
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        let job = match OwnedHandle::from_raw(raw as Handle) {
+            Ok(handle) => handle,
+            Err(_) => return,
+        };
+        let mut state = state;
+        loop {
+            match stop_rx.recv_timeout(Duration::from_millis(interval_ms)) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    state.refresh_once(&job);
+                }
+            }
+        }
+    });
+
+    Some(JobInfoRefresher {
+        stop_tx,
+        handle: Some(handle),
+    })
 }
 
 /// Finds active PIDs inside `job` whose executable image is Codex's Windows sandbox
@@ -264,8 +438,15 @@ fn run(cfg: CliConfig) -> i32 {
         }
     };
 
+    let mut job_info_writer = None;
     if let Some(info_path) = cfg.job_info_file.as_deref() {
-        if let Err(e) = write_job_info_file(info_path, child.pid, parent_pid, limit_flags) {
+        let mut writer = JobInfoWriter::new(
+            info_path.to_path_buf(),
+            child.pid,
+            parent_pid,
+            limit_flags,
+        );
+        if let Err(e) = writer.write_initial(&h_job) {
             eprintln!(
                 "[nexus-procguard] failed to write --job-info-file {}: {e}; terminating suspended child",
                 info_path.display()
@@ -273,6 +454,7 @@ fn run(cfg: CliConfig) -> i32 {
             terminate_process(&child.h_process, 1);
             return 1;
         }
+        job_info_writer = Some(writer);
     }
 
     if let Err(e) = resume_thread(&child.h_thread) {
@@ -287,6 +469,10 @@ fn run(cfg: CliConfig) -> i32 {
     // Drop thread handle once resumed; keep process and job handles.
     drop(child.h_thread);
 
+    let mut refresher = job_info_writer.and_then(|writer| {
+        start_job_info_refresher(&h_job, writer, cfg.job_info_interval_ms)
+    });
+
     match wait_child_or_parent(&child.h_process, &h_parent) {
         Ok(WaitOutcome::ChildExited) => {
             let exit_code = get_exit_code(&child.h_process).unwrap_or(1) as i32;
@@ -297,6 +483,9 @@ fn run(cfg: CliConfig) -> i32 {
                 cfg.setup_ready_file.as_deref(),
                 true,
             );
+            if let Some(refresher) = refresher.take() {
+                refresher.stop();
+            }
             drop(h_job);
             exit_code
         }
@@ -308,11 +497,17 @@ fn run(cfg: CliConfig) -> i32 {
                 cfg.setup_ready_file.as_deref(),
                 false,
             );
+            if let Some(refresher) = refresher.take() {
+                refresher.stop();
+            }
             drop(h_job);
             1
         }
         Err(e) => {
             eprintln!("[nexus-procguard] WaitForMultipleObjects failed: {e}");
+            if let Some(refresher) = refresher.take() {
+                refresher.stop();
+            }
             drop(h_job);
             1
         }
@@ -321,28 +516,83 @@ fn run(cfg: CliConfig) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::write_job_info_file;
+    use super::*;
+    use crate::win32::{
+        assign_process_to_job, create_strict_kill_job, create_suspended_child, query_job_pids,
+        resolve_executable, resume_thread, SuspendedChild, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use std::ffi::{OsStr, OsString};
     use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    use crate::win32::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    #[test]
-    fn write_job_info_is_atomic_and_leaves_no_temp_files() {
+    fn temp_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("nexus-procguard-atomic-{nanos}"));
+        std::env::temp_dir().join(format!("nexus-procguard-{tag}-{nanos}"))
+    }
+
+    fn member_pids_from_json(content: &str) -> Vec<Dword> {
+        let marker = "\"memberPids\":[";
+        let start = content.find(marker).unwrap() + marker.len();
+        let end = start + content[start..].find(']').unwrap();
+        content[start..end]
+            .split(',')
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse().unwrap())
+            .collect()
+    }
+
+    /// Starts `cmd.exe /c ping ...` inside a strict Job so the Job has a live
+    /// member plus a grandchild (ping.exe) to observe in memberPids.
+    fn start_ping_job() -> (OwnedHandle, SuspendedChild) {
+        let job = create_strict_kill_job().unwrap();
+        let exe = resolve_executable(OsStr::new("cmd.exe")).unwrap();
+        let args = vec![
+            OsString::from("/c"),
+            OsString::from("ping"),
+            OsString::from("-n"),
+            OsString::from("10"),
+            OsString::from("127.0.0.1"),
+        ];
+        let child = create_suspended_child(&exe, &args).unwrap();
+        assign_process_to_job(&job, &child.h_process).unwrap();
+        resume_thread(&child.h_thread).unwrap();
+        (job, child)
+    }
+
+    #[test]
+    fn write_job_info_is_atomic_and_leaves_no_temp_files() {
+        let dir = temp_dir("atomic");
         let target = dir.join("job-info.json");
 
-        write_job_info_file(&target, 1234, 5678, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).unwrap();
+        write_job_info_file(
+            &target,
+            1234,
+            5678,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            &[1234],
+            1,
+            0,
+            1_700_000_000_000,
+        )
+        .unwrap();
 
         let content = fs::read_to_string(&target).unwrap();
-        assert!(content.starts_with('{') && content.ends_with("\"rootInJob\":true}\n"));
+        assert!(content.starts_with('{') && content.ends_with("}\n"));
+        assert!(content.contains("\"rootInJob\":true,"));
         assert!(content.contains("\"rootPid\":1234"));
         assert!(content.contains("\"parentPid\":5678"));
+        assert!(content.contains("\"memberPids\":[1234]"));
+        assert!(content.contains("\"memberCount\":1"));
+        assert!(content.contains("\"seq\":1"));
+        assert!(content.contains("\"updatedAt\":1700000000000"));
+        assert!(content.contains("\"refreshFailures\":0"));
 
         let entries: Vec<_> = fs::read_dir(&dir)
             .unwrap()
@@ -361,7 +611,7 @@ mod tests {
                     match fs::read_to_string(&target_reader) {
                         Ok(text) => {
                             assert!(
-                                text.starts_with("{\"rootPid\":") && text.ends_with("\"rootInJob\":true}\n"),
+                                text.starts_with("{\"rootPid\":") && text.ends_with("}\n"),
                                 "observed partial job-info content: {text:?}"
                             );
                         }
@@ -378,11 +628,112 @@ mod tests {
 
         for i in 0..80u32 {
             let _ = fs::remove_file(&target);
-            write_job_info_file(&target, 2000 + i, 1000, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).unwrap();
+            write_job_info_file(
+                &target,
+                2000 + i,
+                1000,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                &[2000 + i],
+                1,
+                0,
+                1_700_000_000_000 + u64::from(i),
+            )
+            .unwrap();
         }
         stop.store(true, Ordering::Relaxed);
         reader.join().unwrap();
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interval_zero_keeps_write_once_behavior() {
+        let dir = temp_dir("interval-zero");
+        fs::create_dir_all(&dir).unwrap();
+        let job = create_strict_kill_job().unwrap();
+        let writer = JobInfoWriter::new(
+            dir.join("job-info.json"),
+            std::process::id(),
+            std::process::id(),
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        );
+
+        assert!(start_job_info_refresher(&job, writer, 0).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_increments_seq_and_lists_job_members() {
+        let dir = temp_dir("refresh");
+        let target = dir.join("job-info.json");
+        let (job, child) = start_ping_job();
+
+        let mut writer = JobInfoWriter::new(
+            target.clone(),
+            child.pid,
+            std::process::id(),
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        );
+        writer.write_initial(&job).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_grandchild = false;
+        while Instant::now() < deadline {
+            writer.refresh_once(&job);
+            let content = fs::read_to_string(&target).unwrap();
+            let members = member_pids_from_json(&content);
+            if members.len() >= 2 && members.contains(&child.pid) {
+                saw_grandchild = true;
+                break;
+            }
+            sleep(Duration::from_millis(100));
+        }
+
+        let content = fs::read_to_string(&target).unwrap();
+        assert!(saw_grandchild, "memberPids 应同时包含 root 与子进程: {content}");
+        assert!(member_pids_from_json(&content).contains(&child.pid));
+        assert!(writer.seq >= 2);
+        assert!(content.contains(&format!("\"seq\":{}", writer.seq)));
+        assert_eq!(writer.refresh_failures, 0);
+        assert!(query_job_pids(&job).unwrap().contains(&child.pid));
+
+        drop(job);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_failure_skips_round_and_counts_without_touching_child() {
+        let dir = temp_dir("refresh-fail");
+        let target = dir.join("job-info.json");
+        let (job, child) = start_ping_job();
+
+        let mut writer = JobInfoWriter::new(
+            target.clone(),
+            child.pid,
+            std::process::id(),
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        );
+        writer.write_initial(&job).unwrap();
+
+        let exclusive = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&target)
+            .unwrap();
+
+        assert!(!writer.refresh_once(&job));
+        assert_eq!(writer.seq, 1);
+        assert_eq!(writer.refresh_failures, 1);
+        drop(exclusive);
+
+        assert!(writer.refresh_once(&job));
+        assert_eq!(writer.seq, 2);
+        let content = fs::read_to_string(&target).unwrap();
+        assert!(content.contains("\"seq\":2"));
+        assert!(content.contains("\"refreshFailures\":1"));
+        assert!(query_job_pids(&job).unwrap().contains(&child.pid));
+
+        drop(job);
         let _ = fs::remove_dir_all(&dir);
     }
 }
