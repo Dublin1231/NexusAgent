@@ -53,6 +53,12 @@ export class SlotService {
     return this.active.has(id) || this.queue.some((w) => w.id === id);
   }
 
+  /** 运行在队列中的 1-based 排位；不在队列（运行中/已结束/未知）返回 null */
+  queuePosition(id: string): number | null {
+    const index = this.queue.findIndex((w) => w.id === id);
+    return index < 0 ? null : index + 1;
+  }
+
   /** 订阅排队位置变化；只回调“变更前已在排队、变更后仍在排队”且 1-based 排位确实变了的运行 */
   onQueueChange(listener: QueueChangeListener): () => void {
     this.queueListeners.add(listener);

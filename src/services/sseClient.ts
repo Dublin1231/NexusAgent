@@ -14,6 +14,7 @@ export const STREAM_EVENT_TYPES = [
   'evidence.created',
   'evidence.verified',
   'run.queued',
+  'run.updated',
   'run.started',
   'run.succeeded',
   'run.failed',

@@ -80,6 +80,26 @@ test('槽位：promote 把排队项移到队首；不在队列或已在运行时
   mid.release();
 });
 
+test('槽位：queuePosition 返回排队中的 1-based 排位，运行中/未知返回 null', async () => {
+  const slots = new SlotService(() => 1);
+  const running = await slots.acquire('running');
+  const a = slots.acquire('a');
+  const b = slots.acquire('b');
+  const aRejected = assert.rejects(a, SlotCancelledError);
+  const bRejected = assert.rejects(b, SlotCancelledError);
+  assert.equal(slots.queuePosition('running'), null);
+  assert.equal(slots.queuePosition('a'), 1);
+  assert.equal(slots.queuePosition('b'), 2);
+  assert.equal(slots.queuePosition('missing'), null);
+  slots.cancel('a');
+  await aRejected;
+  assert.equal(slots.queuePosition('b'), 1);
+  slots.cancel('b');
+  await bRejected;
+  running.release();
+  assert.equal(slots.queuePosition('running'), null);
+});
+
 test('槽位：超时移除后，排在后面的运行收到新排位', async () => {
   const slots = new SlotService(() => 1);
   const changes: Array<Array<{ id: string; queuePosition: number }>> = [];

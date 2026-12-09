@@ -528,13 +528,122 @@ test('runService：requeue 模拟重启后从数据库恢复 willExecuteCommand=
 
     assert.equal(rig.runs.get('run-requeue').willExecuteCommand, true);
     assert.equal(rig.runs.requeue('run-requeue'), true);
+    assert.deepEqual(stateEventPayloads(rig.db, 'run-requeue', 'run.queued').at(-1), { priority: 0, queuePosition: 0 });
     await rig.runs.waitFor('run-requeue');
+    assert.equal(rig.runs.requeue('run-requeue'), false);
+    assert.equal(stateEventPayloads(rig.db, 'run-requeue', 'run.queued').length, 1);
 
     assert.equal(adapter.lastOpts?.task.willExecuteCommand, true);
     assert.equal(rig.runs.get('run-requeue').status, '已完成');
     assert.equal(rig.runs.get('run-requeue').willExecuteCommand, true);
   } finally {
     await rig.close();
+  }
+});
+
+test('runService：RunDto.queuePosition 反映排队/运行/结束三态', async () => {
+  const session = new StubSession('sess-qpos', { kind: 'events', events: completedEvents() });
+  const adapter = new StubAdapter({ kind: 'session', session });
+  const rig = createRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const now = '2026-12-09T00:00:00.000Z';
+    for (const id of ['run-q1', 'run-q2']) {
+      rig.db
+        .prepare(
+          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, version, created_at, updated_at)
+           SELECT ?, id, goal_id, 'codex-cli', '等待中', 'a1b2c3d', ?, 1, ?, ? FROM tasks WHERE id = ?`
+        )
+        .run(id, now, now, now, taskId);
+    }
+    const f1 = await rig.slots.acquire('f1');
+    const f2 = await rig.slots.acquire('f2');
+    const q1 = rig.slots.acquire('run-q1');
+    const q2 = rig.slots.acquire('run-q2');
+    assert.equal(rig.runs.get('run-q1').queuePosition, 1);
+    assert.equal(rig.runs.get('run-q2').queuePosition, 2);
+    f1.release();
+    const lease1 = await q1;
+    assert.equal(rig.runs.get('run-q1').queuePosition, null);
+    assert.equal(rig.runs.get('run-q2').queuePosition, 1);
+    lease1.release();
+    const lease2 = await q2;
+    assert.equal(rig.runs.get('run-q2').queuePosition, null);
+    lease2.release();
+    f2.release();
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService：branch 绑定前为 null、绑定后按 run 返回，list 与 get 一致', async () => {
+  const rig = createRig(() => new StubAdapter({ kind: 'throw', error: new Error('本用例不执行运行') }));
+  try {
+    const first = seedGoalTask(rig.db);
+    const second = seedGoalTask(rig.db);
+    const now = '2026-12-09T00:00:00.000Z';
+    const insertWorktree = (id: string, taskId: string, branch: string, wtPath: string) =>
+      rig.db
+        .prepare(
+          `INSERT INTO worktrees (id, task_id, goal_id, project_id, path, branch, base_ref, base_commit, status, created_at, updated_at)
+           SELECT ?, id, goal_id, project_id, ?, ?, 'main', 'abc1234', 'ready', ?, ? FROM tasks WHERE id = ?`
+        )
+        .run(id, wtPath, branch, now, now, taskId);
+    insertWorktree('wt-a', first.taskId, 'nexus/branch-a', 'C:/rs-wt/a');
+    insertWorktree('wt-b', second.taskId, 'nexus/branch-b', 'C:/rs-wt/b');
+    const insertRun = (id: string, taskId: string, worktreeId: string | null) =>
+      rig.db
+        .prepare(
+          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, worktree_id, version, created_at, updated_at)
+           SELECT ?, id, goal_id, 'codex-cli', '等待中', 'a1b2c3d', ?, ?, 1, ?, ? FROM tasks WHERE id = ?`
+        )
+        .run(id, now, worktreeId, now, now, taskId);
+    insertRun('run-unbound', first.taskId, null);
+    insertRun('run-bound', second.taskId, 'wt-b');
+
+    assert.equal(rig.runs.get('run-unbound').branch, null);
+    assert.equal(rig.runs.get('run-bound').branch, 'nexus/branch-b');
+    const listed = rig.runs.list({});
+    assert.equal(listed.find((r) => r.id === 'run-unbound')?.branch, null);
+    assert.equal(listed.find((r) => r.id === 'run-bound')?.branch, 'nexus/branch-b');
+
+    rig.db.prepare("UPDATE runs SET worktree_id = 'wt-a' WHERE id = 'run-unbound'").run();
+    assert.equal(rig.runs.get('run-unbound').branch, 'nexus/branch-a');
+
+    rig.db.prepare("UPDATE worktrees SET status = 'removed' WHERE id = 'wt-b'").run();
+    assert.equal(rig.runs.get('run-bound').branch, null);
+  } finally {
+    await rig.close();
+  }
+});
+
+test('runService：bootstrap 只返回活跃运行（等待中/运行中/待人工干预）', async () => {
+  const srv = await startTestServer({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', NEXUS_ADAPTER: 'fake' });
+  const workdir = makeTempDir('nexus-rs-bootstrap-');
+  try {
+    const { taskId } = seedGoalTask(srv.db!, { projectDir: workdir });
+    const now = '2026-12-09T00:00:00.000Z';
+    const rows: Array<[string, string]> = [
+      ['run-waiting', '等待中'],
+      ['run-running', '运行中'],
+      ['run-manual', '待人工干预'],
+      ['run-done', '已完成'],
+      ['run-stopped', '已终止'],
+    ];
+    for (const [id, status] of rows) {
+      srv.db!
+        .prepare(
+          `INSERT INTO runs (id, task_id, goal_id, adapter_id, status, commit_ref, queued_at, version, created_at, updated_at)
+           SELECT ?, id, goal_id, 'fake', ?, 'a1b2c3d', ?, 1, ?, ? FROM tasks WHERE id = ?`
+        )
+        .run(id, status, now, now, now, taskId);
+    }
+    const boot = (await srv.api('/api/v1/bootstrap')).body.data;
+    assert.deepEqual(boot.runs.map((r: any) => r.id).sort(), ['run-manual', 'run-running', 'run-waiting']);
+    assert.ok(boot.runs.every((r: any) => 'queuePosition' in r && 'branch' in r));
+  } finally {
+    await srv.close();
+    await removeTempDirWithRetry(workdir, 'runService.test');
   }
 });
 

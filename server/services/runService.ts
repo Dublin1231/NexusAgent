@@ -125,9 +125,13 @@ export interface RunDto {
   startedAt: string | null;
   endedAt: string | null;
   version: number;
+  /** 排队中的 1-based 排位；运行中/已结束为 null */
+  queuePosition: number | null;
+  /** 绑定的 worktree 分支；未绑定或已移除/失败为 null */
+  branch: string | null;
 }
 
-const toDto = (r: any): RunDto => ({
+const toDto = (r: any, queuePosition: number | null): RunDto => ({
   id: r.id,
   taskId: r.task_id,
   goalId: r.goal_id,
@@ -147,6 +151,8 @@ const toDto = (r: any): RunDto => ({
   startedAt: r.started_at,
   endedAt: r.ended_at,
   version: Number(r.version),
+  queuePosition,
+  branch: r.worktree_branch ?? null,
 });
 
 /**
@@ -408,6 +414,16 @@ export function createRunService(deps: {
     const r = db.prepare('SELECT * FROM runs WHERE id = ?').get<any>(id);
     if (!r) throw notFound('运行', id);
     return r;
+  };
+
+  /** 列表/详情共用：一次 LEFT JOIN 取 worktree 分支，避免逐行查询 */
+  const RUN_VIEW_SELECT = `SELECT r.*, w.branch AS worktree_branch
+    FROM runs r
+    LEFT JOIN worktrees w ON w.id = r.worktree_id AND w.status NOT IN ('removed', 'failed')`;
+  const getRowForView = (id: string) => {
+    const row = db.prepare(`${RUN_VIEW_SELECT} WHERE r.id = ?`).get<any>(id);
+    if (!row) throw notFound('运行', id);
+    return row;
   };
 
   function goalIdForRun(runId: string): string | null {
@@ -822,12 +838,19 @@ export function createRunService(deps: {
   }
 
   return {
-    get: (id: string) => toDto(getRow(id)),
+    get: (id: string) => toDto(getRowForView(id), deps.slots.queuePosition(id)),
     list(filter: { taskId?: string }) {
       const rows = filter.taskId
-        ? db.prepare('SELECT * FROM runs WHERE task_id = ? ORDER BY queued_at, id').all(filter.taskId)
-        : db.prepare('SELECT * FROM runs ORDER BY queued_at DESC, id DESC').all();
-      return rows.map(toDto);
+        ? db.prepare(`${RUN_VIEW_SELECT} WHERE r.task_id = ? ORDER BY r.queued_at, r.id`).all<any>(filter.taskId)
+        : db.prepare(`${RUN_VIEW_SELECT} ORDER BY r.queued_at DESC, r.id DESC`).all<any>();
+      return rows.map((r) => toDto(r, deps.slots.queuePosition(r.id)));
+    },
+    /** bootstrap 用：只返回活跃运行（等待中/运行中/待人工干预），不返回历史 */
+    listActive() {
+      const rows = db
+        .prepare(`${RUN_VIEW_SELECT} WHERE r.status IN ('等待中', '运行中', '待人工干预') ORDER BY r.queued_at, r.id`)
+        .all<any>();
+      return rows.map((r) => toDto(r, deps.slots.queuePosition(r.id)));
     },
     events(id: string) {
       getRow(id);
@@ -899,7 +922,7 @@ export function createRunService(deps: {
       });
       const p = execute(id).catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message })).finally(() => running.delete(id));
       running.set(id, p);
-      return toDto(getRow(id));
+      return toDto(getRowForView(id), deps.slots.queuePosition(id));
     },
 
     /** 启动恢复用（§7.3 第 3 步）：将已落库的「等待中」运行按原优先级重新放入内存队列，幂等跳过已在队列/执行中的运行 */
@@ -907,6 +930,18 @@ export function createRunService(deps: {
       if (running.has(id) || slots.has(id)) return false;
       const r = getRow(id);
       if (r.status !== '等待中') return false;
+      const queuePosition = deps.slots.queuePositionForNew(Number(r.priority));
+      db.transaction(() => {
+        appendStateEvent(db, 'run_state_events', {
+          aggregateId: id,
+          eventType: 'run.queued',
+          actorType: SYSTEM.type,
+          actorId: SYSTEM.id,
+          payload: { priority: Number(r.priority), queuePosition },
+        });
+        const goalId = goalIdForRun(id);
+        if (goalId) projectGoal(db, goalId);
+      });
       const p = execute(id)
         .catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message }))
         .finally(() => running.delete(id));
@@ -931,7 +966,7 @@ export function createRunService(deps: {
         });
       }
       invalidatePendingApprovals(id, '运行已终止，挂起审批自动作废');
-      return toDto(getRow(id));
+      return toDto(getRowForView(id), deps.slots.queuePosition(id));
     },
 
     /** 供审批决策路径回传（runId + callId 定位挂起会话）：批准 → allow；已拒绝 → deny+interrupt；驳回 → deny（保留会话） */
