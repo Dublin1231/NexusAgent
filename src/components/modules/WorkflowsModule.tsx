@@ -31,7 +31,7 @@ import {
   Copy,
   PanelRight,
 } from 'lucide-react';
-import { useRunsStore, useSettingsStore, useUiStore } from '../../stores';
+import { usePlatformStores, useRunsStore, useSettingsStore, useUiStore } from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { EmptyState } from '../common/StateViews';
 import { WorkflowItem, WorkflowNode } from '../../types/platform';
@@ -51,11 +51,13 @@ import {
   writeRightPanelPrefs,
 } from '../../utils/sidebarHelpers';
 import {
+  REAL_MODE_PREVIEW_BANNER_TEXT,
   WorkflowsPanelState,
   WorkflowsPanelTab,
   closeWorkflowsPanelTab,
   filterWorkflowsByKind,
   getMemoryWorkflowsPanelState,
+  isWorkflowPreviewOnly,
   openWorkflowsPanelTab,
   setMemoryWorkflowsPanelState,
 } from '../../utils/workflowsPanelHelpers';
@@ -93,6 +95,8 @@ export const WorkflowsModule: React.FC = () => {
     addWorkflowNode: s.addWorkflowNode,
   }));
   const devSpecsVisible = useSettingsStore((s) => s.devSpecsVisible);
+  const { isRealMode } = usePlatformStores();
+  const previewOnly = isWorkflowPreviewOnly(isRealMode, devSpecsVisible);
   const {
     setCreateWorkflowModal,
     setConfirmDialog,
@@ -378,6 +382,16 @@ export const WorkflowsModule: React.FC = () => {
     return wf.name.toLowerCase().includes(q);
   });
 
+  const previewOnlyBanner = previewOnly ? (
+    <div
+      data-testid="workflows-preview-banner"
+      className="px-4 md:px-6 py-2 border-b border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] text-[12.5px] flex items-center gap-2 shrink-0"
+    >
+      <Eye className="w-3.5 h-3.5 shrink-0" />
+      <span>{REAL_MODE_PREVIEW_BANNER_TEXT}</span>
+    </div>
+  ) : null;
+
   const handleRunTest = (singleStepTitle?: string) => {
     setConsoleOpen(true);
     setConsoleTab('logs');
@@ -387,7 +401,7 @@ export const WorkflowsModule: React.FC = () => {
     // Sequential stepping through nodes
     const nowStr = new Date().toTimeString().split(' ')[0];
     setTestLogs([
-      `[${nowStr}] 启动流水线仿真: ${currentWf.name}`,
+      `[${nowStr}] ${previewOnly ? '启动流水线试运行' : '启动流水线仿真'}: ${currentWf.name}`,
       `[${nowStr}] 目标: ${targetLabel}`,
     ]);
 
@@ -686,8 +700,10 @@ export const WorkflowsModule: React.FC = () => {
                 <div className="pt-2 flex items-center gap-2">
                   <button
                     type="button"
+                    data-testid="workflow-step-debug-btn"
+                    disabled={previewOnly}
                     onClick={() => handleRunTest(selectedNode.title)}
-                    className="flex-1 h-8 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                    className="flex-1 h-8 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12px] font-medium flex items-center justify-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <Play className="w-3 h-3" />
                     <span>单步调试</span>
@@ -757,8 +773,10 @@ export const WorkflowsModule: React.FC = () => {
             </button>
             <button
               type="button"
+              data-testid="workflow-run-btn"
+              disabled={previewOnly}
               onClick={() => handleRunTest()}
-              className="h-8 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] font-medium text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer"
+              className="h-8 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] font-medium text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <Play className="w-3 h-3 fill-current" />
               <span>试运行</span>
@@ -785,6 +803,7 @@ export const WorkflowsModule: React.FC = () => {
         onToggleRightPanel={() => setEditorInspectorOpen((o) => !o)}
         rightPanelTitle="节点属性配置"
       >
+        {previewOnlyBanner}
         <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-[var(--color-surface)]">
           {/* Sub-tabs Bar */}
           <div className="px-4 md:px-6 border-b border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-4 shrink-0 overflow-x-auto">
@@ -1397,6 +1416,7 @@ jobs:
         </div>
       }
     >
+      {previewOnlyBanner}
       <div
         ref={splitContainerRef}
         className="flex-1 flex min-w-0 min-h-0 overflow-hidden bg-[var(--color-surface)]"

@@ -1,5 +1,16 @@
 import { WorkflowItem } from '../types/platform';
 
+/** real 模式编排页预览横幅文案（S-03） */
+export const REAL_MODE_PREVIEW_BANNER_TEXT = '可浏览模板，暂不可运行';
+
+/**
+ * 编排页是否只允许浏览模板：
+ * real 数据模式禁止启动运行；?dev=1 开发者模式保持完整能力。
+ */
+export function isWorkflowPreviewOnly(isRealMode: boolean, devSpecsVisible: boolean): boolean {
+  return isRealMode && !devSpecsVisible;
+}
+
 export type WorkflowsPanelTabKind =
   | 'workflow'
   | 'newtab'

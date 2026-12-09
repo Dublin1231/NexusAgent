@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  REAL_MODE_PREVIEW_BANNER_TEXT,
   WorkflowsPanelState,
   closeWorkflowsPanelTab,
   filterWorkflowsByKind,
+  isWorkflowPreviewOnly,
   openWorkflowsPanelTab,
   searchWorkflowsItems,
 } from './workflowsPanelHelpers';
@@ -71,4 +73,13 @@ test('searchWorkflowsItems and filterWorkflowsByKind match workflows accurately'
     const foundByNode = searchWorkflowsItems(INITIAL_WORKFLOWS, firstNodeTitle.slice(0, 3));
     assert.ok(foundByNode.some((w) => w.id === first.id));
   }
+});
+
+test('isWorkflowPreviewOnly：仅 real 模式且非 ?dev=1 时限制运行', () => {
+  assert.equal(isWorkflowPreviewOnly(false, false), false);
+  assert.equal(isWorkflowPreviewOnly(true, false), true);
+  assert.equal(isWorkflowPreviewOnly(true, true), false);
+  assert.equal(isWorkflowPreviewOnly(false, true), false);
+  assert.equal(REAL_MODE_PREVIEW_BANNER_TEXT, '可浏览模板，暂不可运行');
+  assert.doesNotMatch(REAL_MODE_PREVIEW_BANNER_TEXT, /演示|仿真|模拟/);
 });
