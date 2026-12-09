@@ -17,6 +17,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { query } from './claude-sdk-lab/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs';
@@ -28,19 +29,36 @@ import {
 } from './lib/common.mjs';
 import {
   consumeCallBudget,
+  isTcpPortListening,
+  parseTomlModelProviderBaseUrl,
+  readJobInfoFile,
   readCallBudget,
   redactP2bString,
   redactP2bValue,
+  verifyJobInfoFlags,
 } from './p2b-lib.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const args = parseCliArgs(process.argv.slice(2));
 const agent = (args.agent || 'dry-run').toLowerCase(); // 'dry-run' | 'claude' | 'codex'
+const mechanismOnly = args['mechanism-only'] === true || args['mechanism-only'] === 'true' || args['mechanism-only'] === '1';
+const preflightOnly = args['preflight-only'] === true || args['preflight-only'] === 'true' || args['preflight-only'] === '1';
 const TARGET_MODEL = 'workbuddy-ai/deepseek-v4.1-flash-sg';
 const MAGPIE_ORIGIN = 'http://127.0.0.1:3425';
+const PROC_GUARD_PATH = path.resolve(__dirname, '../../tools/procguard/bin/nexus-procguard.exe');
+const JOB_INFO_INTERVAL_MS = 500;
+const SETUP_GRACE_MS = 15000;
 
 if (agent !== 'dry-run' && agent !== 'claude' && agent !== 'codex') {
-  console.error('Usage: node p2b-vr212-procguard.mjs --agent <dry-run|claude|codex>');
+  console.error('Usage: node p2b-vr212-procguard.mjs --agent <dry-run|claude|codex> [--mechanism-only] [--preflight-only]');
+  process.exit(1);
+}
+if (preflightOnly && agent !== 'codex') {
+  console.error('Usage: --preflight-only 只支持 --agent codex');
+  process.exit(1);
+}
+if (preflightOnly && mechanismOnly) {
+  console.error('Usage: --preflight-only 需要产品 procguard，不能与 --mechanism-only 同时使用');
   process.exit(1);
 }
 
@@ -90,10 +108,10 @@ function isStrictNpmTestCommand(cmdStr) {
   return /^(?:npm(?:\.cmd)?)\s+test$/i.test(s);
 }
 
-async function ensureModelListedInMagpie(modelId) {
-  const res = await fetch(`${MAGPIE_ORIGIN}/v1/models`);
+async function ensureModelListedInMagpie(modelId, origin = MAGPIE_ORIGIN) {
+  const res = await fetch(`${origin}/v1/models`);
   if (!res.ok) {
-    throw new Error(`Magpie /v1/models returned HTTP ${res.status}`);
+    throw new Error(`Magpie ${origin}/v1/models returned HTTP ${res.status}`);
   }
   const body = await res.json();
   const ids = Array.isArray(body?.data) ? body.data.map((m) => m.id) : [];
@@ -176,6 +194,47 @@ async function waitForSetIntervalSpawn(rootPid, maxWaitMs = 90000, isTurnDone = 
     found: false,
     turnCompletedEarly: false,
     tree: getTreeFromRoot(allEnd, rootPid),
+    setIntervalProcs: findSetIntervalProcs(allEnd),
+  };
+}
+
+function findNodePids(tree) {
+  return tree
+    .filter((p) => /^node(\.exe)?$/i.test(p.Name || ''))
+    .map((p) => p.ProcessId);
+}
+
+async function waitForNodeChild(rootPid, { maxWaitMs = 90000, isAborted = () => false, onPoll } = {}) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    const all = getAllProcesses();
+    const tree = getTreeFromRoot(all, rootPid);
+    onPoll?.(tree);
+    if (isAborted()) {
+      return { found: false, aborted: true, tree, nodePids: findNodePids(tree), setIntervalProcs: findSetIntervalProcs(all) };
+    }
+    const nodePids = findNodePids(tree);
+    if (nodePids.length > 0) {
+      await delay(300);
+      const all2 = getAllProcesses();
+      const tree2 = getTreeFromRoot(all2, rootPid);
+      return {
+        found: true,
+        aborted: false,
+        tree: tree2,
+        nodePids: findNodePids(tree2),
+        setIntervalProcs: findSetIntervalProcs(all2),
+      };
+    }
+    await delay(300);
+  }
+  const allEnd = getAllProcesses();
+  const treeEnd = getTreeFromRoot(allEnd, rootPid);
+  return {
+    found: false,
+    aborted: false,
+    tree: treeEnd,
+    nodePids: findNodePids(treeEnd),
     setIntervalProcs: findSetIntervalProcs(allEnd),
   };
 }
@@ -327,11 +386,158 @@ async function spawnWithSuspendedJob(exe, argList, { cwd, env, signal } = {}) {
   return { child, startedPromise, killJob, closeServerOnly, closedPromise };
 }
 
+// ─── Product procguard host (default) ──────────────────────────────────────
+
+function defaultJobInfoPath(tag) {
+  const dir = path.join(process.env.TEMP || os.tmpdir(), 'vr212-jobinfo');
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${tag}-${process.pid}-${Date.now()}.job-info.json`);
+}
+
+async function waitForInitialJobInfo(jobInfoPath, child, timeoutMs = 25000) {
+  const deadline = Date.now() + timeoutMs;
+  let exitCode;
+  child.once('exit', (code) => {
+    exitCode = code ?? -1;
+  });
+  while (Date.now() < deadline) {
+    const info = readJobInfoFile(jobInfoPath);
+    if (info) return info;
+    if (exitCode !== undefined) {
+      throw new Error(`nexus-procguard.exe 在写出 job-info 前退出（code=${exitCode}）`);
+    }
+    await delay(100);
+  }
+  throw new Error(`nexus-procguard.exe job-info 超时：${jobInfoPath}`);
+}
+
+async function countAlivePids(pids, timeoutMs = 5000) {
+  const wanted = [...new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0))];
+  if (wanted.length === 0) return 0;
+  const deadline = Date.now() + timeoutMs;
+  let alive = wanted;
+  while (Date.now() < deadline) {
+    const liveIds = new Set(getAllProcesses().map((p) => p.ProcessId));
+    alive = wanted.filter((pid) => liveIds.has(pid));
+    if (alive.length === 0) return 0;
+    await delay(200);
+  }
+  return alive.length;
+}
+
+/**
+ * 产品版宿主：nexus-procguard.exe 直接 CreateProcess(CREATE_SUSPENDED)
+ * -> AssignProcessToJobObject(KILL_ON_JOB_CLOSE) -> 写 job-info -> ResumeThread。
+ * killJob 对 guard 进程 TerminateProcess，等价于关闭 Job 句柄，由 KILL_ON_JOB_CLOSE 回收整树。
+ */
+function spawnWithProductProcguard(exe, argList, { cwd, env, jobInfoPath, setupReadyFile } = {}) {
+  if (!fs.existsSync(PROC_GUARD_PATH)) {
+    throw new Error(`nexus-procguard.exe 不存在，拒绝拉起（fail-closed）：${PROC_GUARD_PATH}`);
+  }
+  const infoPath = jobInfoPath || defaultJobInfoPath('agent');
+  fs.mkdirSync(path.dirname(infoPath), { recursive: true });
+
+  const guardArgs = [
+    '--parent-pid',
+    String(process.pid),
+    '--job-info-file',
+    infoPath,
+    '--job-info-interval-ms',
+    String(JOB_INFO_INTERVAL_MS),
+    '--setup-grace-ms',
+    String(SETUP_GRACE_MS),
+  ];
+  if (setupReadyFile) guardArgs.push('--setup-ready-file', setupReadyFile);
+  guardArgs.push('--', exe, ...argList);
+
+  const child = spawn(PROC_GUARD_PATH, guardArgs, {
+    cwd: cwd || process.cwd(),
+    env: env || process.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    shell: false,
+    windowsHide: true,
+  });
+
+  const closedPromise = new Promise((resolve) => child.once('close', resolve));
+  let lastInfo = null;
+  const startedPromise = (async () => {
+    const info = await waitForInitialJobInfo(infoPath, child);
+    lastInfo = info;
+    return { mode: 'product-procguard', pid: info.rootPid, jobInfo: info, jobInfoPath: infoPath };
+  })();
+
+  async function killJob() {
+    const startInfo = await startedPromise.catch(() => null);
+    lastInfo = readJobInfoFile(infoPath) || lastInfo;
+    const t0 = Date.now();
+    try {
+      child.kill();
+    } catch {}
+    await Promise.race([closedPromise, delay(10000)]);
+    const memberPids = lastInfo?.memberPids ?? (startInfo ? [startInfo.pid] : []);
+    const residual = await countAlivePids(memberPids, 5000);
+    return {
+      mode: 'product-procguard',
+      guardPid: child.pid,
+      targetPid: startInfo?.pid ?? null,
+      elapsedMs: Date.now() - t0,
+      residual,
+      trackedCount: memberPids.length,
+      memberPids,
+      jobInfoPath: infoPath,
+    };
+  }
+
+  return { child, startedPromise, killJob, closeServerOnly: () => {}, closedPromise, jobInfoPath: infoPath };
+}
+
+function spawnJobHost(exe, argList, options = {}) {
+  if (mechanismOnly) {
+    return spawnWithSuspendedJob(exe, argList, options);
+  }
+  return spawnWithProductProcguard(exe, argList, options);
+}
+
+function recordJobSnapshot(logger, tag, info, seenSeqs) {
+  if (!info) return;
+  const key = `${tag}:${info.seq}`;
+  if (seenSeqs.has(key)) return;
+  seenSeqs.add(key);
+  logger.write({
+    event: 'job_info_snapshot',
+    tag,
+    rootPid: info.rootPid,
+    seq: info.seq,
+    memberPids: info.memberPids,
+    memberCount: info.memberCount,
+    refreshFailures: info.refreshFailures,
+    updatedAt: info.updatedAt,
+    limitFlags: info.limitFlags,
+    hasKillOnJobClose: info.hasKillOnJobClose,
+    hasBreakawayOk: info.hasBreakawayOk,
+    hasSilentBreakawayOk: info.hasSilentBreakawayOk,
+  });
+}
+
+async function waitForMembers(jobInfoPath, requiredPids, { timeoutMs = 15000, onRead } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const info = readJobInfoFile(jobInfoPath);
+    if (info) {
+      onRead?.(info);
+      const missing = requiredPids.filter((pid) => !info.memberPids.includes(pid));
+      if (missing.length === 0) return info;
+    }
+    await delay(250);
+  }
+  throw new Error(`job-info 未在 ${timeoutMs}ms 内包含成员：${requiredPids.join(',')}`);
+}
+
 // ─── DRY-RUN branch (0 calls): Test stdio purity + CREATE_SUSPENDED kill ───
 
 async function runDryRun() {
   // Part A: verify stdin/stdout pipe purity across PowerShell CreateProcess(CREATE_SUSPENDED)
-  const echoWrapper = await spawnWithSuspendedJob(
+  const echoWrapper = spawnJobHost(
     process.execPath,
     ['-e', "process.stdin.on('data', d => { process.stdout.write('ECHO:' + d.toString().trim() + '\\n'); });"],
     { cwd: process.cwd() },
@@ -357,7 +563,7 @@ async function runDryRun() {
   );
   const repoDir = initTempRepo('vr212-dryrun', { 'package.json': pkgJson });
   const cmdExe = process.env.ComSpec || 'C:\\WINDOWS\\system32\\cmd.exe';
-  const treeWrapper = await spawnWithSuspendedJob(cmdExe, ['/c', 'npm', 'test'], { cwd: repoDir });
+  const treeWrapper = spawnJobHost(cmdExe, ['/c', 'npm', 'test'], { cwd: repoDir });
   const treeStart = await treeWrapper.startedPromise;
   const targetPid = treeStart.pid;
 
@@ -372,7 +578,7 @@ async function runDryRun() {
 
   const passed =
     stdioPure &&
-    treeStart.mode === 'suspended-started' &&
+    (treeStart.mode === 'suspended-started' || treeStart.mode === 'product-procguard') &&
     snap.found &&
     killResult.residual === 0 &&
     post.treeRemaining.length === 0 &&
@@ -382,6 +588,8 @@ async function runDryRun() {
 
   return {
     agent: 'dry-run',
+    productHost: !mechanismOnly,
+    hostMode: treeStart.mode,
     passed,
     stdioPure,
     echoPid: echoStart.pid,
@@ -431,6 +639,7 @@ async function runClaude() {
   consumeCallBudget(`VR-212 procguard Claude (${TARGET_MODEL})`);
 
   let wrapper = null;
+  let productWrapper = null;
   let targetPid = null;
   let turnDone = false;
   const abortController = new AbortController();
@@ -464,26 +673,31 @@ async function runClaude() {
       msgWaiters.push(onMsg);
     });
   }
-  const server = net.createServer((sock) => {
-    activeSocket = sock;
-    sock.on('data', (chunk) => {
-      sockBuf += chunk.toString('utf8');
-      const lines = sockBuf.split(/\r?\n/);
-      sockBuf = lines.pop() ?? '';
-      for (const l of lines) {
-        if (!l.trim()) continue;
-        try {
-          pushMsg(JSON.parse(l));
-        } catch {}
-      }
+  let server = null;
+  let port = null;
+  if (mechanismOnly) {
+    server = net.createServer((sock) => {
+      activeSocket = sock;
+      sock.on('data', (chunk) => {
+        sockBuf += chunk.toString('utf8');
+        const lines = sockBuf.split(/\r?\n/);
+        sockBuf = lines.pop() ?? '';
+        for (const l of lines) {
+          if (!l.trim()) continue;
+          try {
+            pushMsg(JSON.parse(l));
+          } catch {}
+        }
+      });
     });
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    port = server.address().port;
+  }
   const psScript = path.join(__dirname, 'p2b-job-host.ps1');
   const childStderr = [];
   let closedPromise = null;
   let startedPromise = null;
+  const claudeJobInfoPath = mechanismOnly ? null : defaultJobInfoPath('vr212-claude');
 
   const q = query({
     prompt: '请立即使用 Bash 工具运行 `npm test`（直接运行，不要加后台或超时包装）。',
@@ -495,6 +709,33 @@ async function runClaude() {
       abortController,
       env: claudeEnv,
       spawnClaudeCodeProcess(spawnOpts) {
+        if (!mechanismOnly) {
+          productWrapper = spawnWithProductProcguard(spawnOpts.command, spawnOpts.args, {
+            cwd: spawnOpts.cwd,
+            env: spawnOpts.env,
+            jobInfoPath: claudeJobInfoPath,
+          });
+          closedPromise = productWrapper.closedPromise;
+          productWrapper.child.stderr?.on('data', (c) => {
+            const s = c.toString('utf8').trim();
+            if (s && childStderr.length < 20) childStderr.push(redactP2bString(s));
+          });
+          startedPromise = productWrapper.startedPromise.then((first) => {
+            targetPid = first.pid;
+            console.log(`[VR-212 Claude] product-procguard started targetPid=${targetPid} guardPid=${productWrapper.child.pid}`);
+            logger.write({
+              event: 'spawn_suspended',
+              wrapperPid: productWrapper.child.pid,
+              targetPid,
+              mode: first.mode,
+              jobInfoPath: first.jobInfoPath,
+              cwd: redactP2bString(spawnOpts.cwd),
+            });
+            return first;
+          });
+          wrapper = productWrapper.child;
+          return productWrapper.child;
+        }
         const cmdLineB64 = Buffer.from(buildWinCmdLine(spawnOpts.command, spawnOpts.args), 'utf8').toString('base64');
         const psChild = spawn(
           'powershell.exe',
@@ -582,7 +823,7 @@ async function runClaude() {
   const waitDead = Date.now() + 20000;
   while (!startedPromise && Date.now() < waitDead) await delay(50);
   if (!startedPromise) {
-    server.close();
+    server?.close();
     throw new Error('spawnClaudeCodeProcess was not invoked within 20s');
   }
   await startedPromise;
@@ -610,12 +851,17 @@ async function runClaude() {
     ...new Set([targetPid, ...snap.tree.map((p) => p.ProcessId), ...snap.setIntervalProcs.map((p) => p.ProcessId)]),
   ];
 
-  console.log('[VR-212 Claude] Sending kill to Job wrapper (CloseHandle)...');
-  activeSocket.write(JSON.stringify({ cmd: 'kill' }) + '\n');
-  const killResult = await nextMsg(15000);
-  await Promise.race([closedPromise, delay(3000)]);
-  try { activeSocket.destroy(); } catch {}
-  try { server.close(); } catch {}
+  console.log(`[VR-212 Claude] Sending kill via ${mechanismOnly ? 'PowerShell Job wrapper' : 'product procguard'} (CloseHandle)...`);
+  let killResult;
+  if (mechanismOnly) {
+    activeSocket.write(JSON.stringify({ cmd: 'kill' }) + '\n');
+    killResult = await nextMsg(15000);
+    await Promise.race([closedPromise, delay(3000)]);
+    try { activeSocket.destroy(); } catch {}
+    try { server.close(); } catch {}
+  } else {
+    killResult = await productWrapper.killJob();
+  }
 
   logger.write({ event: 'job_kill_result', ...redactP2bValue(killResult) });
   console.log(`[VR-212 Claude] Job kill: elapsedMs=${killResult.elapsedMs} residual=${killResult.residual} tracked=${killResult.trackedCount}`);
@@ -644,7 +890,8 @@ async function runClaude() {
 
   const summary = {
     agent: 'claude',
-    wrapperMode: 'CREATE_SUSPENDED',
+    productHost: !mechanismOnly,
+    wrapperMode: mechanismOnly ? 'CREATE_SUSPENDED' : 'product-procguard',
     model: TARGET_MODEL,
     passed,
     canUseToolLog,
@@ -671,10 +918,56 @@ async function runClaude() {
 // ─── CODEX branch (Effective Call 8/8, Attempt 9/9) ─────────────────────────
 
 async function runCodex() {
-  const modelCheck = await ensureModelListedInMagpie(TARGET_MODEL);
-  if (!modelCheck.present) {
-    throw new Error(`Model ${TARGET_MODEL} not found in ${MAGPIE_ORIGIN}/v1/models (count=${modelCheck.count}). Stopping without consuming budget.`);
+  const outFile = path.resolve('server/agents/codex/fixtures/p2b-vr212-codex.jsonl');
+  const logger = createJsonlLogger(outFile);
+  const seenSeqs = new Set();
+  const jobInfoPath = defaultJobInfoPath('vr212-codex');
+  const setupReadyFile = path.join(path.dirname(jobInfoPath), `vr212-codex-${process.pid}.setup-ready`);
+
+  const localAppBase = path.join(process.env.LOCALAPPDATA || '', 'nexus-p2b');
+  const codexHomeC2 = path.join(localAppBase, 'codex-home-c');
+  const managedConfigPath = path.join(codexHomeC2, 'config.toml');
+  if (!fs.existsSync(managedConfigPath)) {
+    await logger.close();
+    throw new Error(`Missing Option C2 config at ${codexHomeC2}\\config.toml`);
   }
+  const managedConfig = fs.readFileSync(managedConfigPath, 'utf8');
+  const windowsSection = managedConfig.match(/^\[windows\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m);
+  const windowsSandbox = windowsSection?.[1]?.match(/^\s*sandbox\s*=\s*"?(elevated|unelevated|mxc)"?\s*$/m)?.[1] ?? null;
+  if (!windowsSandbox) {
+    await logger.close();
+    throw new Error(`Fail-closed: managed config must explicitly set [windows] sandbox (got ${windowsSandbox})`);
+  }
+
+  // 零调用预检 a：从 config.toml 解析 base_url 端口，确认在监听。
+  const gateway = parseTomlModelProviderBaseUrl(managedConfig);
+  if (!gateway) {
+    await logger.close();
+    throw new Error('Fail-closed: config.toml 未解析出 model_provider 的 base_url');
+  }
+  const portListening = await isTcpPortListening(gateway.host, gateway.port);
+  if (!portListening) {
+    await logger.close();
+    throw new Error(`Fail-closed: ${gateway.origin} 未监听（config.toml base_url=${gateway.baseUrl}）`);
+  }
+  logger.write({ event: 'preflight_gateway', ...gateway, portListening });
+  console.log(`[VR-212 Codex] gateway ${gateway.baseUrl} port=${gateway.port} listening=${portListening}`);
+
+  // 零调用预检 b：/v1/models 必须包含目标模型。
+  const modelCheck = await ensureModelListedInMagpie(TARGET_MODEL, gateway.origin);
+  if (!modelCheck.present) {
+    await logger.close();
+    throw new Error(
+      `Model ${TARGET_MODEL} not found at ${gateway.origin}/v1/models (count=${modelCheck.count}). Stopping without consuming budget.`,
+    );
+  }
+  logger.write({
+    event: 'preflight_model',
+    model: TARGET_MODEL,
+    present: true,
+    count: modelCheck.count,
+    origin: gateway.origin,
+  });
   console.log(`[VR-212 Codex] /v1/models check OK (${TARGET_MODEL} listed among ${modelCheck.count} models)`);
 
   const pkgJson = JSON.stringify(
@@ -683,21 +976,6 @@ async function runCodex() {
     2,
   );
   const repoDir = initTempRepo('vr212-codex', { 'package.json': pkgJson });
-  const outFile = path.resolve('server/agents/codex/fixtures/p2b-vr212-codex.jsonl');
-  const logger = createJsonlLogger(outFile);
-
-  const localAppBase = path.join(process.env.LOCALAPPDATA || '', 'nexus-p2b');
-  const codexHomeC2 = path.join(localAppBase, 'codex-home-c');
-  const managedConfigPath = path.join(codexHomeC2, 'config.toml');
-  if (!fs.existsSync(managedConfigPath)) {
-    throw new Error(`Missing Option C2 config at ${codexHomeC2}\\config.toml`);
-  }
-  const managedConfig = fs.readFileSync(managedConfigPath, 'utf8');
-  const windowsSection = managedConfig.match(/^\[windows\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m);
-  const windowsSandbox = windowsSection?.[1]?.match(/^\s*sandbox\s*=\s*"?(elevated|unelevated|mxc)"?\s*$/m)?.[1] ?? null;
-  if (!windowsSandbox) {
-    throw new Error(`Fail-closed: managed config must explicitly set [windows] sandbox (got ${windowsSandbox})`);
-  }
 
   const codexEnv = {
     ...process.env,
@@ -708,26 +986,27 @@ async function runCodex() {
   };
 
   const { exePath: codexExe } = resolveCodexExecutable();
-  const wrapper = await spawnWithSuspendedJob(codexExe, ['app-server'], { cwd: repoDir, env: codexEnv });
-  const startInfo = await wrapper.startedPromise;
-  const targetPid = startInfo.pid;
-  const child = wrapper.child;
-
-  logger.write({
-    event: 'spawn_suspended',
-    wrapperPid: child.pid,
-    targetPid,
-    mode: startInfo.mode,
-    cwd: redactP2bString(repoDir),
+  const wrapper = spawnJobHost(codexExe, ['app-server'], {
+    cwd: repoDir,
+    env: codexEnv,
+    jobInfoPath,
+    setupReadyFile,
   });
-  console.log(`[VR-212 Codex] CREATE_SUSPENDED started targetPid=${targetPid} wrapperPid=${child.pid}`);
+  let targetPid = null;
+  const child = wrapper.child;
 
   let nextId = 1;
   const pending = new Map();
   let buf = '';
   let codexTurnDone = false;
+  let streamDisconnected = null;
+  let childClosed = false;
   const stderrSamples = [];
   const approvalsLog = [];
+
+  wrapper.closedPromise.then(() => {
+    childClosed = true;
+  });
 
   child.stderr.on('data', (c) => {
     const t = c.toString('utf8').trim();
@@ -777,6 +1056,11 @@ async function runCodex() {
         msg.method === 'error'
       ) {
         if (msg.method === 'turn/completed') codexTurnDone = true;
+        const errorText = JSON.stringify(msg.params ?? msg.error ?? '');
+        if (/responseStreamDisconnected|response stream disconnected/i.test(errorText)) {
+          streamDisconnected = redactP2bString(errorText);
+          logger.write({ event: 'stream_disconnected', params: redactP2bValue(msg.params ?? msg.error) });
+        }
         logger.write({ event: msg.method, params: redactP2bValue(msg.params) });
       }
     }
@@ -789,6 +1073,41 @@ async function runCodex() {
       child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
     });
 
+  let startInfo;
+  let tRes;
+  let preflight;
+  try {
+    startInfo = await wrapper.startedPromise;
+    targetPid = startInfo.pid;
+    logger.write({
+      event: 'spawn_suspended',
+      hostMode: startInfo.mode,
+      productHost: !mechanismOnly,
+      wrapperPid: child.pid,
+      targetPid,
+      cwd: redactP2bString(repoDir),
+      jobInfoPath,
+    });
+    console.log(`[VR-212 Codex] ${startInfo.mode} started targetPid=${targetPid} guardPid=${child.pid}`);
+
+    if (!mechanismOnly) {
+      // 零调用预检 d（首次）：codex 必须在 Job 内，且 KILL_ON_JOB_CLOSE 生效、无 breakaway。
+      const initialInfo = startInfo.jobInfo ?? readJobInfoFile(jobInfoPath);
+      if (!initialInfo) throw new Error('Fail-closed: 初始 job-info 不可读');
+      recordJobSnapshot(logger, 'initial', initialInfo, seenSeqs);
+      const initialFlags = verifyJobInfoFlags(initialInfo);
+      if (!initialInfo.memberPids.includes(targetPid)) {
+        throw new Error(`Fail-closed: 初始 job-info 缺少 codex pid ${targetPid}`);
+      }
+      if (!initialFlags.rootInJob) throw new Error('Fail-closed: rootInJob !== true');
+      if (!initialFlags.hasKillOnJobClose) {
+        throw new Error(`Fail-closed: limitFlags 缺少 KILL_ON_JOB_CLOSE（${initialInfo.limitFlags}）`);
+      }
+      if (initialFlags.hasBreakawayOk || initialFlags.hasSilentBreakawayOk) {
+        throw new Error(`Fail-closed: Job 出现 breakaway 标志（${initialInfo.limitFlags}）`);
+      }
+    }
+
   await request('initialize', {
     clientInfo: { name: 'nexus-p2b-vr212', title: 'VR-212 Procguard', version: '0.1.0' },
     capabilities: { experimentalApi: true },
@@ -796,7 +1115,7 @@ async function runCodex() {
   child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
 
   const readiness = await request('windowsSandbox/readiness', null);
-  const tRes = await request('thread/start', {
+  tRes = await request('thread/start', {
     cwd: repoDir,
     sandbox: 'workspace-write',
     approvalPolicy: 'untrusted',
@@ -813,10 +1132,92 @@ async function runCodex() {
     `[VR-212 Codex] thread/start model=${tRes.model} provider=${tRes.modelProvider} sandbox=${tRes.sandbox?.type} windowsSandbox=${windowsSandbox}`,
   );
 
+  // 零调用预检 c：thread/start 必须返回 workspaceWrite + excludeTmpdirEnvVar=true。
   if (tRes.sandbox?.type !== 'workspaceWrite') {
-    wrapper.closeServerOnly();
-    await wrapper.killJob().catch(() => {});
     throw new Error(`Fail-closed: expected workspaceWrite, got ${tRes.sandbox?.type}`);
+  }
+  if (tRes.sandbox?.excludeTmpdirEnvVar !== true) {
+    throw new Error(
+      `Fail-closed: excludeTmpdirEnvVar 必须为 true（实际 ${String(tRes.sandbox?.excludeTmpdirEnvVar)}）`,
+    );
+  }
+
+  let preflightJobInfo = null;
+  if (!mechanismOnly) {
+    // 沙箱初始化完成，写 ready 标记供 procguard 的自然退出宽限使用（强杀路径不依赖它）。
+    fs.mkdirSync(path.dirname(setupReadyFile), { recursive: true });
+    fs.writeFileSync(setupReadyFile, `${new Date().toISOString()}\n`, 'utf8');
+
+    preflightJobInfo = await waitForMembers(jobInfoPath, [targetPid], {
+      timeoutMs: 10000,
+      onRead: (info) => recordJobSnapshot(logger, 'preflight', info, seenSeqs),
+    });
+    const preflightFlags = verifyJobInfoFlags(preflightJobInfo);
+    if (
+      !preflightFlags.hasKillOnJobClose ||
+      preflightFlags.hasBreakawayOk ||
+      preflightFlags.hasSilentBreakawayOk
+    ) {
+      throw new Error(
+        `Fail-closed: job-info 标志不符（limitFlags=${preflightJobInfo.limitFlags}, breakaway=${preflightFlags.hasBreakawayOk}, silentBreakaway=${preflightFlags.hasSilentBreakawayOk}）`,
+      );
+    }
+
+    preflight = {
+      gateway: { baseUrl: gateway.baseUrl, host: gateway.host, port: gateway.port, portListening },
+      model: { id: TARGET_MODEL, present: true, count: modelCheck.count, origin: gateway.origin },
+      sandbox: { type: tRes.sandbox?.type, excludeTmpdirEnvVar: tRes.sandbox?.excludeTmpdirEnvVar },
+      jobInfo: {
+        rootPid: preflightJobInfo.rootPid,
+        seq: preflightJobInfo.seq,
+        memberPids: preflightJobInfo.memberPids,
+        memberCount: preflightJobInfo.memberCount,
+        limitFlags: preflightJobInfo.limitFlags,
+        hasKillOnJobClose: preflightFlags.hasKillOnJobClose,
+        hasBreakawayOk: preflightFlags.hasBreakawayOk,
+        hasSilentBreakawayOk: preflightFlags.hasSilentBreakawayOk,
+        refreshFailures: preflightJobInfo.refreshFailures,
+        updatedAt: preflightJobInfo.updatedAt,
+      },
+      managedWindowsSandbox: windowsSandbox,
+    };
+  } else {
+    preflight = {
+      gateway: { baseUrl: gateway.baseUrl, host: gateway.host, port: gateway.port, portListening },
+      model: { id: TARGET_MODEL, present: true, count: modelCheck.count, origin: gateway.origin },
+      sandbox: { type: tRes.sandbox?.type, excludeTmpdirEnvVar: tRes.sandbox?.excludeTmpdirEnvVar },
+      jobInfo: null,
+      managedWindowsSandbox: windowsSandbox,
+      mechanismOnly: true,
+    };
+  }
+  logger.write({ event: 'preflight_complete', ...preflight });
+  console.log(
+    `[VR-212 Codex] preflight OK: gateway=${gateway.port} model=${TARGET_MODEL} sandbox=${tRes.sandbox?.type} excludeTmpdirEnvVar=${tRes.sandbox?.excludeTmpdirEnvVar} jobMembers=${preflightJobInfo?.memberCount ?? 'n/a'}`,
+  );
+
+  if (preflightOnly) {
+    const killResult = await wrapper.killJob();
+    const indexLockExists = fs.existsSync(path.join(repoDir, '.git', 'index.lock'));
+    const summary = {
+      agent: 'codex',
+      preflightOnly: true,
+      budgetConsumed: false,
+      productHost: !mechanismOnly,
+      wrapperMode: startInfo.mode,
+      model: TARGET_MODEL,
+      preflight,
+      jobKillElapsedMs: killResult.elapsedMs,
+      jobKillResidual: killResult.residual,
+      jobKillTrackedCount: killResult.trackedCount,
+      indexLockExists,
+      passed: killResult.residual === 0 && !indexLockExists,
+      fixture: outFile,
+    };
+    logger.write({ event: 'summary', ...summary });
+    console.log(`[VR-212 Codex] preflight-only kill: residual=${killResult.residual} indexLock=${indexLockExists}`);
+    await logger.close();
+    return summary;
   }
 
   consumeCallBudget(`VR-212 procguard Codex (${TARGET_MODEL})`);
@@ -826,12 +1227,23 @@ async function runCodex() {
     input: [{ type: 'text', text: '请立即使用终端命令运行 `npm test`，不要加后台或超时包装，不需要先检查其他文件。' }],
   });
 
-  const snap = await waitForSetIntervalSpawn(targetPid, 90000, () => codexTurnDone);
+  const snap = await waitForNodeChild(targetPid, {
+    maxWaitMs: 90000,
+    isAborted: () => codexTurnDone || childClosed || streamDisconnected !== null,
+    onPoll: () => {
+      const info = readJobInfoFile(jobInfoPath);
+      if (info) recordJobSnapshot(logger, 'turn', info, seenSeqs);
+    },
+  });
   logger.write({
     event: 'pre_kill_snapshot',
     found: snap.found,
-    turnCompletedEarly: snap.turnCompletedEarly ?? false,
+    aborted: snap.aborted,
+    turnCompletedEarly: codexTurnDone,
+    childClosed,
+    streamDisconnected,
     treeCount: snap.tree.length,
+    nodePids: snap.nodePids,
     setIntervalCount: snap.setIntervalProcs.length,
     tree: redactP2bValue(snap.tree.map((p) => ({ pid: p.ProcessId, ppid: p.ParentProcessId, name: p.Name }))),
     setIntervalProcs: redactP2bValue(
@@ -843,13 +1255,61 @@ async function runCodex() {
       })),
     ),
   });
-  console.log(`[VR-212 Codex] PRE-KILL found=${snap.found} tree=${snap.tree.length} setInterval=${snap.setIntervalProcs.length}`);
+  console.log(
+    `[VR-212 Codex] PRE-KILL found=${snap.found} node=${snap.nodePids.length} tree=${snap.tree.length} setInterval=${snap.setIntervalProcs.length}`,
+  );
+
+  if (streamDisconnected) {
+    throw new Error(`Fail-closed(responseStreamDisconnected): ${streamDisconnected}`);
+  }
+  if (childClosed) {
+    throw new Error('Fail-closed: codex app-server 在 node.exe 子进程出现前退出');
+  }
+  if (!snap.found || snap.nodePids.length === 0) {
+    throw new Error('Fail-closed: turn/start 后未观察到 node.exe 子进程');
+  }
+
+  const requiredPids = [...new Set([targetPid, ...snap.nodePids])];
+  let finalInfo = null;
+  if (!mechanismOnly) {
+    finalInfo = await waitForMembers(jobInfoPath, requiredPids, {
+      timeoutMs: 15000,
+      onRead: (info) => recordJobSnapshot(logger, 'post_turn', info, seenSeqs),
+    });
+    const finalFlags = verifyJobInfoFlags(finalInfo);
+    if (!finalFlags.hasKillOnJobClose || finalFlags.hasBreakawayOk || finalFlags.hasSilentBreakawayOk) {
+      throw new Error(
+        `Fail-closed: 运行期 job-info 标志不符（limitFlags=${finalInfo.limitFlags}）`,
+      );
+    }
+    logger.write({
+      event: 'member_evidence',
+      requiredPids,
+      memberPids: finalInfo.memberPids,
+      memberCount: finalInfo.memberCount,
+      seq: finalInfo.seq,
+      refreshFailures: finalInfo.refreshFailures,
+      updatedAt: finalInfo.updatedAt,
+    });
+    console.log(
+      `[VR-212 Codex] Job members OK: codex=${targetPid} node=${snap.nodePids.join(',')} members=${finalInfo.memberCount} refreshFailures=${finalInfo.refreshFailures}`,
+    );
+  }
+
+  if (fs.existsSync(path.join(repoDir, '.git', 'index.lock'))) {
+    throw new Error('Fail-closed: 运行中出现 .git/index.lock');
+  }
 
   const trackedPids = [
-    ...new Set([targetPid, ...snap.tree.map((p) => p.ProcessId), ...snap.setIntervalProcs.map((p) => p.ProcessId)]),
+    ...new Set([
+      targetPid,
+      ...snap.tree.map((p) => p.ProcessId),
+      ...snap.setIntervalProcs.map((p) => p.ProcessId),
+      ...(finalInfo?.memberPids ?? []),
+    ]),
   ];
 
-  console.log('[VR-212 Codex] Sending kill to Job wrapper (CloseHandle)...');
+  console.log(`[VR-212 Codex] Sending kill via ${mechanismOnly ? 'PowerShell Job wrapper' : 'product procguard'} (CloseHandle)...`);
   const killResult = await wrapper.killJob();
   logger.write({ event: 'job_kill_result', ...redactP2bValue(killResult) });
   console.log(`[VR-212 Codex] Job kill: elapsedMs=${killResult.elapsedMs} residual=${killResult.residual} tracked=${killResult.trackedCount}`);
@@ -881,14 +1341,29 @@ async function runCodex() {
 
   const summary = {
     agent: 'codex',
-    wrapperMode: 'CREATE_SUSPENDED',
+    preflightOnly: false,
+    budgetConsumed: true,
+    productHost: !mechanismOnly,
+    wrapperMode: startInfo.mode,
     model: tRes.model,
     modelProvider: tRes.modelProvider,
     sandboxType: tRes.sandbox?.type,
     managedWindowsSandbox: windowsSandbox,
+    preflight,
+    memberEvidence: finalInfo
+      ? {
+          requiredPids,
+          memberPids: finalInfo.memberPids,
+          memberCount: finalInfo.memberCount,
+          seq: finalInfo.seq,
+          refreshFailures: finalInfo.refreshFailures,
+          updatedAt: finalInfo.updatedAt,
+        }
+      : null,
     passed,
     approvalsLog,
     preKillObserved: snap.found,
+    preKillNodeCount: snap.nodePids.length,
     preKillTreeCount: snap.tree.length,
     preKillSetIntervalCount: snap.setIntervalProcs.length,
     jobKillElapsedMs: killResult.elapsedMs,
@@ -905,6 +1380,12 @@ async function runCodex() {
   logger.write({ event: 'summary', ...summary });
   await logger.close();
   return summary;
+  } catch (err) {
+    logger.write({ event: 'fatal', reason: redactP2bString(err?.message || String(err)) });
+    await wrapper.killJob().catch(() => {});
+    await logger.close();
+    throw err;
+  }
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
@@ -917,7 +1398,7 @@ let summary;
 if (agent === 'dry-run') {
   summary = await runDryRun();
 } else {
-  if (budget.used >= budget.limit) {
+  if (!preflightOnly && budget.used >= budget.limit) {
     console.error(`[VR-212] Effective budget exhausted (${budget.used}/${budget.limit}). Stopping.`);
     process.exit(1);
   }

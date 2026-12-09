@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { redactString, redactValue } from './lib/common.mjs';
@@ -525,6 +526,87 @@ export function getMagpieUsageRows(last = '3m') {
   } catch (err) {
     return [{ error: err.message }];
   }
+}
+
+/**
+ * 从托管 config.toml 解析当前 model_provider 的 base_url。
+ * 只支持 Codex 托管配置实际使用的简单 TOML 形态，解析失败返回 null。
+ */
+export function parseTomlModelProviderBaseUrl(configText) {
+  if (typeof configText !== 'string') return null;
+  const provider = configText.match(/^\s*model_provider\s*=\s*"([^"]+)"\s*$/m)?.[1] ?? null;
+  let baseUrl = null;
+  if (provider) {
+    const escaped = provider.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const sectionRe = new RegExp(
+      `^\\[model_providers\\.${escaped}\\]\\s*$([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`,
+      'm',
+    );
+    baseUrl = configText.match(sectionRe)?.[1]?.match(/^\s*base_url\s*=\s*"([^"]+)"/m)?.[1] ?? null;
+  }
+  if (!baseUrl) {
+    baseUrl = configText.match(/^\s*base_url\s*=\s*"([^"]+)"/m)?.[1] ?? null;
+  }
+  if (!baseUrl) return null;
+  let parsed;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  return {
+    provider,
+    baseUrl,
+    protocol: parsed.protocol,
+    host: parsed.hostname,
+    port,
+    origin: `${parsed.protocol}//${parsed.hostname}:${port}`,
+  };
+}
+
+/** 零调用检测 TCP 端口是否正在监听。 */
+export function isTcpPortListening(host, port, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port });
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+/** 读取 procguard job-info；文件缺失或正在原子改写时返回 null。 */
+export function readJobInfoFile(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.rootPid !== 'number' || typeof parsed.seq !== 'number') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** job-info 是否满足“出生即在 Job 内、KILL_ON_JOB_CLOSE、无 breakaway”。 */
+export function verifyJobInfoFlags(info) {
+  const KILL_ON_JOB_CLOSE = 0x2000;
+  const limitFlagsInt = Number(info?.limitFlagsInt);
+  const hasKill = info?.hasKillOnJobClose === true
+    || (Number.isInteger(limitFlagsInt) && (limitFlagsInt & KILL_ON_JOB_CLOSE) !== 0);
+  return {
+    hasKillOnJobClose: hasKill,
+    hasBreakawayOk: info?.hasBreakawayOk === true,
+    hasSilentBreakawayOk: info?.hasSilentBreakawayOk === true,
+    rootInJob: info?.rootInJob === true,
+  };
 }
 
 

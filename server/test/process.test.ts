@@ -515,6 +515,7 @@ test('P10 job-info 运行期刷新、只读查询、退出后保留到 dispose',
     assert.equal(first!.memberCount, first!.memberPids.length);
     assert.ok(first!.seq >= 1);
     assert.ok(first!.updatedAt > 0);
+    assert.equal(first!.refreshFailures, 0);
 
     await waitFor(
       () => (manager.readJobMembers('run_p10')?.seq ?? 0) > first!.seq,
@@ -536,5 +537,32 @@ test('P10 job-info 运行期刷新、只读查询、退出后保留到 dispose',
     agent.dispose();
     assert.equal(fs.existsSync(jobInfo), false, 'dispose 后 job-info 应删除');
     assert.equal(manager.readJobMembers('run_p10'), null);
+  });
+});
+
+test('P11 readJobMembers 兼容旧格式：缺 refreshFailures 时按 0，非法值也按 0', async () => {
+  await withTempDir(async (dir) => {
+    const manager = new ProcessManager({ dataDir: dir });
+    const jobsDir = path.join(dir, 'process-jobs');
+    fs.mkdirSync(jobsDir, { recursive: true });
+
+    const base = { memberPids: [111, 222], memberCount: 2, seq: 7, updatedAt: 1_700_000_000_000 };
+    fs.writeFileSync(path.join(jobsDir, 'run_legacy.json'), JSON.stringify(base));
+    assert.deepEqual(manager.readJobMembers('run_legacy'), {
+      ...base,
+      refreshFailures: 0,
+    });
+
+    fs.writeFileSync(
+      path.join(jobsDir, 'run_current.json'),
+      JSON.stringify({ ...base, refreshFailures: 3 })
+    );
+    assert.equal(manager.readJobMembers('run_current')?.refreshFailures, 3);
+
+    fs.writeFileSync(
+      path.join(jobsDir, 'run_bad_refresh.json'),
+      JSON.stringify({ ...base, refreshFailures: 'not-a-number' })
+    );
+    assert.equal(manager.readJobMembers('run_bad_refresh')?.refreshFailures, 0);
   });
 });

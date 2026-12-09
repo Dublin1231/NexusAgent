@@ -64,6 +64,7 @@ export interface JobMembers {
   memberCount: number;
   seq: number;
   updatedAt: number;
+  refreshFailures: number;
 }
 
 export interface GracefulStopOptions {
@@ -412,6 +413,12 @@ export class ProcessManager {
       memberCount: parsed.memberCount,
       seq: parsed.seq,
       updatedAt: parsed.updatedAt,
+      refreshFailures:
+        typeof parsed.refreshFailures === 'number' &&
+        Number.isFinite(parsed.refreshFailures) &&
+        parsed.refreshFailures >= 0
+          ? parsed.refreshFailures
+          : 0,
     };
   }
 
