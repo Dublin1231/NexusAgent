@@ -16,6 +16,7 @@ pub struct CliConfig {
     pub setup_grace_ms: u64,
     pub setup_ready_file: Option<PathBuf>,
     pub job_info_file: Option<PathBuf>,
+    pub job_info_interval_ms: u64,
     pub executable: OsString,
     pub args: Vec<OsString>,
 }
@@ -32,6 +33,7 @@ OPTIONS:
   --setup-grace-ms <ms>     Max wait in ms for active Codex sandbox setup/ACL phase before Job close (default: 15000)
   --setup-ready-file <path> Optional marker file created by caller once sandbox setup completes
   --job-info-file <path>    Optional JSON output path for QueryInformationJobObject verification
+  --job-info-interval-ms <ms> Refresh interval in ms for job-info member PIDs (default: 0 = write once)
   -h, --help                Print help information and exit
   -V, --version             Print version information and exit
 
@@ -53,6 +55,7 @@ where
     let mut setup_grace_ms: u64 = DEFAULT_SETUP_GRACE_MS;
     let mut setup_ready_file: Option<PathBuf> = None;
     let mut job_info_file: Option<PathBuf> = None;
+    let mut job_info_interval_ms: u64 = 0;
     let mut seen_sep = false;
     let mut child_parts: Vec<OsString> = Vec::new();
 
@@ -113,6 +116,17 @@ where
                     .ok_or_else(|| "--job-info-file requires a file path".to_string())?;
                 job_info_file = Some(PathBuf::from(val));
             }
+            "--job-info-interval-ms" => {
+                let val = args_iter.next().ok_or_else(|| {
+                    "--job-info-interval-ms requires a millisecond integer".to_string()
+                })?;
+                let val_str = val
+                    .to_str()
+                    .ok_or_else(|| "--job-info-interval-ms value must be valid UTF-8".to_string())?;
+                job_info_interval_ms = val_str
+                    .parse()
+                    .map_err(|_| format!("invalid --job-info-interval-ms value: {val_str:?}"))?;
+            }
             other => {
                 return Err(format!("unknown option before '--': {other}"));
             }
@@ -132,6 +146,7 @@ where
         setup_grace_ms,
         setup_ready_file,
         job_info_file,
+        job_info_interval_ms,
         executable,
         args: child_parts,
     }))
@@ -167,6 +182,7 @@ mod tests {
                 setup_grace_ms: 5000,
                 setup_ready_file: None,
                 job_info_file: None,
+                job_info_interval_ms: 0,
                 executable: OsString::from("codex.exe"),
                 args: vec![OsString::from("app-server"), OsString::from("--stdio")],
             })
@@ -191,10 +207,33 @@ mod tests {
                 setup_grace_ms: DEFAULT_SETUP_GRACE_MS,
                 setup_ready_file: None,
                 job_info_file: None,
+                job_info_interval_ms: 0,
                 executable: OsString::from("node.exe"),
                 args: vec![OsString::from("--parent-pid"), OsString::from("999")],
             })
         );
+    }
+
+    #[test]
+    fn parses_job_info_interval() {
+        let action = parse_args(os(&[
+            "nexus-procguard.exe",
+            "--job-info-file",
+            "jobs\\run.json",
+            "--job-info-interval-ms",
+            "1000",
+            "--",
+            "codex.exe",
+        ]))
+        .unwrap();
+
+        match action {
+            ParseAction::Run(cfg) => {
+                assert_eq!(cfg.job_info_interval_ms, 1000);
+                assert_eq!(cfg.job_info_file, Some(PathBuf::from("jobs\\run.json")));
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
     }
 
     #[test]

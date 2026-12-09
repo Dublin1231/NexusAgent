@@ -378,6 +378,9 @@ test('P6b spawn 参数：shell:false / windowsHide:true / 经 procguard；解析
     assert.equal(calls[0].options.windowsHide, true);
     assert.ok(calls[0].command.toLowerCase().endsWith('nexus-procguard.exe'));
     assert.deepEqual(calls[0].args.slice(0, 2), ['--parent-pid', String(process.pid)]);
+    const intervalIndex = calls[0].args.indexOf('--job-info-interval-ms');
+    assert.ok(intervalIndex >= 0, '应显式传递 --job-info-interval-ms');
+    assert.equal(calls[0].args[intervalIndex + 1], '1000');
     assert.ok(calls[0].args.includes('--'));
 
     const brokenShim = path.join(dir, 'broken.cmd');
@@ -487,5 +490,51 @@ test('P9 POSIX 进程组终止（Windows 上跳过：无 POSIX 进程组）', { 
     const result = await agent.stop({ interrupt: () => {}, graceMs: 200, confirmMs: 5_000 });
     assert.equal(result.forced, true);
     assert.equal(isPidAlive(agent.pid), false);
+  });
+});
+
+test('P10 job-info 运行期刷新、只读查询、退出后保留到 dispose', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（需 Windows 本机：procguard Job 查询）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const manager = new ProcessManager({ dataDir: dir, procguardPath: PROC_GUARD });
+    const agent = await spawnTracked(manager, {
+      runId: 'run_p10',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--hold'],
+      cwd: ROOT,
+    });
+    const jobInfo = path.join(dir, 'process-jobs', 'run_p10.json');
+
+    await waitFor(() => fs.existsSync(jobInfo), 10_000, 'job-info 文件出现');
+    const first = manager.readJobMembers('run_p10');
+    assert.ok(first, 'readJobMembers 应返回快照');
+    assert.ok(first!.memberPids.includes(agent.pid), 'memberPids 应包含 root pid');
+    assert.equal(first!.memberCount, first!.memberPids.length);
+    assert.ok(first!.seq >= 1);
+    assert.ok(first!.updatedAt > 0);
+
+    await waitFor(
+      () => (manager.readJobMembers('run_p10')?.seq ?? 0) > first!.seq,
+      10_000,
+      '后台刷新使 seq 递增'
+    );
+
+    assert.equal(manager.readJobMembers('run_missing'), null, '缺失文件返回 null');
+    const brokenPath = path.join(dir, 'process-jobs', 'run_broken.json');
+    fs.writeFileSync(brokenPath, '{not-json');
+    assert.equal(manager.readJobMembers('run_broken'), null, '损坏文件返回 null');
+    fs.rmSync(brokenPath, { force: true });
+
+    await agent.forceKill();
+    await agent.exited;
+    assert.equal(fs.existsSync(jobInfo), true, '进程退出后 job-info 应保留');
+    assert.ok(manager.readJobMembers('run_p10'), '退出后仍可读取残余快照');
+
+    agent.dispose();
+    assert.equal(fs.existsSync(jobInfo), false, 'dispose 后 job-info 应删除');
+    assert.equal(manager.readJobMembers('run_p10'), null);
   });
 });
