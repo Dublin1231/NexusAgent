@@ -31,7 +31,23 @@
 | `p2b-lib.mjs` | 公共库 | P2b 路径与预算、ACL 快照/差异、Git 完整性快照、Magpie usage 读取、递归脱敏（含会话日志路径与 SID 域名段） | 被各 P2b `.mjs` 引用 |
 | `p2b-vr210-worktree.mjs` | VR-210 | 在真实 `git worktree` 内让 Codex / Claude 写 `a.txt`，记录平台快照提交、worktree 状态与运行前后 ACL 差异 | `node scripts/p2/p2b-vr210-worktree.mjs --root clean --agent both` |
 | `p2b-vr211-gateway.mjs` | VR-211 | 托管 `CODEX_HOME`（`%LOCALAPPDATA%`）+ 显式 `[windows] sandbox` + `env_key` 假 key + `NO_PROXY`；C / C2 两版注入方案与 Claude `settingSources: []` | `node scripts/p2/p2b-vr211-gateway.mjs --phase run-c2` |
-| `p2b-vr212-procguard.mjs` | VR-212 | `CREATE_SUSPENDED → AssignProcessToJobObject → ResumeThread` 包装；dry-run / Claude / Codex 三路，记录终止耗时、15 秒双口径残留、`index.lock` | `node scripts/p2/p2b-vr212-procguard.mjs --agent dry-run` |
+| `p2b-vr212-procguard.mjs` | VR-212 | 默认使用产品 `nexus-procguard.exe`（`CREATE_SUSPENDED → AssignProcessToJobObject → 写 job-info → ResumeThread`）；Codex 支持 `--preflight-only` 零调用预检，正式跑记录 Job 成员、终止耗时、15 秒双口径残留、`index.lock` | `node scripts/p2/p2b-vr212-procguard.mjs --agent codex --preflight-only`<br>`node scripts/p2/p2b-vr212-procguard.mjs --agent codex` |
 | `p2b-job-host.ps1` | VR-212 | Job 包装器：`CreateProcessW(CREATE_SUSPENDED)` + `CreateJobObject(KILL_ON_JOB_CLOSE)`，继承 Node stdio，控制指令走 loopback TCP | 由 `p2b-vr212-procguard.mjs` 拉起 |
 | `p2b-readiness.mjs` | 零调用补查 | 读取 `windowsSandbox/readiness` 与 `[windows] sandbox`，并检查模型是否在 `/v1/models` 中 | `node scripts/p2/p2b-readiness.mjs --codex-home "%LOCALAPPDATA%\nexus-p2b\codex-home-c" --gateway http://127.0.0.1:3425 --model workbuddy-ai/deepseek-v4.1-flash-sg` |
 | `p2b-redteam-checks.mjs` | P2b 红队 | 验证沙箱令牌身份、Git hook 拦截（普通 vs hardened）、`.git/config` 与 hooks 的 SHA-256 完整性检测 | `node scripts/p2/p2b-redteam-checks.mjs --clean-probe` |
+
+### VR-212 复测：先预检，再正式跑
+
+默认宿主是产品 `tools/procguard/bin/nexus-procguard.exe`。预检只做零调用检查（config.toml 的 `base_url` 端口、`/v1/models` 含目标模型、`thread/start` 的沙箱字段、job-info 的 Job 成员与 `limitFlags`），不调用 `turn/start`，不扣调用预算：
+
+```powershell
+node scripts/p2/p2b-vr212-procguard.mjs --agent codex --preflight-only
+```
+
+预检通过后再正式复测（会消耗 1 次有效调用）：
+
+```powershell
+node scripts/p2/p2b-vr212-procguard.mjs --agent codex
+```
+
+`--mechanism-only` 只用于机制对照，会退回 PowerShell `p2b-job-host.ps1`，summary 里 `productHost=false`；正式复测不要加这个参数。
