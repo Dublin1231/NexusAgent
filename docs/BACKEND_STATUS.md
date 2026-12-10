@@ -619,13 +619,15 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | S1-tail | ✅ 已完成（`37e2ccb`，源 `9efcfce`）：预算文件只认 `%LOCALAPPDATA%`，未设置或为相对路径时直接 fail-closed（不再回退 `%TEMP%`），vr211/vr212 托管目录同步；损坏文件与带 BOM 文件处理，`server/test/p2bBudget.test.ts` T1–T7；`capabilities.json` 的 `generatedAt` 对齐 `f69ccec`（`2026-12-09T20:25:31+08:00`）；`errors.ts` 注释按现场更正；P2 `assertAllDead` 改为有界轮询并输出 `[CIM-DIAG]` 诊断 |
 | 验证 | `npm ci`、`npm run lint`、`npm test` 通过（507 tests / 500 pass / 0 fail / 7 skipped，默认驱动与 node:sqlite 两种驱动结果相同）；build、e2e（16 tests / 13 passed / 3 skipped）、procguard（17 tests / 0 failed）、doctor、dev:fake（首页、`/api/health`、`/api/v1/bootstrap` 均 200，`runs` 为数组）均已复验 |
 | S1-tail 验证 | `npm run lint` 通过；`npm test` 默认驱动与 node:sqlite 均为 514 tests / 507 pass / 0 fail / 7 skipped（比 S1 多出的 7 个就是 T1–T7）；`p2bBudget.test.ts` 7/7；`process.test.ts` 连跑 3 轮均为 12 pass / 0 fail / 1 skipped，未出现 `[CIM-DIAG]` |
+| BE-P2ID | 已交付，待整批合并（`e6555d1`）：`windowsProcess.ts` 新增 `matchProcessIdentities`；`process.test.ts` 的 `assertAllDead` 与 P2 根树断言改为按 pid + createdAt 判断身份，区分 PID 复用和真实残留，P3b、P4、P8 同步改造；去掉超时后重复打印诊断的问题；新增 `processIdentity.test.ts`。验证：单测 525 / 518 / 0 / 7（两种驱动相同），`process.test.ts` 连跑 5 轮通过，e2e 16 passed / 3 skipped |
+| FIX-S2 | 已交付，待整批合并（`fcf4a33`、`032f478`、`2ef4f3a`）：`fcf4a33` 的 `vite.config` 改用 `import.meta.dirname`，configLoader 告警消失；`032f478` 侧栏新增 `sidebar-project-groups` / `sidebar-project-group` 两个 testid，e2e 去掉 xpath 层级定位；`2ef4f3a` 新增 `isParentChainBroken`，P2 断链夹具改为按父子 createdAt 判定。验证：单测 529 / 522 / 0 / 7（两种驱动相同），`process.test.ts` 连跑 3 轮通过，`processIdentity.test.ts` 8 / 8，e2e 16 passed / 3 skipped |
 
 **遗留（非阻断）**
 
 - BE-333b（已按读模型完成，`1cdbef1`）：不再给 `sse_log` 加 payload 列；SSE 只发通知，`RunDto` 提供 queuePosition/branch，前端收到 `run.updated` 后重拉。遗留：前端 store 还没消费 `snap.runs`（留给 FE-03/FE-04）；`RealRunSnapshot` 是手写的 RunDto 镜像；requeue 幂等测试只覆盖「已结束」路径，「已在队列或正在执行」时不补发事件这条没有测到。
-- BE-310c（合入 `4ab766c`，源分支 `feat/be-310b-job-members` @ `6401113`）：procguard job-info 运行期刷新 Job 成员 PID（`--job-info-interval-ms`，默认 0 时不变），processManager 保留 job-info 并提供 `readJobMembers`；BE-310 第二段：Codex 一半已满足（2026-12-09 产品宿主复测通过）；Claude 一半仍缺产品宿主复测，暂时不关闭。遗留：轮询（1000ms）会漏掉短命进程；`process-jobs/` 在自然退出和崩溃后都会残留，清理责任未定；`refreshFailures` 已在 VR-212 脚本单补上（`7d725b7`）；`updatedAt` 是毫秒级 epoch 数字；`thread::spawn` 失败时会泄漏句柄；P2 的断链断言对时序敏感，建议改成有界轮询。另外 `processManager.ts:61` 的注释仍写 BE-310b、`p2b-vr212-procguard.mjs` 头部用法注释仍是旧 `CREATE_SUSPENDED` 说法，留给下一张代码单。
-- FE-10 10b：real 模式交互 toast / 菜单 / 弹窗仍含「演示」文案（位置见上表）；同类还有 `evidenceStore:157` 的删除 toast。需统一改文案，并补「demo 与 `?dev=1` 下仍可见」的自动化回归。（2026-12-10 状态更新：10b 已合入 `5273016`，交付口径见上表 FE-10 行；本条所列位置是否全部关闭待逐处复核，复核前不划掉。）
-- AC-27 的页面文字扫描已覆盖一级页面与设置分区，但不覆盖点击后才出现的 toast / 菜单 / 弹窗；10b 完成后应补交互层扫描。（2026-12-10 状态更新：10b 已新增交互层 e2e 矩阵 `e2e/real-mode-interactions.spec.ts`；toast 文字是否已纳入扫描待复核，复核前不划掉。）
+- BE-310c（合入 `4ab766c`，源分支 `feat/be-310b-job-members` @ `6401113`）：procguard job-info 运行期刷新 Job 成员 PID（`--job-info-interval-ms`，默认 0 时不变），processManager 保留 job-info 并提供 `readJobMembers`；BE-310 第二段：Codex 一半已满足（2026-12-09 产品宿主复测通过）；Claude 一半仍缺产品宿主复测，暂时不关闭。遗留：轮询（1000ms）会漏掉短命进程；`process-jobs/` 在自然退出和崩溃后都会残留，清理责任未定；`refreshFailures` 已在 VR-212 脚本单补上（`7d725b7`）；`updatedAt` 是毫秒级 epoch 数字；`thread::spawn` 失败时会泄漏句柄；~~P2 的断链断言对时序敏感，建议改成有界轮询~~；FIX-S2（`2ef4f3a`）改为按父子 `createdAt` 判定断链，未采用有界轮询。另外 `processManager.ts:61` 的注释仍写 BE-310b、`p2b-vr212-procguard.mjs` 头部用法注释仍是旧 `CREATE_SUSPENDED` 说法，留给下一张代码单。
+- FE-10 10b：~~real 模式交互 toast / 菜单 / 弹窗仍含「演示」文案（位置见上表）~~（AUDIT-BS627：不带 `?dev=1` 的 real 下可触达命中为 0；上表第 617 行 H4 是长文案，不是「演示」位置）；~~同类还有 `evidenceStore:157` 的删除 toast~~（`evidenceStore:152` 有 real 守卫）。需统一改文案，并补「demo 与 `?dev=1` 下仍可见」的自动化回归。（2026-12-10 状态更新：10b 已合入 `5273016`，交付口径见上表 FE-10 行；AUDIT-BS627 已完成逐处复核，上述 real 文案两项据此划掉。）
+- AC-27 的页面文字扫描（`e2e/real-mode-text.spec.ts`）覆盖一级页面、10 个设置分区、个人资料弹窗 3 个 tab；~~不覆盖点击后才出现的 toast / 菜单 / 弹窗~~。toast、菜单、其他交互弹窗、Agents 页仍未扫描；`e2e/real-mode-interactions.spec.ts` 只验证入口，不做禁词扫描；示例数据没有语义校验。（2026-12-10 状态更新：10b 已新增该交互入口矩阵；上述禁词扫描缺口仍在。）
 - `npm ci` 仍报告 3 个依赖漏洞（1 moderate / 1 high / 1 critical），既有依赖未处理。
 - ~~VR-212 预算状态文件在 `%TEMP%\nexus-p2b\call-budget.json`：删掉等于重置，文件缺失时 `readCallBudget()` 默认返回 `{used:0, limit:8}`（闸门形同虚设）。~~ 已在 S1（`1d95fc1`）改到 `%LOCALAPPDATA%\nexus-p2b\call-budget.json`，缺失时 fail-closed。
 - `post_kill_15s` 实际是 15 秒窗口内的轮询，残留清零就提前返回（本次 `elapsedMs=614`），字段名容易误读成「等满 15 秒」。
@@ -638,8 +640,14 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - vr210、vr211 脚本也读新的预算路径，同样按 8/8 被拦（预期行为）。
 - ~~`server/process/errors.ts` 的 `processTreeKill=unverified` 字面量命名容易误导；预算 fail-closed 没有单测；`capabilities.json` 的 `generatedAt` 没更新。~~ 已在 S1-tail（`37e2ccb`）处理：`errors.ts` 注释按现场更正（能力门禁走 `CodexCapabilityGateError` / `42230`，不走 `ProcessTreeUnverifiedError`）；fail-closed 单测见 T1–T7；`generatedAt` 已更新。
 - `GET /api/v1/agents` 在 real 模式未实现（`40400`），能力查询走 `/api/v1/agents/:id/capabilities`。
-- ~~P2 在 `merge-s1` 默认驱动第一轮失败，失败点在强杀之后的 `assertAllDead`（PID 31720 被 CIM 查到，`isPidAlive` 判为已退出），和前两次强杀前的夹具抖动不是同一种失败；整轮重跑通过；建议补充残留进程的身份诊断信息，以便区分 PID 复用和真实残留。~~ 已在 S1-tail（`37e2ccb`）改为有界轮询（3s、每 200ms）并输出 `[CIM-DIAG]` 身份诊断，最终断言仍为 0 残留；合并验证 3 轮未复现。
+- ~~P2 在 `merge-s1` 默认驱动第一轮失败，失败点在强杀之后的 `assertAllDead`（PID 31720 被 CIM 查到，`isPidAlive` 判为已退出），和前两次强杀前的夹具抖动不是同一种失败；整轮重跑通过；建议补充残留进程的身份诊断信息，以便区分 PID 复用和真实残留。~~ 已在 S1-tail（`37e2ccb`）改为有界轮询（3s、每 200ms）并输出 `[CIM-DIAG]` 身份诊断，最终断言仍为 0 残留；合并验证 3 轮未复现。BE-P2ID（`e6555d1`）已经按 pid + createdAt 做身份判定，不再只打印诊断。
 - `ProcessTreeUnverifiedError` 类名不准确：21 处 `throw` 全部来自 procguard、Job 与启动失败，没有一处是能力门禁；以后单独改名。
 - `p2b-vr211-gateway.mjs` 第 330、909 行 `path.resolve(process.env.LOCALAPPDATA || '')`：`LOCALAPPDATA` 未设置时会解析成 cwd，ACL 快照会对错目录；连同 `p2b-lib.mjs:570` 的 Magpie 路径、`scripts/p2/gateway-verify.mjs:24`，合成一张单子统一处理。
-- `assertAllDead` 超时后最后一轮诊断会重复打印一遍（外观问题）。
+- ~~`assertAllDead` 超时后最后一轮诊断会重复打印一遍（外观问题）。~~ BE-P2ID（`e6555d1`）已处理。
 - `LOCALAPPDATA` 为相对路径时，报错文案也写「未设置」（文案不准确，行为正确）。
+- 生产侧 15 处只用 PID 号判断进程身份，待后端单处理。
+- AC-27 下 `?dev=1` 是否算 real，口径待产品负责人确认。
+- `settingsStore.ts:110` 用子串匹配 `dev=1`。
+- `e2e/` 下 16 处 `.first()` 待清理。
+- `%TEMP%` 下 `nexus-e2e-*` 目录和 `H:/NexusAgent-wt` 根目录 17 个 11 月旧日志的清理策略待定。
+- BE-P2ID 的 reused 分支在真实运行中还没有触发过，只由纯函数单测覆盖。
