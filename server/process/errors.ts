@@ -1,4 +1,12 @@
-/** 能力门禁：processTreeKill=unverified（架构 §7.1 / 42230）。 */
+/**
+ * 进程树隔离无法确认时 fail-closed，返回 42230。
+ *
+ * 本类当前用于 procguard / Job 校验失败，以及启动或校验超时；
+ * 能力门禁未通过时由 CodexCapabilityGateError 携带同一业务码，不经过本类。
+ * src/shared/apiContracts 已定义 CAPABILITY_GATE_FAILED = 42230。
+ *
+ * processTreeKill 字段是历史保留的固定标记，不代表 capabilities.json 里的能力状态。
+ */
 export class ProcessTreeUnverifiedError extends Error {
   readonly code = 42230;
   readonly processTreeKill = 'unverified';
@@ -9,7 +17,7 @@ export class ProcessTreeUnverifiedError extends Error {
   }
 }
 
-/** src/shared/apiContracts 目前没有 42230，业务码由本错误对象携带。 */
+/** 本地可执行文件解析失败；不携带 42230，由适配器映射为启动失败或未安装。 */
 export class ExecutableResolutionError extends Error {
   readonly code = 'EXECUTABLE_NOT_RESOLVED';
 

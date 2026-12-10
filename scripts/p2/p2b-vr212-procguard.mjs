@@ -40,6 +40,7 @@ import {
   readCallBudget,
   redactP2bString,
   redactP2bValue,
+  requireLocalAppData,
   verifyJobInfoFlags,
 } from './p2b-lib.mjs';
 
@@ -929,7 +930,7 @@ async function runCodex() {
   const jobInfoPath = defaultJobInfoPath('vr212-codex');
   const setupReadyFile = path.join(path.dirname(jobInfoPath), `vr212-codex-${process.pid}.setup-ready`);
 
-  const localAppBase = path.join(process.env.LOCALAPPDATA || '', 'nexus-p2b');
+  const localAppBase = path.join(requireLocalAppData(), 'nexus-p2b');
   const codexHomeC2 = path.join(localAppBase, 'codex-home-c');
   const managedConfigPath = path.join(codexHomeC2, 'config.toml');
   if (!fs.existsSync(managedConfigPath)) {
