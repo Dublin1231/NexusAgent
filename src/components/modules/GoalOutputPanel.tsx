@@ -538,15 +538,21 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
                 conversations={conversations}
                 onVerifyLock={(ef) => {
                   verifyEvidence(ef.id, '已核验', undefined, true);
-                  addToast('已锁定（演示数据）', `${ef.name} 已完成本地演示核验锁定`);
+                  if (!isRealDataMode) {
+                    addToast('已锁定（演示数据）', `${ef.name} 已完成本地演示核验锁定`);
+                  }
                 }}
                 onSupplementEvidence={(ef) => {
                   verifyEvidence(ef.id, '待归档', '已补登执行日志凭据，待最终核验锁定', true);
-                  addToast('已补登存证（演示数据）', `${ef.name} 状态已更新为待归档`);
+                  if (!isRealDataMode) {
+                    addToast('已补登存证（演示数据）', `${ef.name} 状态已更新为待归档`);
+                  }
                 }}
                 onArchiveEvidence={(ef) => {
                   verifyEvidence(ef.id, '已核验', '已归档至工作区存证库', true);
-                  addToast('已归档（演示数据）', ef.name);
+                  if (!isRealDataMode) {
+                    addToast('已归档（演示数据）', ef.name);
+                  }
                 }}
                 onRequestDelete={(ef) =>
                   setDeleteTargetEvidence({ file: ef, tabId: currentTab.id })

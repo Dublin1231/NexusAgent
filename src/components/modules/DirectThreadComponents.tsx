@@ -1226,6 +1226,7 @@ export const CodexStartPage: React.FC<CodexStartPageProps> = ({
   }));
   const isBudgetPaused = useBudgetStore((s) => s.isBudgetPaused);
   const addToast = useUiStore((s) => s.addToast);
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
 
   const [draft, setDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -1421,7 +1422,7 @@ export const CodexStartPage: React.FC<CodexStartPageProps> = ({
                             <span>{opt.label}</span>
                             {opt.value === 'auto' && (
                               <span className="text-[10.5px] font-normal text-[var(--color-text-muted)]">
-                                默认 · 演示规则
+                                {isRealDataMode ? '默认 · 规则判定' : '默认 · 演示规则'}
                               </span>
                             )}
                           </div>
@@ -1538,6 +1539,7 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
     handleApprovalAction: s.handleApprovalAction,
   }));
   const navigateToEntity = useUiStore((s) => s.navigateToEntity);
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const { dailyUsedRmb, dailyBudgetRmb } = useBudgetStore((s) => ({
     dailyUsedRmb: s.dailyUsedRmb,
     dailyBudgetRmb: s.dailyBudgetRmb,
@@ -1578,7 +1580,7 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
                 </span>
                 {goal.goalAutoClassified && (
                   <span className="text-[11.5px] text-[var(--color-text-muted)]">
-                    自动判定（演示规则）
+                    {isRealDataMode ? '自动判定' : '自动判定（演示规则）'}
                   </span>
                 )}
               </div>
