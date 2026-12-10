@@ -1759,7 +1759,7 @@ export const SettingsModule: React.FC = () => {
                           }`}
                         >
                           {isRealDataMode
-                            ? '未验证'
+                            ? '未检测'
                             : activeProvider.loggedIn
                             ? '已登录（演示）'
                             : '未登录'}
@@ -1804,8 +1804,10 @@ export const SettingsModule: React.FC = () => {
                       <button
                         type="button"
                         disabled={isRealDataMode}
-                        title={isRealDataMode ? '登录态检测未接入后端' : undefined}
+                        title={isRealDataMode ? '检测本机登录态（未接入）' : undefined}
+                        aria-label={isRealDataMode ? '检测本机登录态（未接入）' : undefined}
                         onClick={() => {
+                          if (isRealDataMode) return;
                           updateModelProvider(activeProvider.id, (prev) => ({
                             ...prev,
                             loginCheckStatus: prev.loggedIn ? 'detected' : 'not_detected',
@@ -1819,7 +1821,9 @@ export const SettingsModule: React.FC = () => {
                         className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] text-[var(--color-text)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <RefreshCw className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
-                        <span>检测本机登录态</span>
+                        <span>
+                          {isRealDataMode ? '检测本机登录态（未接入）' : '检测本机登录态'}
+                        </span>
                       </button>
 
                       {isRealDataMode ? (
@@ -2410,8 +2414,14 @@ export const SettingsModule: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => addToast('当前已是最新预览版', 'v0.9.4-preview（演示提示）')}
-                      className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] font-medium text-[var(--color-text)] cursor-pointer"
+                      disabled={isRealDataMode}
+                      title={isRealDataMode ? '检查更新（未接入）' : undefined}
+                      aria-label={isRealDataMode ? '检查更新（未接入）' : undefined}
+                      onClick={() => {
+                        if (isRealDataMode) return;
+                        addToast('当前已是最新预览版', 'v0.9.4-preview（演示提示）');
+                      }}
+                      className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] font-medium text-[var(--color-text)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       检查更新
                     </button>

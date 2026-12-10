@@ -31,10 +31,12 @@ export const FirstLaunchOnboarding: React.FC = () => {
     modelProviders,
     updateModelProvider,
     addModelProvider,
+    isRealDataMode,
   } = useSettingsStore((s) => ({
     modelProviders: s.modelProviders,
     updateModelProvider: s.updateModelProvider,
     addModelProvider: s.addModelProvider,
+    isRealDataMode: s.isRealDataMode,
   }));
   const projects = useGoalsStore((s) => s.projects);
   const {
@@ -63,6 +65,7 @@ export const FirstLaunchOnboarding: React.FC = () => {
   ).length;
 
   const handleDetectAll = () => {
+    if (isRealDataMode) return;
     setDetectHint(
       '演示检测完成：已识别本机 Codex 与 Claude Code 登录态（未真实读取本机凭证）。其余主流 Agent 待接入适配器验证。'
     );
@@ -171,11 +174,16 @@ export const FirstLaunchOnboarding: React.FC = () => {
                   <button
                     type="button"
                     data-testid="onboarding-detect-btn"
+                    disabled={isRealDataMode}
+                    title={isRealDataMode ? '检测本机登录态（未接入）' : undefined}
+                    aria-label={isRealDataMode ? '检测本机登录态（未接入）' : undefined}
                     onClick={handleDetectAll}
-                    className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>检测本机登录态</span>
+                    <span>
+                      {isRealDataMode ? '检测本机登录态（未接入）' : '检测本机登录态'}
+                    </span>
                   </button>
                 </div>
 
@@ -212,7 +220,9 @@ export const FirstLaunchOnboarding: React.FC = () => {
                               >
                                 {ready
                                   ? prov.kind === 'subscription'
-                                    ? '已登录（演示）'
+                                    ? isRealDataMode
+                                      ? '未检测'
+                                      : '已登录（演示）'
                                     : '已启用'
                                   : '未启用'}
                               </span>
@@ -225,7 +235,7 @@ export const FirstLaunchOnboarding: React.FC = () => {
                             <div className="text-[11.5px] text-[var(--color-text-muted)] truncate flex items-center gap-1.5 mt-0.5">
                               <span className="truncate">{prov.models.slice(0, 2).join(' / ')}</span>
                               <span className="px-1 py-0.2 rounded bg-[var(--color-surface-muted)] text-[10px] shrink-0">
-                                演示模型名
+                                {isRealDataMode ? '未验证模型名' : '演示模型名'}
                               </span>
                             </div>
                           </div>
