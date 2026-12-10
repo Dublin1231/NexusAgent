@@ -10,6 +10,7 @@ export interface BackendSettings {
   runTimeoutsMs: { chat: number; coding: number; long: number };
   /** OQ-08：排队超时（毫秒）；null = 未设置，不超时 */
   runQueueTimeoutMs: number | null;
+  worktreeRetentionDays: number;
 }
 
 export const DEFAULT_SETTINGS: BackendSettings = {
@@ -17,6 +18,7 @@ export const DEFAULT_SETTINGS: BackendSettings = {
   dailyBudgetRmb: null,
   runTimeoutsMs: { chat: 5 * 60_000, coding: 30 * 60_000, long: 2 * 60 * 60_000 },
   runQueueTimeoutMs: null,
+  worktreeRetentionDays: 7,
 };
 
 export function createSettingsService(db: SqlDatabase) {

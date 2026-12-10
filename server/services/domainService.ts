@@ -804,6 +804,40 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
         return approvalRowToDto(getApprovalRow(id));
       });
     },
+
+    // ======================= Executors =======================
+    deleteExecutor(id: string) {
+      return db.transaction(() => {
+        const row = db
+          .prepare('SELECT id, archived_at FROM executors WHERE id = ?')
+          .get<{ id: string; archived_at: string | null }>(id);
+        if (!row) throw notFound('执行者', id);
+        if (row.archived_at) return { id, deleted: true as const, archivedAt: row.archived_at };
+
+        const activeRun = db
+          .prepare(
+            `SELECT 1 AS found FROM runs
+             WHERE executor_id = ?
+               AND status IN ('运行中', '等待中', '待人工干预')
+             LIMIT 1`
+          )
+          .get<{ found: number }>(id);
+        if (activeRun) {
+          throw new DomainError(
+            ApiStatusCode.CONFLICT,
+            '执行者仍有运行中的任务，不能删除',
+            undefined,
+            { reason: 'executor-in-use' }
+          );
+        }
+
+        const archivedAt = nowIso();
+        db.prepare(
+          'UPDATE executors SET archived_at = ?, version = version + 1, updated_at = ? WHERE id = ? AND archived_at IS NULL'
+        ).run(archivedAt, archivedAt, id);
+        return { id, deleted: true as const, archivedAt };
+      });
+    },
   };
 }
 
