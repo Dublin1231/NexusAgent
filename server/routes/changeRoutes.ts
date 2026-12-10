@@ -1,20 +1,20 @@
 import express from 'express';
-import type { ChangeService } from '../services/changeService';
+import type { SqlDatabase } from '../db/driver';
+import { createChangeService, type ChangeService } from '../services/changeService';
 import { Checker, body } from '../validation';
 import { validationFailed } from '../errors';
 import { handleAsync } from './handler';
 
-export interface ChangeRoutesDeps {
-  changes: ChangeService;
-}
+export type ChangeRoutesDeps = { changes: ChangeService } | { db: SqlDatabase };
 
 /** 变更查看与撤销；校验只在路由入口做一次 */
 export function createChangeRouter(d: ChangeRoutesDeps): express.Router {
   const r = express.Router();
+  const changes = 'changes' in d ? d.changes : createChangeService({ db: d.db });
 
   r.get(
     '/api/v1/tasks/:id/changes',
-    handleAsync((req) => d.changes.getTaskChanges(req.params.id))
+    handleAsync((req) => changes.getTaskChanges(req.params.id))
   );
 
   r.get(
@@ -23,7 +23,7 @@ export function createChangeRouter(d: ChangeRoutesDeps): express.Router {
       const c = new Checker(req.query as Record<string, unknown>);
       const filePath = c.str('path', { required: true, max: 4096, label: '文件路径' })!;
       c.done();
-      return d.changes.getChangeFile(req.params.id, filePath);
+      return changes.getChangeFile(req.params.id, filePath);
     })
   );
 
@@ -45,7 +45,7 @@ export function createChangeRouter(d: ChangeRoutesDeps): express.Router {
           { field: 'filePath', rule: 'required|all', message: '必须指定 filePath 或 all: true' },
         ]);
       }
-      return d.changes.revertChange(req.params.id, { filePath, all });
+      return changes.revertChange(req.params.id, { filePath, all });
     })
   );
 

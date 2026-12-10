@@ -23,6 +23,7 @@ import { RunTimeoutTracker, type RunTimeoutOptions, type TimeoutClass } from '..
 import type { WorktreeDto, WorktreeService } from '../worktree';
 import type { Actor } from './actor';
 import type { BudgetService } from './budgetService';
+import { createChangeService, type ChangeService } from './changeService';
 import type { EvidenceService } from './evidenceService';
 import { projectGoal } from './goalProjector';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
@@ -170,12 +171,16 @@ export function createRunService(deps: {
   adapterFactory: AdapterFactory | null;
   /** null 表示当前模式不启用 worktree 隔离（demo 内存种子数据没有真实仓库） */
   worktrees: Pick<WorktreeService, 'ensureForTask'> | null;
+  /** 未注入时按同一数据库懒创建，避免 app.ts 额外接线 */
+  changes?: ChangeService;
   /** 固定值或实时读取设置；null / undefined 表示不超时 */
   queueTimeoutMs?: number | null | (() => number | null | undefined);
   /** 可注入超时跟踪器工厂（测试替换时钟）；默认 new RunTimeoutTracker */
   timeoutTrackerFactory?: (options: RunTimeoutOptions) => RunTimeoutTracker;
 }) {
   const { db, slots, budget, evidence, worktrees, usage } = deps;
+  let changeService = deps.changes ?? null;
+  const getChanges = (): ChangeService => (changeService ??= createChangeService({ db }));
   const running = new Map<string, Promise<void>>();
   /** 运行中的会话引用；预算 100% 时由 stopAllForBudget 逐个 stop('budget') */
   const activeSessions = new Map<string, AgentSession>();
@@ -829,6 +834,18 @@ export function createRunService(deps: {
         finish(runId, 'failed', `适配器异常：${(err as Error).message}`, null);
       }
     } finally {
+      const finalRow = getRow(runId);
+      if (finalRow.outcome === 'succeeded' && finalRow.worktree_id) {
+        try {
+          await getChanges().snapshot(runId);
+        } catch (err) {
+          const detail =
+            err instanceof DomainError
+              ? { ...(err.extra ?? {}), message: err.message }
+              : { message: err instanceof Error ? err.message : String(err) };
+          diagnostic(runId, 'change.snapshot_failed', detail);
+        }
+      }
       activeSessions.delete(runId);
       budgetStoppedRuns.delete(runId);
       invalidatePendingApprovals(runId, '运行已结束，挂起审批自动作废');

@@ -4,11 +4,14 @@ import path from 'node:path';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import type { SqlDatabase } from '../db/driver';
 import { DomainError, notFound, validationFailed } from '../errors';
-import { nowIso } from '../ids';
+import { appendStateEvent } from '../events/stateEvents';
+import { newId, nowIso } from '../ids';
 import {
   GitError,
   GitIndexLockError,
   createGitService,
+  parseNameStatusZ,
+  parseNumstatZ,
   runGit,
   type DiffFileResult,
   type DiffFileStatus,
@@ -75,6 +78,28 @@ export interface RevertChangeResult {
   headCommit: string | null;
 }
 
+export interface SnapshotFileSummary {
+  path: string;
+  oldPath?: string;
+  changeType: Exclude<ChangeType, 'copied'> | 'binary';
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface SnapshotResult {
+  taskId: string;
+  runId: string;
+  worktreeId: string;
+  baseCommit: string;
+  headCommit: string;
+  commit: string | null;
+  totalFiles: number;
+  totalAdditions: number;
+  totalDeletions: number;
+  files: SnapshotFileSummary[];
+}
+
 export interface ChangeServiceOptions {
   db: SqlDatabase;
   git?: GitService;
@@ -84,6 +109,14 @@ export interface ChangeServiceOptions {
 
 interface TaskRow {
   id: string;
+  goal_id: string | null;
+}
+
+interface RunRow {
+  id: string;
+  task_id: string;
+  goal_id: string | null;
+  worktree_id: string | null;
 }
 
 interface WorktreeRow {
@@ -107,6 +140,17 @@ const CHANGE_TYPE_BY_GIT_STATUS: Record<DiffFileStatus, ChangeType> = {
   D: 'deleted',
   R: 'renamed',
   C: 'copied',
+  T: 'modified',
+  U: 'modified',
+  X: 'modified',
+};
+
+const SNAPSHOT_CHANGE_TYPE_BY_GIT_STATUS: Record<DiffFileStatus, Exclude<ChangeType, 'copied'>> = {
+  A: 'added',
+  M: 'modified',
+  D: 'deleted',
+  R: 'renamed',
+  C: 'added',
   T: 'modified',
   U: 'modified',
   X: 'modified',
@@ -156,6 +200,10 @@ function asChangeFile(file: {
   };
 }
 
+function splitZ(output: string): string[] {
+  return output.split('\0').filter((value) => value.length > 0);
+}
+
 export class ChangeService {
   private readonly db: SqlDatabase;
   private readonly maxDiffBytes: number;
@@ -178,9 +226,17 @@ export class ChangeService {
   }
 
   private getTask(taskId: string): TaskRow {
-    const task = this.db.prepare('SELECT id FROM tasks WHERE id = ?').get<TaskRow>(taskId);
+    const task = this.db.prepare('SELECT id, goal_id FROM tasks WHERE id = ?').get<TaskRow>(taskId);
     if (!task) throw notFound('任务', taskId);
     return task;
+  }
+
+  private getRun(runId: string): RunRow {
+    const run = this.db
+      .prepare('SELECT id, task_id, goal_id, worktree_id FROM runs WHERE id = ?')
+      .get<RunRow>(runId);
+    if (!run) throw notFound('运行', runId);
+    return run;
   }
 
   private getWorktree(taskId: string, required: boolean): WorktreeRow | null {
@@ -269,6 +325,57 @@ export class ChangeService {
     }
   }
 
+  private async readPreStagedPaths(worktreePath: string): Promise<string[]> {
+    const [nameOnly, nameStatus] = await Promise.all([
+      runGit(['diff', '--cached', '--name-only', '-M', '-z'], { cwd: worktreePath }),
+      runGit(['diff', '--cached', '--name-status', '-M', '-z'], { cwd: worktreePath }),
+    ]);
+    const paths = new Set(splitZ(nameOnly.stdout));
+    for (const entry of parseNameStatusZ(nameStatus.stdout)) {
+      if (entry.path) paths.add(entry.path);
+      if (entry.oldPath) paths.add(entry.oldPath);
+    }
+    return [...paths];
+  }
+
+  private async readSnapshotFiles(
+    worktreePath: string,
+    baseCommit: string,
+    env: NodeJS.ProcessEnv
+  ): Promise<SnapshotFileSummary[]> {
+    const [numstat, nameStatus] = await Promise.all([
+      runGit(['diff', '--cached', '--numstat', '-M', '-z', baseCommit], { cwd: worktreePath, env }),
+      runGit(['diff', '--cached', '--name-status', '-M', '-z', baseCommit], { cwd: worktreePath, env }),
+    ]);
+    const statusByKey = new Map<string, DiffFileStatus>();
+    for (const entry of parseNameStatusZ(nameStatus.stdout)) {
+      const key = entry.oldPath === undefined ? entry.path : `${entry.oldPath}\0${entry.path}`;
+      statusByKey.set(key, entry.status);
+    }
+    return parseNumstatZ(numstat.stdout).map((entry) => {
+      const key = entry.oldPath === undefined ? entry.path : `${entry.oldPath}\0${entry.path}`;
+      const status = statusByKey.get(key) ?? (entry.oldPath === undefined ? 'M' : 'R');
+      return {
+        path: entry.path,
+        ...(entry.oldPath === undefined ? {} : { oldPath: entry.oldPath }),
+        changeType: entry.binary ? 'binary' : SNAPSHOT_CHANGE_TYPE_BY_GIT_STATUS[status],
+        additions: entry.binary || entry.additions === null ? 0 : entry.additions,
+        deletions: entry.binary || entry.deletions === null ? 0 : entry.deletions,
+        binary: entry.binary,
+      };
+    });
+  }
+
+  private async readSnapshotPaths(worktreePath: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+    const res = await runGit(['diff', '--cached', '--name-status', '-M', '-z'], { cwd: worktreePath, env });
+    const paths = new Set<string>();
+    for (const entry of parseNameStatusZ(res.stdout)) {
+      if (entry.path) paths.add(entry.path);
+      if (entry.oldPath) paths.add(entry.oldPath);
+    }
+    return [...paths];
+  }
+
   async getTaskChanges(taskId: string): Promise<TaskChangesDto> {
     const worktree = this.getWorktree(taskId, false);
     if (!worktree) {
@@ -309,6 +416,121 @@ export class ChangeService {
       totalAdditions: summary.totalAdditions,
       totalDeletions: summary.totalDeletions,
       files: summary.files.map(asChangeFile),
+    };
+  }
+
+  async snapshot(runId: string): Promise<SnapshotResult> {
+    const run = this.getRun(runId);
+    const task = this.getTask(run.task_id);
+    const worktree = this.getWorktree(run.task_id, true)!;
+    this.assertWorktreePathExists(worktree);
+    await this.withGitErrors(run.task_id, '检查索引锁', () => this.assertNoIndexLock(worktree.path));
+
+    const preStagedPaths = await this.withGitErrors(run.task_id, '读取暂存区', () =>
+      this.readPreStagedPaths(worktree.path)
+    );
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-change-index-'));
+    const tempIndex = path.join(tempDir, 'index');
+    const tempEnv = { GIT_INDEX_FILE: tempIndex };
+    let commit: string | null = null;
+    let headCommit = '';
+    let files: SnapshotFileSummary[] = [];
+    let snapshotPaths: string[] = [];
+
+    try {
+      await this.withGitErrors(run.task_id, '生成运行快照', async () => {
+        await runGit(['read-tree', 'HEAD'], { cwd: worktree.path, env: tempEnv });
+        await runGit(['add', '-A'], { cwd: worktree.path, env: tempEnv });
+        if (preStagedPaths.length > 0) {
+          await runGit(['reset', '-q', 'HEAD', '--', ...preStagedPaths], {
+            cwd: worktree.path,
+            env: tempEnv,
+          });
+        }
+
+        const tree = (await runGit(['write-tree'], { cwd: worktree.path, env: tempEnv })).stdout.trim();
+        const headTree = (await runGit(['rev-parse', 'HEAD^{tree}'], { cwd: worktree.path })).stdout.trim();
+        if (tree !== headTree) {
+          files = await this.readSnapshotFiles(worktree.path, worktree.base_commit, tempEnv);
+          snapshotPaths = await this.readSnapshotPaths(worktree.path, tempEnv);
+          if (snapshotPaths.length === 0) {
+            snapshotPaths = [
+              ...new Set(files.flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path]))),
+            ];
+          }
+          const newCommit = (
+            await runGit(['commit-tree', tree, '-p', 'HEAD', '-m', `nexus: snapshot ${runId}`], {
+              cwd: worktree.path,
+            })
+          ).stdout.trim();
+          await runGit(['update-ref', 'HEAD', newCommit], { cwd: worktree.path });
+          commit = newCommit;
+          await runGit(['reset', '--mixed', 'HEAD', '--', ...snapshotPaths], { cwd: worktree.path });
+        }
+        headCommit = (await runGit(['rev-parse', 'HEAD'], { cwd: worktree.path })).stdout.trim();
+      });
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+
+    const totalAdditions = files.reduce((sum, file) => sum + file.additions, 0);
+    const totalDeletions = files.reduce((sum, file) => sum + file.deletions, 0);
+    const goalId = run.goal_id ?? task.goal_id;
+    const createdAt = nowIso();
+
+    this.db.transaction(() => {
+      this.db.prepare("DELETE FROM changes WHERE task_id = ? AND status = 'pending'").run(run.task_id);
+      const insert = this.db.prepare(
+        `INSERT INTO changes
+          (id, task_id, goal_id, run_id, base_commit, head_commit, file_path, old_path,
+           change_type, additions, deletions, size_bytes, is_large, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 'pending', ?)`
+      );
+      for (const file of files) {
+        insert.run(
+          newId('chg'),
+          run.task_id,
+          goalId,
+          run.id,
+          worktree.base_commit,
+          headCommit,
+          file.path,
+          file.oldPath ?? null,
+          file.changeType,
+          file.additions,
+          file.deletions,
+          createdAt
+        );
+      }
+      appendStateEvent(this.db, 'task_state_events', {
+        aggregateId: run.task_id,
+        eventType: 'change.updated',
+        actorType: 'SYSTEM',
+        actorId: 'change-service',
+        payload: {
+          taskId: run.task_id,
+          runId: run.id,
+          summary: {
+            totalFiles: files.length,
+            totalAdditions,
+            totalDeletions,
+          },
+        },
+      });
+    });
+
+    await this.syncWorktreeState(run.task_id, worktree);
+    return {
+      taskId: run.task_id,
+      runId: run.id,
+      worktreeId: worktree.id,
+      baseCommit: worktree.base_commit,
+      headCommit,
+      commit,
+      totalFiles: files.length,
+      totalAdditions,
+      totalDeletions,
+      files,
     };
   }
 
