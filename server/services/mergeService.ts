@@ -92,6 +92,7 @@ export interface MergeDto {
 export interface MergePrecheckDto {
   worktreeDirty: boolean;
   targetDirty: boolean;
+  rebased: boolean;
   targetBranch: string;
   targetHead: string;
   sourceBranch: string;
@@ -517,7 +518,7 @@ export class MergeService {
     const targetBranch = targetBranchFromBaseRef(worktree.baseRef);
     const sourceBranch = worktree.branch;
     const repoPath = project.directory_path;
-    const expectedTargetHead = worktree.baseCommit;
+    let expectedTargetHead = worktree.baseCommit;
 
     const succeeded = this.findSucceededMerge(taskId);
     if (succeeded?.approval_id) {
@@ -630,20 +631,29 @@ export class MergeService {
         reason: 'target-branch-missing',
       });
     }
+    let rebased = false;
     if (targetHead !== expectedTargetHead) {
-      this.failPrecheck({
-        code: ApiStatusCode.MERGE_PRECHECK_FAILED,
-        message: `目标分支 ${targetBranch} 已前进，请重新预检后再申请合并`,
-        task,
-        worktree,
-        targetBranch,
-        sourceBranch,
-        strategy,
-        expectedTargetHead,
-        expectedSourceHead: sourceHead,
-        reason: 'target-advanced',
-        details: { expectedTargetHead, currentTargetHead: targetHead },
+      const incorporated = await runGit(['merge-base', '--is-ancestor', targetHead, sourceHead], {
+        cwd: repoPath,
+        allowedExitCodes: [0, 1],
       });
+      if (incorporated.exitCode !== 0) {
+        this.failPrecheck({
+          code: ApiStatusCode.MERGE_PRECHECK_FAILED,
+          message: `目标分支 ${targetBranch} 已前进，请重新预检后再申请合并`,
+          task,
+          worktree,
+          targetBranch,
+          sourceBranch,
+          strategy,
+          expectedTargetHead,
+          expectedSourceHead: sourceHead,
+          reason: 'target-advanced',
+          details: { expectedTargetHead, currentTargetHead: targetHead },
+        });
+      }
+      expectedTargetHead = targetHead;
+      rebased = true;
     }
 
     const currentBranch = await git.branch(repoPath);
@@ -730,7 +740,10 @@ export class MergeService {
     ];
     const evidenceSummary = [
       { label: 'worktree 无未提交改动', passed: true },
-      { label: '目标分支 HEAD 未前进', passed: true },
+      {
+        label: rebased ? '目标分支 HEAD 前进已由源分支包含' : '目标分支 HEAD 与派发记录一致',
+        passed: true,
+      },
       { label: 'merge-tree 无冲突', passed: true },
       { label: 'hooks 三来源读取完成', passed: hooks.issues.length === 0 },
     ];
@@ -748,7 +761,7 @@ export class MergeService {
         taskId: task.id,
         actionSummary,
         commitHash: sourceHead,
-        reason: `目标 ${targetBranch} HEAD ${expectedTargetHead} 未变化；策略 ${strategy}；hooks 读取失败 ${hooks.issues.length} 处`,
+        reason: `目标 ${targetBranch} HEAD ${expectedTargetHead} ${rebased ? '已由源分支包含，按当前值重新预检' : '未变化'}；策略 ${strategy}；hooks 读取失败 ${hooks.issues.length} 处`,
         validityNote: `预期目标 HEAD ${expectedTargetHead}；执行前若变化将拒绝并转冲突处理`,
         impacts,
         evidenceSummary,
@@ -786,6 +799,7 @@ export class MergeService {
       precheck: {
         worktreeDirty,
         targetDirty,
+        rebased,
         targetBranch,
         targetHead,
         sourceBranch,

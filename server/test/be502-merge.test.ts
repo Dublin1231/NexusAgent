@@ -475,6 +475,47 @@ test('[BE-502] 冲突三选项：manual/abandon 更新任务与合并审计状�
   }
 });
 
+test('[BE-502] 冲突解决后重新申请：源分支已包含新目标 HEAD 时按当前 HEAD 重新预检并合并', async () => {
+  const rig = await createRig();
+  try {
+    const advancedHead = advanceMain(rig, 'conflict.txt', 'main\n');
+    rig.db.prepare('UPDATE worktrees SET base_commit = ? WHERE task_id = ?').run(advancedHead, TASK_ID);
+    await assert.rejects(
+      () => rig.merges.requestMerge(TASK_ID, LOCAL_USER),
+      (err: unknown) => err instanceof DomainError && err.code === ApiStatusCode.MERGE_CONFLICT
+    );
+
+    try {
+      rawGit(rig.worktreePath, ['merge', 'main']);
+    } catch {
+      /* 预期冲突，下面手工解决 */
+    }
+    writeFile(rig.worktreePath, 'conflict.txt', 'resolved\n');
+    rawGit(rig.worktreePath, ['add', '-A']);
+    rawGit(rig.worktreePath, ['commit', '-m', 'resolve conflict']);
+
+    rig.db.prepare('UPDATE worktrees SET base_commit = ? WHERE task_id = ?').run(rig.base, TASK_ID);
+    const retry = await rig.merges.requestMerge(TASK_ID, LOCAL_USER);
+    assert.equal(retry.precheck?.rebased, true);
+    assert.equal(retry.merge.expectedTargetHead, advancedHead);
+    assert.equal(retry.precheck?.targetHead, advancedHead);
+    assert.equal(
+      retry.approval.evidenceSummary.find((item) => item.label === '目标分支 HEAD 前进已由源分支包含')?.passed,
+      true
+    );
+
+    const decided = await rig.domain.decideApprovalWithSideEffects(
+      retry.approvalId,
+      { decision: '已批准', expectedVersion: 1 },
+      LOCAL_USER
+    );
+    assert.equal((decided.merge as MergeExecutionResult).status, 'succeeded');
+    assert.equal(rig.db.prepare('SELECT status FROM tasks WHERE id = ?').get<any>(TASK_ID).status, '已完成');
+  } finally {
+    await closeRig(rig);
+  }
+});
+
 test('[BE-502] HTTP 路由：merge-request 成功包络、冲突 409/40910、resolve 可用', async () => {
   const successRig = await createRig();
   const conflictRig = await createRig();
