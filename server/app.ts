@@ -14,6 +14,9 @@ import {
 } from './services/projectService';
 import { createFsRouter } from './routes/fsRoutes';
 import { createProjectRouter } from './routes/projectRoutes';
+import { createChangeRouter } from './routes/changeRoutes';
+import { createAppStateRouter } from './routes/appStateRoutes';
+import { createWorktreeRouter } from './routes/worktreeRoutes';
 import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
 import { createGeminiRouter, createUnavailableGeminiRouter } from './routes/geminiRoutes';
 import { createDomainRouter } from './routes/domainRoutes';
@@ -241,6 +244,9 @@ export function createApp(ctx: AppContext): CreatedApp {
   app.use(config.dataMode === 'real' ? createUnavailableGeminiRouter() : createGeminiRouter(ctx.ai ?? null));
   app.use(createFsRouter(config, guard));
   app.use(createProjectRouter(projects, guard));
+  app.use(createChangeRouter({ db }));
+  app.use(createAppStateRouter({ db }));
+  app.use(createWorktreeRouter({ worktrees, settings }));
 
   // real 模式下未实现的 /api/v1 接口统一返回 404 包络，避免落到前端 HTML 兜底
   if (config.dataMode === 'real') {
