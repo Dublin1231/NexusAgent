@@ -65,6 +65,7 @@ export const AgentsModule: React.FC = () => {
     setAgentSubView,
     updateAgent,
     runAgentEvaluation,
+    isRealDataMode,
   } = useSettingsStore((s) => ({
     agents: s.agents,
     activeAgentId: s.activeAgentId,
@@ -75,6 +76,7 @@ export const AgentsModule: React.FC = () => {
     setAgentSubView: s.setAgentSubView,
     updateAgent: s.updateAgent,
     runAgentEvaluation: s.runAgentEvaluation,
+    isRealDataMode: s.isRealDataMode,
   }));
   const createNewConversation = useGoalsStore((s) => s.createNewConversation);
   const {
@@ -1595,21 +1597,24 @@ export const AgentsModule: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="flex justify-end">
-                      <button
-                        onClick={() =>
-                          setConfirmDialog({
-                            type: 'clear_memory',
-                            targetId: currentAgent.id,
-                            title: `清空 ${currentAgent.name} 记忆数据`,
-                          })
-                        }
-                        className="h-9 px-3.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[13px] font-medium text-[var(--color-text)] flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>一键清空记忆缓存</span>
-                      </button>
-                    </div>
+                    {!isRealDataMode && (
+                      <div className="flex justify-end">
+                        <button
+                          data-testid="agents-clear-memory-btn"
+                          onClick={() =>
+                            setConfirmDialog({
+                              type: 'clear_memory',
+                              targetId: currentAgent.id,
+                              title: `清空 ${currentAgent.name} 记忆数据`,
+                            })
+                          }
+                          className="h-9 px-3.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[13px] font-medium text-[var(--color-text)] flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>一键清空记忆缓存</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1949,20 +1954,22 @@ export const AgentsModule: React.FC = () => {
                 <div className="px-8 py-6 max-w-[780px] space-y-5">
                   <div className="flex items-center justify-between">
                     <h2 className="text-[20px] font-semibold text-[var(--color-text)]">版本发布历史</h2>
-                    <button
-                      onClick={() =>
-                        setConfirmDialog({
-                          type: 'publish_workflow',
-                          targetId: currentAgent.id,
-                          title: `${currentAgent.name} ${currentAgent.draftVersion}`,
-                          version: currentAgent.draftVersion,
-                          changesCount: currentAgent.unpublishedChanges || 3,
-                        })
-                      }
-                      className="h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[13px] font-medium hover:opacity-90 cursor-pointer"
-                    >
-                      发布当前草稿版本
-                    </button>
+                    {!isRealDataMode && (
+                      <button
+                        onClick={() =>
+                          setConfirmDialog({
+                            type: 'publish_workflow',
+                            targetId: currentAgent.id,
+                            title: `${currentAgent.name} ${currentAgent.draftVersion}`,
+                            version: currentAgent.draftVersion,
+                            changesCount: currentAgent.unpublishedChanges || 3,
+                          })
+                        }
+                        className="h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[13px] font-medium hover:opacity-90 cursor-pointer"
+                      >
+                        发布当前草稿版本
+                      </button>
+                    )}
                   </div>
 
                   {/* Current Published vs Draft Summary Banner */}

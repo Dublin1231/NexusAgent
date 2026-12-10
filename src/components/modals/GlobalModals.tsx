@@ -438,6 +438,8 @@ export const ConfirmationDialogModal: React.FC = () => {
 
   if (confirmDialog.type === 'none') return null;
   if (isRealDataMode && confirmDialog.type === 'delete_files') return null;
+  if (isRealDataMode && confirmDialog.type === 'clear_memory') return null;
+  if (isRealDataMode && confirmDialog.type === 'publish_workflow' && !targetWorkflow) return null;
 
   const close = () => {
     setDeleteConfirmInput('');
@@ -470,7 +472,11 @@ export const ConfirmationDialogModal: React.FC = () => {
                 { id: 'clear_memory', label: '清空记忆' },
                 { id: 'remove_project', label: '移除项目' },
               ]
-                .filter((item) => !isRealDataMode || item.id !== 'delete_files')
+                .filter(
+                  (item) =>
+                    !isRealDataMode ||
+                    (item.id !== 'delete_files' && item.id !== 'clear_memory')
+                )
                 .map((item) => (
                   <button
                     key={item.id}

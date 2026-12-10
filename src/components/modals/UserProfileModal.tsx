@@ -549,12 +549,21 @@ export const UserProfileModal: React.FC = () => {
                       双因子身份验证 (2FA)
                     </div>
                     <div className="text-[12px] text-[var(--color-text-secondary)] mt-0.5">
-                      TOTP 验证器已绑定，保障智能体调度与高危命令审批安全
+                      {isRealDataMode
+                        ? '未接入'
+                        : 'TOTP 验证器已绑定，保障智能体调度与高危命令审批安全'}
                     </div>
                   </div>
                 </div>
-                <span className="px-2.5 py-0.5 rounded-full text-[11.5px] font-medium bg-[var(--color-success-bg)] text-[var(--color-success)]">
-                  已开启
+                <span
+                  data-testid="profile-2fa-status"
+                  className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-medium ${
+                    isRealDataMode
+                      ? 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]'
+                      : 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
+                  }`}
+                >
+                  {isRealDataMode ? '未接入' : '已开启'}
                 </span>
               </div>
 
