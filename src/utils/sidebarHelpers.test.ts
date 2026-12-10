@@ -395,6 +395,53 @@ test('buildGoalSubAgents, groupSubAgentsByStatus, and searchNewTabItems provide 
   assert.equal(emptyMatches.length, 0);
 });
 
+test('buildGoalChanges and buildGoalSubAgents omit fabricated data in real mode', () => {
+  const goal = INITIAL_CONVERSATIONS[0];
+  const demoChanges = buildGoalChanges({
+    goal,
+    tasks: INITIAL_TASKS,
+    evidenceFiles: INITIAL_EVIDENCE_FILES,
+  });
+  const realChanges = buildGoalChanges({
+    goal,
+    tasks: INITIAL_TASKS,
+    evidenceFiles: INITIAL_EVIDENCE_FILES,
+    isRealMode: true,
+  });
+
+  assert.equal(realChanges.some((item) => item.id.startsWith('chg-sup-')), false);
+  assert.ok(realChanges.length > 0);
+  assert.ok(realChanges.every((item) => item.subAgentId === undefined));
+
+  const evidenceWithoutSlash = INITIAL_EVIDENCE_FILES.find(
+    (file) => file.type === '代码Diff' && !file.name.includes('/')
+  );
+  assert.ok(evidenceWithoutSlash);
+  const evidenceChange = realChanges.find(
+    (item) => item.id === `chg-ev-${evidenceWithoutSlash.id}`
+  );
+  assert.equal(evidenceChange?.filePath, evidenceWithoutSlash.name);
+  assert.equal(evidenceChange?.subAgentId, undefined);
+
+  const realSubAgents = buildGoalSubAgents({
+    goal,
+    tasks: INITIAL_TASKS,
+    executors: INITIAL_EXECUTORS,
+    changes: realChanges,
+    isRealMode: true,
+  });
+  assert.deepEqual(realSubAgents, []);
+
+  const demoSubAgents = buildGoalSubAgents({
+    goal,
+    tasks: INITIAL_TASKS,
+    executors: INITIAL_EXECUTORS,
+    changes: demoChanges,
+  });
+  assert.equal(demoChanges.filter((item) => item.id.startsWith('chg-sup-')).length, 4);
+  assert.equal(demoSubAgents.length, 5);
+});
+
 test('resolveRightPanelLayout covers 8 viewports (1536..700), side-by-side priority, and manual left-list override', () => {
   const viewports = [1536, 1440, 1366, 1280, 1152, 1024, 900, 700];
 

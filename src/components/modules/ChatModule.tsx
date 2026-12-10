@@ -322,8 +322,9 @@ export const ChatModule: React.FC = () => {
         tasks,
         evidenceFiles,
         branchFallback: currentProject.branch,
+        isRealMode: isRealDataMode,
       }),
-    [currentConv, tasks, evidenceFiles, currentProject.branch]
+    [currentConv, tasks, evidenceFiles, currentProject.branch, isRealDataMode]
   );
 
   const currentRevertedChangeIds = useMemo(
@@ -354,8 +355,9 @@ export const ChatModule: React.FC = () => {
         executors,
         changes: currentGoalChanges,
         statusOverrides: subAgentStatusByGoal[currentConv.id],
+        isRealMode: isRealDataMode,
       }),
-    [currentConv, tasks, executors, currentGoalChanges, subAgentStatusByGoal]
+    [currentConv, tasks, executors, currentGoalChanges, subAgentStatusByGoal, isRealDataMode]
   );
 
   const currentGoalHasPendingOrBlocker = useMemo(
