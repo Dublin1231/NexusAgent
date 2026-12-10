@@ -280,15 +280,39 @@ export function diffAclAces(beforeEntries, afterEntries) {
 export const CALL_BUDGET_LIMIT = 8;
 export const CALL_BUDGET_MISSING_MESSAGE =
   '预算文件缺失，视为已用完，需要产品负责人重新批预算';
+export const CALL_BUDGET_NO_LOCALAPPDATA_MESSAGE =
+  'LOCALAPPDATA 未设置，拒绝回退到 %TEMP%（fail-closed）';
+
+export function requireLocalAppData() {
+  const localAppData = process.env.LOCALAPPDATA?.trim();
+  if (!localAppData || !path.isAbsolute(localAppData)) {
+    throw new Error(
+      `${CALL_BUDGET_NO_LOCALAPPDATA_MESSAGE}（当前值：${localAppData || '<unset>'}）`,
+    );
+  }
+  return path.resolve(localAppData);
+}
 
 export function getBudgetFilePath() {
-  const localAppData = process.env.LOCALAPPDATA;
-  const budgetDir = localAppData ? path.join(localAppData, 'nexus-p2b') : getTempP2bBaseDir();
-  return path.join(budgetDir, 'call-budget.json');
+  return path.join(requireLocalAppData(), 'nexus-p2b', 'call-budget.json');
 }
 
 export function readCallBudget() {
-  const fp = getBudgetFilePath();
+  let fp;
+  try {
+    fp = getBudgetFilePath();
+  } catch (err) {
+    if (err instanceof Error && err.message.includes(CALL_BUDGET_NO_LOCALAPPDATA_MESSAGE)) {
+      return {
+        used: CALL_BUDGET_LIMIT,
+        limit: CALL_BUDGET_LIMIT,
+        history: [],
+        missing: true,
+        warning: CALL_BUDGET_NO_LOCALAPPDATA_MESSAGE,
+      };
+    }
+    throw err;
+  }
   if (!fs.existsSync(fp)) {
     return {
       used: CALL_BUDGET_LIMIT,
@@ -298,17 +322,39 @@ export function readCallBudget() {
       warning: CALL_BUDGET_MISSING_MESSAGE,
     };
   }
-  return JSON.parse(fs.readFileSync(fp, 'utf8'));
+  const raw = fs.readFileSync(fp, 'utf8').replace(/^\uFEFF/, '');
+  let state;
+  try {
+    state = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `预算文件损坏，拒绝调用（fail-closed）：${fp}（JSON 解析失败：${err instanceof Error ? err.message : String(err)}）`,
+    );
+  }
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    !Number.isInteger(state.used) ||
+    state.used < 0 ||
+    !Number.isInteger(state.limit) ||
+    state.limit < 0 ||
+    !Array.isArray(state.history)
+  ) {
+    throw new Error(`预算文件损坏，拒绝调用（fail-closed）：${fp}（字段类型或取值非法）`);
+  }
+  return state;
 }
 
 export function consumeCallBudget(label) {
-  const fp = getBudgetFilePath();
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
   const state = readCallBudget();
-  if (state.used >= state.limit) {
-    const reason = state.missing ? CALL_BUDGET_MISSING_MESSAGE : 'Call budget exhausted';
+  if (state.missing || state.used >= state.limit) {
+    const reason = state.missing
+      ? state.warning ?? CALL_BUDGET_MISSING_MESSAGE
+      : 'Call budget exhausted';
     throw new Error(`${reason} (${state.used} / ${state.limit}). Stop and ask user before making another call.`);
   }
+  const fp = getBudgetFilePath();
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
   console.log(`[BUDGET] 即将发起真实调用 (${label})：当前已用 ${state.used} / ${state.limit}`);
   state.used += 1;
   state.history.push({ seq: state.used, label, ts: new Date().toISOString() });

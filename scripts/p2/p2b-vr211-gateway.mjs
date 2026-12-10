@@ -26,6 +26,7 @@ import {
   readCallBudget,
   redactP2bString,
   redactP2bValue,
+  requireLocalAppData,
   startPassThroughProxy,
 } from './p2b-lib.mjs';
 
@@ -571,7 +572,7 @@ if (phase === 'prep') {
   console.log(`\n[BUDGET] 结束本轮，当前累计已用 ${budget.used} / ${budget.limit}`);
 } else if (phase === 'run-c2') {
   const { exePath: codexExe } = resolveCodexExecutable();
-  const localAppBase = path.join(process.env.LOCALAPPDATA || '', 'nexus-p2b');
+  const localAppBase = path.join(requireLocalAppData(), 'nexus-p2b');
   const codexHomeC2 = path.join(localAppBase, 'codex-home-c');
   const repoDir = path.join(localAppBase, 'vr211-codex-c2');
   const outFile = path.resolve('server/agents/codex/fixtures/p2b-vr211-codex-c2.jsonl');

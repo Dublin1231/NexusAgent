@@ -85,10 +85,29 @@ function readLoggedPids(file: string): number[] {
 
 async function assertAllDead(pids: number[]): Promise<void> {
   await waitFor(() => pids.every((pid) => !isPidAlive(pid)), 15_000, `进程退出：${pids.join(',')}`);
-  const rows = listWindowsProcesses();
-  const alive = rows.filter((row) => pids.includes(row.pid)).map((row) => row.pid);
-  console.log(`[CIM] 残留查询 pids=${JSON.stringify(pids)} -> ${JSON.stringify(alive)}`);
-  assert.deepEqual(alive, []);
+  function printCimDiag(rows: ReturnType<typeof listWindowsProcesses>): void {
+    for (const row of rows) {
+      console.log(
+        `[CIM-DIAG] pid=${row.pid} ppid=${row.ppid} name=${row.name} createdAt=${row.createdAt} commandLine=${row.commandLine}`
+      );
+    }
+  }
+
+  const deadline = Date.now() + 3_000;
+  let aliveRows: ReturnType<typeof listWindowsProcesses> = [];
+  while (true) {
+    aliveRows = listWindowsProcesses().filter((row) => pids.includes(row.pid));
+    if (aliveRows.length === 0) {
+      console.log(`[CIM] 残留查询 pids=${JSON.stringify(pids)} -> []`);
+      return;
+    }
+    printCimDiag(aliveRows);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(200, remaining));
+  }
+  printCimDiag(aliveRows);
+  assert.deepEqual(aliveRows.map((row) => row.pid), []);
 }
 
 function writeFakeExe(file: string): void {
