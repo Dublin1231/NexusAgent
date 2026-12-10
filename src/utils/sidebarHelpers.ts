@@ -500,7 +500,8 @@ function mapEvidenceTag(file: EvidenceFile): string {
 }
 
 function buildSynthesizedFileDiff(ef: EvidenceFile, isRealMode = false): FileDiffItem {
-  const rawLines = (ef.previewContent || '').split('\n');
+  const previewContent = ef.previewContent || '';
+  const rawLines = previewContent.split('\n');
   if (!isRealMode) {
     return {
       id: `synth-diff-${ef.id}`,
@@ -522,8 +523,68 @@ function buildSynthesizedFileDiff(ef: EvidenceFile, isRealMode = false): FileDif
   let newLine = 1;
   let additions = 0;
   let deletions = 0;
-  for (const raw of rawLines) {
-    if (raw.startsWith('+') && !raw.startsWith('+++')) {
+  let inHeader = false;
+  let seenHunk = false;
+  const headerPrefixes = [
+    'index ',
+    '--- ',
+    '+++ ',
+    'new file mode',
+    'deleted file mode',
+    'similarity index',
+    'rename from',
+    'rename to',
+  ];
+
+  for (let idx = 0; idx < rawLines.length; idx += 1) {
+    const raw = rawLines[idx];
+    if (idx === rawLines.length - 1 && raw === '' && previewContent.endsWith('\n')) continue;
+
+    if (raw.startsWith('diff --git ')) {
+      inHeader = true;
+      continue;
+    }
+    if ((inHeader || !seenHunk) && headerPrefixes.some((prefix) => raw.startsWith(prefix))) {
+      continue;
+    }
+    if (inHeader && !raw.startsWith('@@')) {
+      continue;
+    }
+    if (raw.startsWith('@@')) {
+      inHeader = false;
+      seenHunk = true;
+      const match = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (match) {
+        oldLine = Number(match[1]);
+        newLine = Number(match[2]);
+      }
+      lines.push({ oldLine: undefined, newLine: undefined, type: 'context', content: raw });
+      continue;
+    }
+    if (raw.startsWith('\\')) {
+      lines.push({ oldLine: undefined, newLine: undefined, type: 'context', content: raw });
+      continue;
+    }
+
+    if (seenHunk) {
+      if (raw.startsWith('+')) {
+        lines.push({ oldLine: undefined, newLine, type: 'add', content: raw.slice(1) });
+        newLine += 1;
+        additions += 1;
+      } else if (raw.startsWith('-')) {
+        lines.push({ oldLine, newLine: undefined, type: 'del', content: raw.slice(1) });
+        oldLine += 1;
+        deletions += 1;
+      } else if (raw.startsWith(' ')) {
+        lines.push({ oldLine, newLine, type: 'context', content: raw.slice(1) });
+        oldLine += 1;
+        newLine += 1;
+      } else {
+        lines.push({ oldLine, newLine, type: 'context', content: raw });
+        oldLine += 1;
+        newLine += 1;
+      }
+    } else if (raw.startsWith('+') && !raw.startsWith('+++')) {
       lines.push({ oldLine: undefined, newLine, type: 'add', content: raw.slice(1) });
       newLine += 1;
       additions += 1;
@@ -552,6 +613,9 @@ function formatDiffAsRawText(diff: FileDiffItem): string {
   const header = `--- a/${diff.filePath}\n+++ b/${diff.filePath} (${diff.branch}, +${diff.additions} -${diff.deletions})`;
   const body = diff.lines
     .map((line) => {
+      if (line.type === 'context' && line.oldLine === undefined && line.newLine === undefined) {
+        return line.content;
+      }
       const prefix = line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ';
       return `${prefix}${line.content}`;
     })

@@ -527,6 +527,140 @@ test('buildGoalChanges parses real-mode diff prefixes without fabricating add li
   assert.equal(demoChange.diff.lines[1].type, 'add');
 });
 
+test('buildGoalChanges parses real-mode hunk headers and line numbers', () => {
+  const goal = INITIAL_CONVERSATIONS[0];
+  const baseEvidence = INITIAL_EVIDENCE_FILES.find((file) => file.type === '代码Diff');
+  assert.ok(baseEvidence);
+
+  const evidence = {
+    ...baseEvidence,
+    id: 'ev-real-hunk-header',
+    name: 'x.ts',
+    previewContent: '--- a/x.ts\n+++ b/x.ts\n@@ -3,2 +3,2 @@\n line0\n-old\n+new\n',
+    additions: undefined,
+    deletions: undefined,
+  };
+  const changes = buildGoalChanges({
+    goal,
+    tasks: INITIAL_TASKS,
+    evidenceFiles: [evidence],
+    isRealMode: true,
+  });
+  const change = changes.find((item) => item.id === `chg-ev-${evidence.id}`);
+  assert.ok(change?.diff);
+  const lines = change.diff.lines;
+  assert.deepEqual(
+    lines.map((line) => line.type),
+    ['context', 'context', 'del', 'add']
+  );
+  assert.equal(lines[0].oldLine, undefined);
+  assert.equal(lines[0].newLine, undefined);
+  assert.equal(lines[1].content, 'line0');
+  assert.equal(lines[1].oldLine, 3);
+  assert.equal(lines[1].newLine, 3);
+  assert.equal(lines[2].oldLine, 4);
+  assert.equal(lines[2].newLine, undefined);
+  assert.equal(lines[3].oldLine, undefined);
+  assert.equal(lines[3].newLine, 4);
+  assert.equal(change.diff.additions, 1);
+  assert.equal(change.diff.deletions, 1);
+  assert.equal(
+    lines.some((line) => line.content.startsWith('--- ') || line.content.startsWith('+++ ')),
+    false
+  );
+});
+
+test('buildGoalChanges keeps hunk-internal triple-dash lines as deletions', () => {
+  const goal = INITIAL_CONVERSATIONS[0];
+  const baseEvidence = INITIAL_EVIDENCE_FILES.find((file) => file.type === '代码Diff');
+  assert.ok(baseEvidence);
+
+  const evidence = {
+    ...baseEvidence,
+    id: 'ev-real-hunk-dashes',
+    name: 'y.ts',
+    previewContent:
+      'diff --git a/y.ts b/y.ts\nindex 111..222 100644\n--- a/y.ts\n+++ b/y.ts\n@@ -1,1 +1,1 @@\n--- dashes\n+kept\n',
+    additions: undefined,
+    deletions: undefined,
+  };
+  const changes = buildGoalChanges({
+    goal,
+    tasks: INITIAL_TASKS,
+    evidenceFiles: [evidence],
+    isRealMode: true,
+  });
+  const change = changes.find((item) => item.id === `chg-ev-${evidence.id}`);
+  assert.ok(change?.diff);
+  assert.deepEqual(
+    change.diff.lines.map((line) => line.type),
+    ['context', 'del', 'add']
+  );
+  assert.equal(change.diff.lines[1].content, '-- dashes');
+  assert.equal(change.diff.deletions, 1);
+});
+
+test('buildGoalContextData preserves real-mode hunk headers in raw output', () => {
+  const goal = INITIAL_CONVERSATIONS[0];
+  const baseEvidence = INITIAL_EVIDENCE_FILES.find((file) => file.type === '代码Diff');
+  assert.ok(baseEvidence);
+
+  const evidence = {
+    ...baseEvidence,
+    id: 'ev-real-raw-header',
+    name: 'x.ts',
+    previewContent: '--- a/x.ts\n+++ b/x.ts\n@@ -3,2 +3,2 @@\n line0\n-old\n+new\n',
+    additions: undefined,
+    deletions: undefined,
+  };
+  const contextData = buildGoalContextData({
+    goal,
+    project: INITIAL_PROJECTS[0],
+    tasks: INITIAL_TASKS,
+    evidenceFiles: [evidence],
+    runs: INITIAL_RUNS,
+    workflows: INITIAL_WORKFLOWS,
+    executors: INITIAL_EXECUTORS,
+    modelProviders: INITIAL_MODEL_PROVIDERS,
+    activeProviderId: 'codex',
+    selectedModel: 'gpt-5.3-codex',
+    dailyUsedRmb: 12.6,
+    isRealMode: true,
+  });
+  const output = contextData.outputs.find((item) => item.evidenceId === evidence.id);
+  assert.ok(output?.content);
+  assert.ok(output.content.includes('\n@@ -3,2 +3,2 @@\n line0\n-old\n+new'));
+  assert.equal(output.content.includes('  line0'), false);
+  assert.equal((output.content.match(/--- a\//g) || []).length, 1);
+});
+
+test('buildGoalChanges keeps the original demo classification for file-header input', () => {
+  const goal = INITIAL_CONVERSATIONS[0];
+  const baseEvidence = INITIAL_EVIDENCE_FILES.find((file) => file.type === '代码Diff');
+  assert.ok(baseEvidence);
+
+  const evidence = {
+    ...baseEvidence,
+    id: 'ev-demo-header',
+    name: 'x.ts',
+    previewContent: '--- a/x.ts\n+++ b/x.ts\n@@ -3,2 +3,2 @@\n line0\n-old\n+new\n',
+    additions: undefined,
+    deletions: undefined,
+  };
+  const changes = buildGoalChanges({
+    goal,
+    tasks: INITIAL_TASKS,
+    evidenceFiles: [evidence],
+  });
+  const change = changes.find((item) => item.id === `chg-ev-${evidence.id}`);
+  assert.ok(change?.diff);
+  assert.equal(change.diff.lines.length, 7);
+  assert.deepEqual(
+    change.diff.lines.map((line) => line.type),
+    ['context', 'add', 'context', 'context', 'add', 'context', 'context']
+  );
+});
+
 test('buildGoalContextData uses a non-demo fallback for real-mode attachment previews', () => {
   const goalWithAttachment: Conversation = {
     ...INITIAL_CONVERSATIONS[0],

@@ -8,6 +8,7 @@ import { test, expect, type Page } from '@playwright/test';
  * - 一级页面：对话、任务、存证、运行、收件箱、设置
  * - 设置分区：个人资料、偏好设置、键盘快捷键、项目与本地目录、模型来源、
  *   执行者、模型分工与编排、预授权规则、工作树、关于与更新
+ * - 个人资料弹窗：个人资料、安全与凭据、消息提醒
  */
 const TOP_LEVEL_PAGES = [
   { key: 'chat', name: '对话' },
@@ -77,4 +78,18 @@ test('AC-27：real 模式全页面与设置分区无「演示/仿真/模拟」',
     await expect(page.getByTestId(`settings-section-${item.section}`)).toBeVisible();
     await expectNoDemoWords(page, `设置分区「${item.name}」`);
   }
+
+  await page.getByTestId('settings-back-btn').click();
+  await waitForSingleModule(page);
+  await page.getByRole('button', { name: '用户中心与个人设置' }).click();
+  const profileDialog = page.getByRole('dialog');
+  await expect(profileDialog).toBeVisible();
+
+  for (const tab of ['个人资料', '安全与凭据', '消息提醒']) {
+    await profileDialog.getByRole('button', { name: tab }).click();
+    await expectNoDemoWords(page, `个人资料弹窗「${tab}」`);
+  }
+
+  await profileDialog.getByRole('button', { name: '关闭个人主页' }).click();
+  await expect(profileDialog).toHaveCount(0);
 });

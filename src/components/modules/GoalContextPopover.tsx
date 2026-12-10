@@ -96,12 +96,14 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
     runs: s.runs,
     workflows: s.workflows,
   }));
-  const { executors, modelProviders, activeProviderId, selectedModel } = useSettingsStore((s) => ({
-    executors: s.executors,
-    modelProviders: s.modelProviders,
-    activeProviderId: s.activeProviderId,
-    selectedModel: s.selectedModel,
-  }));
+  const { executors, modelProviders, activeProviderId, selectedModel, isRealDataMode } =
+    useSettingsStore((s) => ({
+      executors: s.executors,
+      modelProviders: s.modelProviders,
+      activeProviderId: s.activeProviderId,
+      selectedModel: s.selectedModel,
+      isRealDataMode: s.isRealDataMode,
+    }));
   const dailyUsedRmb = useBudgetStore((s) => s.dailyUsedRmb);
   const { navigateTo, addToast } = useUiStore((s) => ({
     navigateTo: s.navigateTo,
@@ -128,6 +130,7 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
         activeProviderId,
         selectedModel,
         dailyUsedRmb,
+        isRealMode: isRealDataMode,
       }),
     [
       goal,
@@ -141,6 +144,7 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
       activeProviderId,
       selectedModel,
       dailyUsedRmb,
+      isRealDataMode,
     ]
   );
 
