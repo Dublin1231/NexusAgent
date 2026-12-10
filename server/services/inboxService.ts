@@ -333,7 +333,7 @@ export function createInboxService(deps: InboxServiceDeps): InboxService {
       };
     }
     if (
-      row.adapter_id === 'codex-cli' &&
+      (providerToAdapter(row.adapter_id) ?? row.adapter_id) === 'codex-cli' &&
       willExecuteCommand &&
       capabilityStatus.processTreeKill.status !== 'verified'
     ) {

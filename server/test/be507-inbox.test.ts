@@ -521,7 +521,7 @@ test('42230：VR-212 未验证夹具下 Codex 命令类任务拒绝解除/续接
     insertRun(h.db, {
       id: 'run-codex',
       taskId: 'task-run-codex',
-      adapterId: 'codex-cli',
+      adapterId: 'codex',
       status: '已终止',
       outcome: 'interrupted',
       endedAt: iso(10),
