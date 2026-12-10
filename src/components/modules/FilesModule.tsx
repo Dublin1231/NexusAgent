@@ -655,20 +655,23 @@ export const FilesModule: React.FC = () => {
         }
         topBarRight={
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                const unverifiedCount = evidenceFiles.filter((f) => f.status !== '已核验').length;
-                setConfirmDialog({
-                  type: 'delete_files',
-                  title: `批量清理 ${unverifiedCount} 项未锁定存证文件`,
-                });
-              }}
-              className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>批量清理</span>
-            </button>
+            {!isRealDataMode && (
+              <button
+                type="button"
+                data-testid="files-batch-cleanup-btn"
+                onClick={() => {
+                  const unverifiedCount = evidenceFiles.filter((f) => f.status !== '已核验').length;
+                  setConfirmDialog({
+                    type: 'delete_files',
+                    title: `批量清理 ${unverifiedCount} 项未锁定存证文件`,
+                  });
+                }}
+                className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>批量清理</span>
+              </button>
+            )}
 
             <button
               type="button"
