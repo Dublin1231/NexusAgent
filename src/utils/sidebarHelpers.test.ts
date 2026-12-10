@@ -442,6 +442,128 @@ test('buildGoalChanges and buildGoalSubAgents omit fabricated data in real mode'
   assert.equal(demoSubAgents.length, 5);
 });
 
+test('buildGoalChanges parses real-mode diff prefixes without fabricating add lines', () => {
+  const goal = INITIAL_CONVERSATIONS[0];
+  const baseEvidence = INITIAL_EVIDENCE_FILES.find((file) => file.type === '代码Diff');
+  assert.ok(baseEvidence);
+
+  const prefixedEvidence = {
+    ...baseEvidence,
+    id: 'ev-real-prefixed-diff',
+    name: 'real-prefixed-diff.ts',
+    previewContent: '@@ -1,2 +1,2 @@\n line0\n-old\n+new',
+    additions: undefined,
+    deletions: undefined,
+  };
+  const prefixedChanges = buildGoalChanges({
+    goal,
+    tasks: INITIAL_TASKS,
+    evidenceFiles: [prefixedEvidence],
+    isRealMode: true,
+  });
+  const prefixedChange = prefixedChanges.find(
+    (item) => item.id === `chg-ev-${prefixedEvidence.id}`
+  );
+  assert.ok(prefixedChange?.diff);
+  const prefixedLines = prefixedChange.diff.lines;
+  assert.deepEqual(
+    prefixedLines.map((line) => line.type),
+    ['context', 'context', 'del', 'add']
+  );
+  assert.equal(prefixedLines[2].newLine, undefined);
+  assert.equal(prefixedLines[3].oldLine, undefined);
+  assert.equal(prefixedChange.diff.additions, 1);
+  assert.equal(prefixedChange.diff.deletions, 1);
+
+  const rawContextData = buildGoalContextData({
+    goal,
+    project: INITIAL_PROJECTS[0],
+    tasks: INITIAL_TASKS,
+    evidenceFiles: [prefixedEvidence],
+    runs: INITIAL_RUNS,
+    workflows: INITIAL_WORKFLOWS,
+    executors: INITIAL_EXECUTORS,
+    modelProviders: INITIAL_MODEL_PROVIDERS,
+    activeProviderId: 'codex',
+    selectedModel: 'gpt-5.3-codex',
+    dailyUsedRmb: 12.6,
+    isRealMode: true,
+  });
+  const prefixedOutput = rawContextData.outputs.find(
+    (output) => output.evidenceId === prefixedEvidence.id
+  );
+  assert.ok(prefixedOutput?.content?.includes('\n-old\n+new'));
+
+  const plainEvidence = {
+    ...baseEvidence,
+    id: 'ev-real-plain-diff',
+    name: 'real-plain-diff.ts',
+    previewContent: 'alpha\nbeta',
+    additions: undefined,
+    deletions: undefined,
+  };
+  const plainChanges = buildGoalChanges({
+    goal,
+    tasks: INITIAL_TASKS,
+    evidenceFiles: [plainEvidence],
+    isRealMode: true,
+  });
+  const plainChange = plainChanges.find((item) => item.id === `chg-ev-${plainEvidence.id}`);
+  assert.ok(plainChange?.diff);
+  assert.deepEqual(
+    plainChange.diff.lines.map((line) => line.type),
+    ['context', 'context']
+  );
+  assert.equal(plainChange.diff.additions, 0);
+  assert.equal(plainChange.diff.deletions, 0);
+
+  const demoChanges = buildGoalChanges({
+    goal,
+    tasks: INITIAL_TASKS,
+    evidenceFiles: [prefixedEvidence],
+  });
+  const demoChange = demoChanges.find((item) => item.id === `chg-ev-${prefixedEvidence.id}`);
+  assert.ok(demoChange?.diff);
+  assert.equal(demoChange.diff.lines[1].type, 'add');
+});
+
+test('buildGoalContextData uses a non-demo fallback for real-mode attachment previews', () => {
+  const goalWithAttachment: Conversation = {
+    ...INITIAL_CONVERSATIONS[0],
+    id: 'conv-attachment-fallback',
+    messages: [
+      {
+        id: 'msg-attachment-fallback',
+        senderType: 'agent',
+        timestamp: '10:00',
+        content: '',
+        attachments: [{ id: 'att-fallback', title: '无正文交付说明.md', size: '1 KB' }],
+      },
+    ],
+  };
+  const buildData = (isRealMode?: boolean) =>
+    buildGoalContextData({
+      goal: goalWithAttachment,
+      project: INITIAL_PROJECTS[0],
+      tasks: INITIAL_TASKS,
+      evidenceFiles: INITIAL_EVIDENCE_FILES,
+      runs: INITIAL_RUNS,
+      workflows: INITIAL_WORKFLOWS,
+      executors: INITIAL_EXECUTORS,
+      modelProviders: INITIAL_MODEL_PROVIDERS,
+      activeProviderId: 'codex',
+      selectedModel: 'gpt-5.3-codex',
+      dailyUsedRmb: 12.6,
+      isRealMode,
+    });
+  const realOutput = buildData(true).outputs.find((output) => output.id === 'att:att-fallback');
+  const demoOutput = buildData().outputs.find((output) => output.id === 'att:att-fallback');
+
+  assert.ok(realOutput?.content?.includes('（暂无可预览内容）'));
+  assert.equal(realOutput?.content?.includes('（演示内容）'), false);
+  assert.ok(demoOutput?.content?.includes('该文档由当前目标执行过程生成（演示内容）。'));
+});
+
 test('resolveRightPanelLayout covers 8 viewports (1536..700), side-by-side priority, and manual left-list override', () => {
   const viewports = [1536, 1440, 1366, 1280, 1152, 1024, 900, 700];
 

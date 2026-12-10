@@ -299,6 +299,7 @@ export const ChatModule: React.FC = () => {
         activeProviderId,
         selectedModel,
         dailyUsedRmb,
+        isRealMode: isRealDataMode,
       }),
     [
       currentConv,
@@ -312,6 +313,7 @@ export const ChatModule: React.FC = () => {
       activeProviderId,
       selectedModel,
       dailyUsedRmb,
+      isRealDataMode,
     ]
   );
 

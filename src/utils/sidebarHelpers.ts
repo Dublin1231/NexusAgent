@@ -499,20 +499,52 @@ function mapEvidenceTag(file: EvidenceFile): string {
   }
 }
 
-function buildSynthesizedFileDiff(ef: EvidenceFile): FileDiffItem {
+function buildSynthesizedFileDiff(ef: EvidenceFile, isRealMode = false): FileDiffItem {
   const rawLines = (ef.previewContent || '').split('\n');
+  if (!isRealMode) {
+    return {
+      id: `synth-diff-${ef.id}`,
+      branch: ef.branch || 'main',
+      filePath: ef.name,
+      additions: ef.additions ?? Math.max(1, rawLines.length),
+      deletions: ef.deletions ?? 0,
+      lines: rawLines.map((content, idx) => ({
+        oldLine: idx + 1,
+        newLine: idx + 1,
+        type: idx === 0 && content.startsWith('//') ? 'context' : idx % 3 === 1 ? 'add' : 'context',
+        content,
+      })),
+    };
+  }
+
+  const lines: FileDiffItem['lines'] = [];
+  let oldLine = 1;
+  let newLine = 1;
+  let additions = 0;
+  let deletions = 0;
+  for (const raw of rawLines) {
+    if (raw.startsWith('+') && !raw.startsWith('+++')) {
+      lines.push({ oldLine: undefined, newLine, type: 'add', content: raw.slice(1) });
+      newLine += 1;
+      additions += 1;
+    } else if (raw.startsWith('-') && !raw.startsWith('---')) {
+      lines.push({ oldLine, newLine: undefined, type: 'del', content: raw.slice(1) });
+      oldLine += 1;
+      deletions += 1;
+    } else {
+      lines.push({ oldLine, newLine, type: 'context', content: raw });
+      oldLine += 1;
+      newLine += 1;
+    }
+  }
+
   return {
     id: `synth-diff-${ef.id}`,
     branch: ef.branch || 'main',
     filePath: ef.name,
-    additions: ef.additions ?? Math.max(1, rawLines.length),
-    deletions: ef.deletions ?? 0,
-    lines: rawLines.map((content, idx) => ({
-      oldLine: idx + 1,
-      newLine: idx + 1,
-      type: idx === 0 && content.startsWith('//') ? 'context' : idx % 3 === 1 ? 'add' : 'context',
-      content,
-    })),
+    additions: ef.additions ?? additions,
+    deletions: ef.deletions ?? deletions,
+    lines,
   };
 }
 
@@ -571,6 +603,7 @@ export function buildGoalContextData(params: {
   activeProviderId: ModelProviderId;
   selectedModel: string;
   dailyUsedRmb: number;
+  isRealMode?: boolean;
 }): GoalContextData {
   const {
     goal,
@@ -584,6 +617,7 @@ export function buildGoalContextData(params: {
     activeProviderId,
     selectedModel,
     dailyUsedRmb,
+    isRealMode = false,
   } = params;
 
   // 1. 进度
@@ -663,7 +697,7 @@ export function buildGoalContextData(params: {
         ef.type === '代码Diff'
           ? allMessageDiffs.find(
               (d) => d.filePath.includes(ef.name) || ef.name.includes(d.filePath)
-            ) || buildSynthesizedFileDiff(ef)
+            ) || buildSynthesizedFileDiff(ef, isRealMode)
           : undefined;
 
       outputs.push({
@@ -713,7 +747,10 @@ export function buildGoalContextData(params: {
           fileSize: att.size,
           content:
             fallbackEv?.previewContent ||
-            `# ${att.title}\n\n${msg.content || '该文档由当前目标执行过程生成（演示内容）。'}`,
+            `# ${att.title}\n\n${
+              msg.content ||
+              (isRealMode ? '（暂无可预览内容）' : '该文档由当前目标执行过程生成（演示内容）。')
+            }`,
           isMarkdown,
           isNonPreviewable: isArchive,
         });
@@ -1121,7 +1158,7 @@ export function buildGoalChanges(params: {
       isRealMode || ef.name.includes('/') ? ef.name : `src/components/modules/${ef.name}`;
     if (seenPaths.has(filePath)) continue;
     seenPaths.add(filePath);
-    const diff = buildSynthesizedFileDiff({ ...ef, name: filePath });
+    const diff = buildSynthesizedFileDiff({ ...ef, name: filePath }, isRealMode);
     result.push({
       id: `chg-ev-${ef.id}`,
       filePath,
