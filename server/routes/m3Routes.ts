@@ -8,6 +8,13 @@ import type { EvidenceService } from '../services/evidenceService';
 import { runIdempotent } from '../services/idempotency';
 import type { Dispatcher } from '../orchestrator/dispatcher';
 import type { RunService } from '../services/runService';
+import {
+  RUN_QUERY_STATUSES,
+  RUN_STEP_KINDS,
+  RUN_STEP_STATUSES,
+  createRunQueryService,
+  type RunQueryStatus,
+} from '../services/runQueryService';
 import type { SettingsService } from '../services/settingsService';
 import type { UsageService } from '../services/usageService';
 import { Checker, body, queryStr, readExpectedVersion, readPageQuery } from '../validation';
@@ -24,6 +31,43 @@ const EVIDENCE_STATUSES = ['已核验', '待归档', '存证中', '存证缺失'
 const VERIFY_TARGETS = ['已核验', '待归档', '驳回'] as const;
 const PERMISSIONS: readonly ExecutorConfig['permission'][] = ['只读', '可写', '需审批'];
 
+function readInteger(raw: unknown, field: string, min: number, max: number, fallback?: number): number {
+  if (raw === undefined && fallback !== undefined) return fallback;
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!/^\d+$/.test(text)) {
+    throw validationFailed([{ field, rule: `int:${min}..${max}`, message: `${field} 必须是 ${min}..${max} 的整数` }]);
+  }
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw validationFailed([{ field, rule: `int:${min}..${max}`, message: `${field} 必须是 ${min}..${max} 的整数` }]);
+  }
+  return value;
+}
+
+function readRunStatuses(req: express.Request): RunQueryStatus[] | undefined {
+  const raw = (req.query as Record<string, unknown>).status;
+  if (raw === undefined) return undefined;
+  const rawValues = Array.isArray(raw) ? raw : [raw];
+  if (rawValues.some((value) => typeof value !== 'string')) {
+    throw validationFailed([
+      { field: 'status', rule: `enum:${RUN_QUERY_STATUSES.join('|')}`, message: 'status 必须是运行状态，可逗号分隔或重复传参' },
+    ]);
+  }
+  const statuses = (rawValues as string[])
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (
+    statuses.length === 0 ||
+    statuses.some((value) => !(RUN_QUERY_STATUSES as readonly string[]).includes(value))
+  ) {
+    throw validationFailed([
+      { field: 'status', rule: `enum:${RUN_QUERY_STATUSES.join('|')}`, message: 'status 必须是运行状态，可逗号分隔或重复传参' },
+    ]);
+  }
+  return [...new Set(statuses)] as RunQueryStatus[];
+}
+
 export interface M3Deps {
   db: SqlDatabase;
   evidence: EvidenceService;
@@ -39,6 +83,7 @@ export interface M3Deps {
 /** 存证 / 执行者 / 模型来源 / 预算 / 运行（Fake）接口；校验只在路由入口做一次 */
 export function createM3Router(d: M3Deps): express.Router {
   const r = express.Router();
+  const runQueries = createRunQueryService({ db: d.db, dispatcher: d.dispatcher });
   const idemKey = (req: express.Request) => req.get('idempotency-key') ?? undefined;
 
   // ---------------- evidence ----------------
@@ -219,16 +264,64 @@ export function createM3Router(d: M3Deps): express.Router {
   );
 
   // ---------------- runs（仅 Fake 适配器） ----------------
-  r.get('/api/v1/runs', handle((req) => d.runs.list({ taskId: queryStr(req, 'taskId') })));
+  r.get(
+    '/api/v1/runs',
+    handle((req) => {
+      const c = new Checker(req.query as Record<string, unknown>);
+      const taskId = c.str('taskId', { pattern: ID_PATTERN });
+      const goalId = c.str('goalId', { pattern: ID_PATTERN });
+      const adapterId = c.str('adapterId', { max: 80 });
+      const executorId = c.str('executorId', { max: 80 });
+      const statuses = readRunStatuses(req);
+      c.done();
+      const page = readPageQuery(
+        req,
+        { queuedAt: 'r.queued_at', startedAt: 'r.started_at', endedAt: 'r.ended_at' },
+        'queuedAt'
+      );
+      return runQueries.list(
+        { taskId, goalId, adapterId, executorId, statuses },
+        {
+          page: page.page,
+          pageSize: page.pageSize,
+          order: page.order,
+          sortColumn: page.sortColumn as 'r.queued_at' | 'r.started_at' | 'r.ended_at',
+        }
+      );
+    })
+  );
   r.get('/api/v1/runs/:id', handle((req) => ({ ...d.runs.get(req.params.id), ...d.runs.events(req.params.id) })));
+  r.get(
+    '/api/v1/runs/:id/steps',
+    handle((req) => {
+      const c = new Checker(req.query as Record<string, unknown>);
+      const kind = c.oneOf('kind', RUN_STEP_KINDS);
+      const status = c.oneOf('status', RUN_STEP_STATUSES);
+      const q = c.str('q', { max: 200 });
+      const afterSeq = readInteger((req.query as Record<string, unknown>).afterSeq, 'afterSeq', 0, Number.MAX_SAFE_INTEGER, 0);
+      const limit = readInteger((req.query as Record<string, unknown>).limit, 'limit', 1, 500, 100);
+      c.done();
+      return runQueries.steps(req.params.id, { afterSeq, limit, q, kind, status });
+    })
+  );
   r.get(
     '/api/v1/runs/:id/logs',
     handle((req) => {
-      const raw = queryStr(req, 'afterSeq');
-      if (raw !== undefined && !/^\d+$/.test(raw)) {
-        throw validationFailed([{ field: 'afterSeq', rule: 'int>=0', message: 'afterSeq 必须是非负整数' }]);
-      }
-      return d.runs.logs(req.params.id, raw === undefined ? 0 : Number(raw));
+      const afterSeq = readInteger(
+        (req.query as Record<string, unknown>).afterSeq,
+        'afterSeq',
+        0,
+        Number.MAX_SAFE_INTEGER,
+        0
+      );
+      return d.runs.logs(req.params.id, afterSeq);
+    })
+  );
+  r.get(
+    '/api/v1/runs/:id/events/:seq',
+    handle((req) => {
+      const sequence = readInteger(req.params.seq, 'seq', 1, Number.MAX_SAFE_INTEGER);
+      return runQueries.event(req.params.id, sequence);
     })
   );
   r.post(
