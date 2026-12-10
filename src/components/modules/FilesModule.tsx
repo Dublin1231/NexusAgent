@@ -406,25 +406,31 @@ export const FilesModule: React.FC = () => {
   const handleVerifyLock = useCallback(
     (file: EvidenceFile) => {
       verifyEvidence(file.id, '已核验', undefined, true);
-      addToast('已锁定（演示数据）', `${file.name} 已完成本地演示核验锁定`);
+      if (!isRealDataMode) {
+        addToast('已锁定（演示数据）', `${file.name} 已完成本地演示核验锁定`);
+      }
     },
-    [verifyEvidence, addToast]
+    [verifyEvidence, addToast, isRealDataMode]
   );
 
   const handleSupplementEvidence = useCallback(
     (file: EvidenceFile) => {
       verifyEvidence(file.id, '待归档', '已补登执行日志凭据，待最终核验锁定', true);
-      addToast('已补登存证（演示数据）', `${file.name} 状态已更新为待归档`);
+      if (!isRealDataMode) {
+        addToast('已补登存证（演示数据）', `${file.name} 状态已更新为待归档`);
+      }
     },
-    [verifyEvidence, addToast]
+    [verifyEvidence, addToast, isRealDataMode]
   );
 
   const handleArchiveEvidence = useCallback(
     (file: EvidenceFile) => {
       verifyEvidence(file.id, '已核验', '已归档至工作区存证库', true);
-      addToast('已归档（演示数据）', file.name);
+      if (!isRealDataMode) {
+        addToast('已归档（演示数据）', file.name);
+      }
     },
-    [verifyEvidence, addToast]
+    [verifyEvidence, addToast, isRealDataMode]
   );
 
   const handleConfirmDelete = useCallback(
