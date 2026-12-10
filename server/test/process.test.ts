@@ -21,7 +21,11 @@ import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../proces
 import {
   collectProcessTreePids,
   isPidAlive,
+  isParentChainBroken,
   listWindowsProcesses,
+  matchProcessIdentities,
+  type ProcessIdentity,
+  type ProcessSnapshot,
 } from '../process/windowsProcess';
 import { removeTempDirWithRetry } from './helpers';
 
@@ -83,9 +87,49 @@ function readLoggedPids(file: string): number[] {
     .filter((pid) => Number.isInteger(pid) && pid > 0);
 }
 
-async function assertAllDead(pids: number[]): Promise<void> {
-  await waitFor(() => pids.every((pid) => !isPidAlive(pid)), 15_000, `进程退出：${pids.join(',')}`);
-  function printCimDiag(rows: ReturnType<typeof listWindowsProcesses>): void {
+function toIdentity(row: ProcessSnapshot): ProcessIdentity {
+  return { pid: row.pid, createdAt: row.createdAt };
+}
+
+function uniqueIdentities(identities: ProcessIdentity[]): ProcessIdentity[] {
+  const seen = new Set<string>();
+  return identities.filter((identity) => {
+    const key = `${identity.pid}:${identity.createdAt}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function selectIdentities(rows: ProcessSnapshot[], pids: Iterable<number>): ProcessIdentity[] {
+  const wanted = new Set(pids);
+  return rows.filter((row) => wanted.has(row.pid)).map(toIdentity);
+}
+
+function readIdentities(pids: number[]): ProcessIdentity[] {
+  const identities = selectIdentities(listWindowsProcesses(), pids);
+  assert.equal(
+    new Set(identities.map((identity) => identity.pid)).size,
+    new Set(pids).size,
+    `应读取全部进程身份：${pids.join(',')}`
+  );
+  return identities;
+}
+
+interface IdentityWaitResult {
+  alive: ProcessSnapshot[];
+  reused: { expected: ProcessIdentity; actual: ProcessSnapshot }[];
+}
+
+async function waitForIdentitiesDead(expected: ProcessIdentity[]): Promise<IdentityWaitResult> {
+  const identities = uniqueIdentities(expected);
+  const pids = [...new Set(identities.map((identity) => identity.pid))];
+  const fastDeadline = Date.now() + 15_000;
+  while (Date.now() < fastDeadline && !pids.every((pid) => !isPidAlive(pid))) {
+    await sleep(50);
+  }
+
+  function printCimDiag(rows: ProcessSnapshot[]): void {
     for (const row of rows) {
       console.log(
         `[CIM-DIAG] pid=${row.pid} ppid=${row.ppid} name=${row.name} createdAt=${row.createdAt} commandLine=${row.commandLine}`
@@ -93,21 +137,36 @@ async function assertAllDead(pids: number[]): Promise<void> {
     }
   }
 
-  const deadline = Date.now() + 3_000;
-  let aliveRows: ReturnType<typeof listWindowsProcesses> = [];
-  while (true) {
-    aliveRows = listWindowsProcesses().filter((row) => pids.includes(row.pid));
-    if (aliveRows.length === 0) {
-      console.log(`[CIM] 残留查询 pids=${JSON.stringify(pids)} -> []`);
-      return;
+  function printReused(reused: IdentityWaitResult['reused']): void {
+    for (const item of reused) {
+      console.log(
+        `[CIM-DIAG] reused pid=${item.expected.pid} expectedCreatedAt=${item.expected.createdAt} actualCreatedAt=${item.actual.createdAt} name=${item.actual.name}`
+      );
     }
-    printCimDiag(aliveRows);
+  }
+
+  const deadline = Date.now() + 3_000;
+  let alive: ProcessSnapshot[] = [];
+  let reused: IdentityWaitResult['reused'] = [];
+  while (true) {
+    const snapshot = listWindowsProcesses();
+    ({ alive, reused } = matchProcessIdentities(identities, snapshot));
+    if (alive.length === 0) break;
+    printCimDiag(alive);
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
     await sleep(Math.min(200, remaining));
   }
-  printCimDiag(aliveRows);
-  assert.deepEqual(aliveRows.map((row) => row.pid), []);
+  printReused(reused);
+  if (alive.length === 0) {
+    console.log(`[CIM] 残留查询 pids=${JSON.stringify(pids)} -> []`);
+  }
+  return { alive, reused };
+}
+
+async function assertAllDead(expected: ProcessIdentity[], message?: string): Promise<void> {
+  const result = await waitForIdentitiesDead(expected);
+  assert.deepEqual(result.alive.map((row) => row.pid), [], message);
 }
 
 function writeFakeExe(file: string): void {
@@ -171,20 +230,51 @@ test('P2 强杀后 0 残留（Windows，含 PPID 断链孙进程）', async (t) 
     const pids = readLoggedPids(pidLog);
     await sleep(400);
 
-    const rows = listWindowsProcesses().filter((row) => pids.includes(row.pid));
+    const snapshot = listWindowsProcesses();
+    const rows = snapshot.filter((row) => pids.includes(row.pid));
     const brokenChain = rows.filter(
-      (row) => !pids.includes(row.ppid) && row.ppid !== 0 && !isPidAlive(row.ppid)
+      (row) => !pids.includes(row.ppid) && isParentChainBroken(row, snapshot)
     );
     assert.equal(brokenChain.length, 1, '应存在 1 个 PPID 已断链的孤儿子进程');
     assert.ok(pids.includes(brokenChain[0].pid));
 
+    const treePids = collectProcessTreePids(agent.pid);
+    const preKillSnapshot = listWindowsProcesses();
+    const expectedIdentities = uniqueIdentities(
+      selectIdentities(preKillSnapshot, [...pids, ...treePids])
+    );
+    assert.equal(
+      new Set(selectIdentities(preKillSnapshot, pids).map((identity) => identity.pid)).size,
+      new Set(pids).size,
+      `应读取全部 pidLog 进程身份：${pids.join(',')}`
+    );
+    const rootIdentity = expectedIdentities.find((identity) => identity.pid === agent.pid);
+    assert.ok(rootIdentity, `应读取根进程 ${agent.pid} 的 createdAt`);
+
     await agent.forceKill();
     await agent.exited;
-    await assertAllDead(pids);
+    const result = await waitForIdentitiesDead(expectedIdentities);
+    if (
+      result.alive.some(
+        (row) => row.pid === rootIdentity.pid && row.createdAt === rootIdentity.createdAt
+      )
+    ) {
+      const subtreePids = collectProcessTreePids(rootIdentity.pid);
+      const subtreeSnapshot = listWindowsProcesses();
+      const subtreeAlive = matchProcessIdentities(
+        selectIdentities(subtreeSnapshot, subtreePids),
+        subtreeSnapshot
+      ).alive;
+      assert.deepEqual(
+        subtreeAlive.map((row) => row.pid),
+        [],
+        `根 pid=${rootIdentity.pid} createdAt=${rootIdentity.createdAt} 仍在，子树应无残留`
+      );
+    }
     assert.deepEqual(
-      collectProcessTreePids(agent.pid).filter(isPidAlive),
+      result.alive.map((row) => row.pid),
       [],
-      `按 ${agent.pid} 递归应无残余`
+      `根 pid=${agent.pid} createdAt=${rootIdentity.createdAt} 强杀后身份应全部退出`
     );
   });
 });
@@ -230,6 +320,7 @@ test('P3b 优雅停止：回调无效时 grace 后强杀，confirm 内全部退�
     });
     await waitFor(() => readLoggedPids(pidLog).length >= 4, 15_000, '4 个测试进程启动');
     const pids = readLoggedPids(pidLog);
+    const identities = readIdentities(pids);
 
     const startedAt = Date.now();
     const result = await agent.stop({
@@ -240,7 +331,7 @@ test('P3b 优雅停止：回调无效时 grace 后强杀，confirm 内全部退�
 
     assert.equal(result.forced, true);
     assert.ok(Date.now() - startedAt >= 300, '应至少等待 grace 时长后才强杀');
-    await assertAllDead(pids);
+    await assertAllDead(identities);
   });
 });
 
@@ -285,9 +376,10 @@ test('P4 后端父进程消失：procguard 关闭 Job，整棵树 0 残留', asy
 
       await waitFor(() => readLoggedPids(pidLog).length >= 4, 15_000, '4 个测试进程启动');
       const pids = readLoggedPids(pidLog);
+      const identities = readIdentities(pids);
 
       process.kill(info.hostPid);
-      await assertAllDead(pids);
+      await assertAllDead(identities);
     } finally {
       if (host.exitCode === null) {
         process.kill(host.pid!);
@@ -463,12 +555,13 @@ test('P8 Reconcile：pid + 哈希匹配结束整棵树；哈希不匹配只清�
     });
     await waitFor(() => readLoggedPids(logA).length >= 4, 15_000, '匹配用例 4 个进程启动');
     const pidsA = readLoggedPids(logA);
+    const identitiesA = readIdentities(pidsA);
 
     const resultsA = await reconcilePidRecords({ dataDir: dir, confirmMs: 10_000 });
     assert.equal(resultsA.length, 1);
     assert.equal(resultsA[0].action, 'killed');
     assert.equal(fs.existsSync(pidFilePath(dir, 'run_p8_match')), false);
-    await assertAllDead(pidsA);
+    await assertAllDead(identitiesA);
 
     const logB = path.join(dir, 'pids-b.log');
     const agentB = await spawnTracked(manager, {
@@ -479,6 +572,7 @@ test('P8 Reconcile：pid + 哈希匹配结束整棵树；哈希不匹配只清�
     });
     await waitFor(() => readLoggedPids(logB).length >= 4, 15_000, '不匹配用例 4 个进程启动');
     const pidsB = readLoggedPids(logB);
+    const identitiesB = readIdentities(pidsB);
 
     const recordFile = pidFilePath(dir, 'run_p8_mismatch');
     const record = JSON.parse(fs.readFileSync(recordFile, 'utf8')) as { commandHash: string };
@@ -493,7 +587,7 @@ test('P8 Reconcile：pid + 哈希匹配结束整棵树；哈希不匹配只清�
 
     await agentB.forceKill();
     await agentB.exited;
-    await assertAllDead(pidsB);
+    await assertAllDead(identitiesB);
   });
 });
 

@@ -631,7 +631,10 @@ export const DirectThreadSidebar: React.FC<DirectThreadSidebarProps> = ({
       </div>
 
       {/* Grouped by Project -> Goals (expandable only when goal has >=2 tasks) */}
-      <div className="flex-1 overflow-y-auto px-2 pb-4 space-y-3">
+      <div
+        data-testid="sidebar-project-groups"
+        className="flex-1 overflow-y-auto px-2 pb-4 space-y-3"
+      >
         <div className="px-2 py-0.5 flex items-center justify-between text-[11.5px] font-medium text-[var(--color-text-muted)]">
           <span>按项目分组</span>
           {hiddenProjectCount > 0 && (
@@ -649,7 +652,7 @@ export const DirectThreadSidebar: React.FC<DirectThreadSidebarProps> = ({
           {visibleProjectGroups.map(({ project, goals }) => {
             const expanded = isProjectExpanded(project.id);
             return (
-              <div key={project.id}>
+              <div key={project.id} data-testid="sidebar-project-group">
                 <button
                   type="button"
                   onClick={() =>
