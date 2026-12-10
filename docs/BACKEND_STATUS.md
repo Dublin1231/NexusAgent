@@ -611,11 +611,12 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 
 | 项 | 结果 |
 | :--- | :--- |
-| 合入方式 | `merge/be-333-fe-09-fe-10` 以 `--ff-only` 合入 main，HEAD `2891264`；三个源分支 `feat/be-dispatch-branch-queue-sse` @ `7cead70`、`feat/fe-09-workflow-preview` @ `5a1b4ce`、`feat/fe-10-real-hide` @ `8d598de`；BE-333b 随后以 `merge/be-333b` 快进合入 main `1cdbef1`；BE-310c（分支 `feat/be-310b-job-members`，历史上误称 310b）随后以 `merge/be-310b` 合入 main `4ab766c`；VR-212 脚本随后以 `merge/vr212-product-procguard` 合入 main `7d725b7` |
+| 合入方式 | `merge/be-333-fe-09-fe-10` 以 `--ff-only` 合入 main，HEAD `2891264`；三个源分支 `feat/be-dispatch-branch-queue-sse` @ `7cead70`、`feat/fe-09-workflow-preview` @ `5a1b4ce`、`feat/fe-10-real-hide` @ `8d598de`；BE-333b 随后以 `merge/be-333b` 快进合入 main `1cdbef1`；BE-310c（分支 `feat/be-310b-job-members`，历史上误称 310b）随后以 `merge/be-310b` 合入 main `4ab766c`；VR-212 脚本随后以 `merge/vr212-product-procguard` 合入 main `7d725b7`；S1 随后以 `merge/s1-codex-gate` 合入 main `1d95fc1` |
 | BE-333a | ✅ 已完成（`7cead70`）：`DispatchResult` / `DispatchRunItem.branch`（string \| null）；`run.queued` / `run.updated` payload 带 `queuePosition`；`run.started` payload 带 `branch`；SlotService 五种队列变化（入队、放行、cancel、promote、超时移除）都有回调。333b ✅ 已完成（`1cdbef1`）：按 OQ-07 维持「事件只通知、不带业务数据」，`RunDto` 增加 queuePosition/branch 计算字段，bootstrap 返回活跃 runs，requeue 补发 `run.queued`，前端 `STREAM_EVENT_TYPES` 加 `run.updated` |
 | FE-09 | ✅ 已完成（`a6facf1`、`5a1b4ce`）：real 模式预览横幅、禁用单步调试与试运行入口、去除“仿真”文案、编排页 AC-27；`?dev=1` 例外：real + `?dev=1` 下运行入口仍可用 |
 | FE-10 | 10a ✅ 已完成（`8d598de`）：real 模式隐藏 Gemini 兜底、侧边聊天、仿真入口、暂停/继续、设置里无关分区，资料页演示统计、存证「演示」角标、开发者开关不再显示，短文案替换完成；走查 H4：基线 5 处（AuthModal:904、SpaceAndCodexModals:515、AgentsModule:1623/1714、SettingsModule:2299），4 处已改成短说法，SettingsModule:2303 保留；派发卡（RouterDispatchCard）当前没有这句完整口径，随 FE-03 S-10 摘要行处理；10b 未开始：real 模式交互 toast 与菜单/弹窗仍含「演示」（`DirectThreadComponents:1424/1581`、`FilesModule:409/417/425`、`GoalOutputPanel:541/545/549`、`RightPanelTabViews:627`、`EvidencePanelViews:1318`） |
-| 验证 | `npm ci`、`npm run lint`、`npm test` 通过（506 tests / 499 pass / 0 fail / 7 skipped，默认驱动与 node:sqlite 两种驱动结果相同）；build、e2e（16 tests / 13 passed / 3 skipped）、procguard（17 tests / 0 failed）、doctor、dev:fake（首页、`/api/health`、`/api/v1/bootstrap` 均 200，`runs` 为数组）均已复验 |
+| S1 | 部分解除（`1d95fc1`）：Codex `processTreeKill = verified`，只读 + 命令任务放开；可写 / 需审批仍返回 `42230`（缺 `worktreeCompatible`，待 VR-210 托管 unelevated 验证）；预算文件改到 `%LOCALAPPDATA%` 且缺失时 fail-closed；脚本输出改为独立证据文件 |
+| 验证 | `npm ci`、`npm run lint`、`npm test` 通过（507 tests / 500 pass / 0 fail / 7 skipped，默认驱动与 node:sqlite 两种驱动结果相同）；build、e2e（16 tests / 13 passed / 3 skipped）、procguard（17 tests / 0 failed）、doctor、dev:fake（首页、`/api/health`、`/api/v1/bootstrap` 均 200，`runs` 为数组）均已复验 |
 
 **遗留（非阻断）**
 
@@ -624,9 +625,15 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - FE-10 10b：real 模式交互 toast / 菜单 / 弹窗仍含「演示」文案（位置见上表）；同类还有 `evidenceStore:157` 的删除 toast。需统一改文案，并补「demo 与 `?dev=1` 下仍可见」的自动化回归。
 - AC-27 的页面文字扫描已覆盖一级页面与设置分区，但不覆盖点击后才出现的 toast / 菜单 / 弹窗；10b 完成后应补交互层扫描。
 - `npm ci` 仍报告 3 个依赖漏洞（1 moderate / 1 high / 1 critical），既有依赖未处理。
-- VR-212 预算状态文件在 `%TEMP%\nexus-p2b\call-budget.json`：删掉等于重置，文件缺失时 `readCallBudget()` 默认返回 `{used:0, limit:8}`（闸门形同虚设）。以后改到 `%LOCALAPPDATA%`，并在文件缺失时 fail-closed。
+- ~~VR-212 预算状态文件在 `%TEMP%\nexus-p2b\call-budget.json`：删掉等于重置，文件缺失时 `readCallBudget()` 默认返回 `{used:0, limit:8}`（闸门形同虚设）。~~ 已在 S1（`1d95fc1`）改到 `%LOCALAPPDATA%\nexus-p2b\call-budget.json`，缺失时 fail-closed。
 - `post_kill_15s` 实际是 15 秒窗口内的轮询，残留清零就提前返回（本次 `elapsedMs=614`），字段名容易误读成「等满 15 秒」。
-- `scripts/p2/p2b-vr212-procguard.mjs:921` 仍把输出写到 `server/agents/codex/fixtures/p2b-vr212-codex.jsonl`；再跑一次会覆盖 `codexProtocol.test.ts` 依赖的非协议样本，要改成新证据文件名。
-- `server/agents/capabilities.json` 里 codex 的 `processTreeKill` 仍是 `unverified`，note 里「下一轮预算 1 次复测」已过时；S1 门禁放行要等产品决策后再改。
-- `processManager.ts:61` 的注释仍写 BE-310b，脚本头部用法注释仍是旧 `CREATE_SUSPENDED` 说法。
+- ~~`scripts/p2/p2b-vr212-procguard.mjs:921` 仍把输出写到 `server/agents/codex/fixtures/p2b-vr212-codex.jsonl`；再跑一次会覆盖 `codexProtocol.test.ts` 依赖的非协议样本，要改成新证据文件名。~~ 已在 S1（`1d95fc1`）改为 `p2b-vr212-codex.product-procguard.jsonl`。
+- ~~`server/agents/capabilities.json` 里 codex 的 `processTreeKill` 仍是 `unverified`，note 里「下一轮预算 1 次复测」已过时；S1 门禁放行要等产品决策后再改。~~ 已在 S1（`1d95fc1`）改为 `verified`；`generatedAt` 仍未更新（见下）。
+- ~~`processManager.ts:61` 的注释仍写 BE-310b，脚本头部用法注释仍是旧 `CREATE_SUSPENDED` 说法。~~ 已在 S1（`1d95fc1`）修正。
 - Claude 没有用产品宿主（`nexus-procguard.exe`）复测，`processTreeKill` 的 caveat 仍在。
+- `LOCALAPPDATA` 未设置时预算文件会退回 `%TEMP%`，以后改为直接 fail-closed。
+- 重新批预算的办法：产品负责人在 `%LOCALAPPDATA%\nexus-p2b\call-budget.json` 手工写入新的 limit，必须使用无 BOM 的 UTF-8；带 BOM 会让 `JSON.parse` 失败。
+- vr210、vr211 脚本也读新的预算路径，同样按 8/8 被拦（预期行为）。
+- `server/process/errors.ts` 的 `processTreeKill=unverified` 字面量命名容易误导；预算 fail-closed 没有单测；`capabilities.json` 的 `generatedAt` 没更新。
+- `GET /api/v1/agents` 在 real 模式未实现（`40400`），能力查询走 `/api/v1/agents/:id/capabilities`。
+- P2 在 `merge-s1` 默认驱动第一轮失败，失败点在强杀之后的 `assertAllDead`（PID 31720 被 CIM 查到，`isPidAlive` 判为已退出），和前两次强杀前的夹具抖动不是同一种失败；整轮重跑通过；建议补充残留进程的身份诊断信息，以便区分 PID 复用和真实残留。

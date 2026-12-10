@@ -642,7 +642,8 @@ node scripts/p2/p2b-vr212-procguard.mjs --agent codex
   - 产品约束成立：**Agent 进程必须一出生就在 Job 里**（`CREATE_SUSPENDED` 或 `PROC_THREAD_ATTRIBUTE_JOB_LIST`），**不能用 adopt**。先 spawn 后接管的竞态窗口会漏掉已派生的子进程。
   - Claude `processTreeKill` 标为 `verified (caveat: 子进程归属未经 Job 查询确认)`（零调用 `dry-run` 与 `bash.exe` 夹具已由 `QueryInformationJobObject`/`IsProcessInJob` 验证断链子进程仍在 Job 内且 `LimitFlags=0x2000` 无 breakaway，但 VR-212 Claude 当次实跑未做运行时 Job 查询）。
   - Codex `processTreeKill` 按新口径保持 `unverified`：VR-205 的 `taskkill /T /F` 路径曾通过，但产品已改为必须 Job 内出生；真实 Codex 会话因网关断流未跑到 `npm test`。
-  - 在 Codex Job 路径（VR-212）复测通过前，Dispatcher 暂停向 Codex 派发**所有会执行命令的任务**（不只是可写任务；返回 `42230`）。2026-12-09 产品宿主复测已通过；P2b 预算已用完（8/8），再做真实调用需产品负责人重新批预算；S1 门禁解除待产品决策（`capabilities.json` 仍为 `unverified`，代码仍 fail-closed）。Claude 不受影响。
+  - 在 Codex Job 路径（VR-212）复测通过前，Dispatcher 暂停向 Codex 派发**所有会执行命令的任务**（不只是可写任务；返回 `42230`）。2026-12-09 产品宿主复测已通过；P2b 预算已用完（8/8），再做真实调用需产品负责人重新批预算；S1 门禁解除待产品决策（`capabilities.json` 仍为 `unverified`，代码仍 fail-closed）。（历史记录；2026-12-09 已更新为 S1 部分解除，见下条。）Claude 不受影响。
+  - **2026-12-09 更新（S1 部分解除，`1d95fc1`）**：Codex 只读 + 命令任务已放开；可写 / 需审批仍返回 `42230`，待 VR-210 托管 unelevated 验证 `worktreeCompatible`。
 
 ---
 
