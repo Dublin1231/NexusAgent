@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { localProjectApi, FsDirectoryEntry } from '../../services/apiClient';
-import { useGoalsStore } from '../../stores';
+import { useGoalsStore, useSettingsStore } from '../../stores';
 import { ErrorCard } from '../common/StateViews';
 import { isWindowsPlatform } from '../../utils/workbenchHelpers';
 
@@ -29,11 +29,12 @@ export const LocalFolderModal: React.FC<LocalFolderModalProps> = ({
   const isWin = isWindowsPlatform();
   const resolvedInitialPath = initialPath ?? (isWin ? 'H:\\项目' : '/Users/alex/Projects');
   const openLocalProject = useGoalsStore((s) => s.openLocalProject);
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const [currentPath, setCurrentPath] = useState(resolvedInitialPath);
   const [pathInput, setPathInput] = useState(resolvedInitialPath);
   const [parentPath, setParentPath] = useState<string | null>(null);
   const [entries, setEntries] = useState<FsDirectoryEntry[]>([]);
-  const [isDemoData, setIsDemoData] = useState(true);
+  const [isDemoData, setIsDemoData] = useState(!isRealDataMode);
   const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [opening, setOpening] = useState(false);
@@ -117,7 +118,7 @@ export const LocalFolderModal: React.FC<LocalFolderModalProps> = ({
             <h2 className="text-[15px] font-semibold text-[var(--color-text)]">
               选择本地文件夹
             </h2>
-            {isDemoData && (
+            {isDemoData && !isRealDataMode && (
               <span
                 data-testid="local-folder-demo-badge"
                 className="px-1.5 py-0.5 rounded-[4px] bg-[var(--color-surface-muted)] text-[10.5px] font-medium text-[var(--color-text-secondary)]"

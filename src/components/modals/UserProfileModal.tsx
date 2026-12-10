@@ -71,6 +71,7 @@ export const UserProfileModal: React.FC = () => {
   }));
   const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
   const setActiveSettingsTab = useSettingsStore((s) => s.setActiveSettingsTab);
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
 
   const [activeTab, setActiveTab] = useState<'profile' | 'credentials' | 'notifications'>('profile');
   const [isAvatarPickerOpen, setIsAvatarPickerOpen] = useState(false);
@@ -113,6 +114,7 @@ export const UserProfileModal: React.FC = () => {
   };
 
   const handleCopyKey = () => {
+    if (isRealDataMode) return;
     navigator.clipboard?.writeText(demoApiKeyMasked);
     setCopiedKey(true);
     addToast('已复制脱敏演示标识', `${demoApiKeyMasked}（仅演示占位，非真实密钥）`);
@@ -509,26 +511,30 @@ export const UserProfileModal: React.FC = () => {
                     <KeyRound className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
                     <span>开发者 API 访问令牌</span>
                   </div>
-                  <span className="text-[11px] text-[var(--color-success)] font-medium px-2 py-0.5 bg-[var(--color-success-bg)] rounded-full">
-                    有效
-                  </span>
+                  {!isRealDataMode && (
+                    <span className="text-[11px] text-[var(--color-success)] font-medium px-2 py-0.5 bg-[var(--color-success-bg)] rounded-full">
+                      有效
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <code className="flex-1 px-3 py-1.5 rounded-[8px] bg-[var(--color-surface)] shadow-[inset_0_0_0_1px_var(--color-border)] font-mono text-[12.5px] text-[var(--color-text)] truncate">
-                    {demoApiKeyMasked}
+                    {isRealDataMode ? '未接入' : demoApiKeyMasked}
                   </code>
-                  <button
-                    type="button"
-                    onClick={handleCopyKey}
-                    className="h-8 px-3 rounded-[8px] bg-[var(--color-surface-muted)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                  >
-                    {copiedKey ? (
-                      <Check className="w-3.5 h-3.5 text-[var(--color-success)]" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
-                    )}
-                    <span>{copiedKey ? '已复制' : '复制'}</span>
-                  </button>
+                  {!isRealDataMode && (
+                    <button
+                      type="button"
+                      onClick={handleCopyKey}
+                      className="h-8 px-3 rounded-[8px] bg-[var(--color-surface-muted)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                    >
+                      {copiedKey ? (
+                        <Check className="w-3.5 h-3.5 text-[var(--color-success)]" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
+                      )}
+                      <span>{copiedKey ? '已复制' : '复制'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -563,7 +569,9 @@ export const UserProfileModal: React.FC = () => {
                       Codex 沙箱授权工作站
                     </div>
                     <div className="text-[12px] text-[var(--color-text-secondary)] mt-0.5">
-                      本地演示工作站 · 仅前端会话（无真实证书指纹）
+                      {isRealDataMode
+                        ? '未接入'
+                        : '本地演示工作站 · 仅前端会话（无真实证书指纹）'}
                     </div>
                   </div>
                 </div>
