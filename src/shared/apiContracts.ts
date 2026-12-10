@@ -32,6 +32,10 @@ export enum ApiStatusCode {
   COMMIT_SHA_MISMATCH = 40902,
   REVISION_GAP = 40903,
   BUDGET_PAUSED = 40904,
+  /** 合并冲突（架构 §6.4 ★40910），data.conflicts[] 给出冲突文件与三个处理选项 */
+  MERGE_CONFLICT = 40910,
+  /** 合并前检查失败（目标分支前进 / 工作区不干净 / 不在目标分支） */
+  MERGE_PRECHECK_FAILED = 40911,
   WORKTREE_PRECHECK_FAILED = 40920,
   /** BE-325：派发前校验失败（架构 ★42210） */
   DISPATCH_PRECHECK_FAILED = 42210,
