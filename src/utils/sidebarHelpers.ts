@@ -1082,8 +1082,9 @@ export function buildGoalChanges(params: {
   tasks: TaskNode[];
   evidenceFiles: EvidenceFile[];
   branchFallback?: string;
+  isRealMode?: boolean;
 }): GoalChangeFileItem[] {
-  const { goal, tasks, evidenceFiles, branchFallback = 'main' } = params;
+  const { goal, tasks, evidenceFiles, branchFallback = 'main', isRealMode = false } = params;
   const goalTasks = getTasksForGoal(goal, tasks);
   const goalTaskIds = new Set(goalTasks.map((t) => t.id));
   const result: GoalChangeFileItem[] = [];
@@ -1102,7 +1103,7 @@ export function buildGoalChanges(params: {
         additions: diff.additions,
         deletions: diff.deletions,
         scopes: ['last_turn', 'all_goal', 'uncommitted'],
-        subAgentId: 'sa-ast-scanner',
+        subAgentId: isRealMode ? undefined : 'sa-ast-scanner',
         taskId: goalTasks[0]?.id,
         diff,
       });
@@ -1116,7 +1117,8 @@ export function buildGoalChanges(params: {
       (goalTaskIds.has(ef.taskId) || goal.goalKind === 'collab')
   );
   for (const ef of diffEvidence) {
-    const filePath = ef.name.includes('/') ? ef.name : `src/components/modules/${ef.name}`;
+    const filePath =
+      isRealMode || ef.name.includes('/') ? ef.name : `src/components/modules/${ef.name}`;
     if (seenPaths.has(filePath)) continue;
     seenPaths.add(filePath);
     const diff = buildSynthesizedFileDiff({ ...ef, name: filePath });
@@ -1127,7 +1129,7 @@ export function buildGoalChanges(params: {
       additions: ef.additions ?? diff.additions,
       deletions: ef.deletions ?? diff.deletions,
       scopes: ['last_turn', 'all_goal', 'uncommitted'],
-      subAgentId: 'sa-ast-scanner',
+      subAgentId: isRealMode ? undefined : 'sa-ast-scanner',
       taskId: ef.taskId,
       diff,
     });
@@ -1231,10 +1233,12 @@ export function buildGoalChanges(params: {
     },
   ];
 
-  for (const item of supplementalChanges) {
-    if (!seenPaths.has(item.filePath)) {
-      seenPaths.add(item.filePath);
-      result.push(item);
+  if (!isRealMode) {
+    for (const item of supplementalChanges) {
+      if (!seenPaths.has(item.filePath)) {
+        seenPaths.add(item.filePath);
+        result.push(item);
+      }
     }
   }
 
@@ -1250,8 +1254,10 @@ export function buildGoalSubAgents(params: {
   executors: ExecutorConfig[];
   changes: GoalChangeFileItem[];
   statusOverrides?: Record<string, SubAgentStatus>;
+  isRealMode?: boolean;
 }): GoalSubAgentItem[] {
-  const { goal, tasks, executors, changes, statusOverrides = {} } = params;
+  const { goal, tasks, executors, changes, statusOverrides = {}, isRealMode = false } = params;
+  if (isRealMode) return [];
   const goalTasks = getTasksForGoal(goal, tasks);
   const effectiveTasks = goalTasks.length > 0 ? goalTasks : tasks.slice(0, 4);
 
