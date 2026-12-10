@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -14,6 +14,9 @@ import { useBudgetStore, useGoalsStore, useSettingsStore, useUiStore } from '../
 import { LocalFolderModal } from '../modals/LocalFolderModal';
 import { AgentIcon } from '../common/AgentIcon';
 import { middleTruncatePath } from '../../utils/workbenchHelpers';
+import { onboardingAppStateApi } from '../../services/api/appStateApi';
+import type { RealApiError } from '../../services/api/http';
+import type { OnboardingAppState } from '../../types/platform';
 
 const PRIMARY_ONBOARDING_IDS = new Set(['codex', 'claude-code', 'custom-api']);
 
@@ -51,9 +54,19 @@ export const FirstLaunchOnboarding: React.FC = () => {
   const [showMoreAgents, setShowMoreAgents] = useState(false);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState<string>(
-    dailyBudgetRmb != null ? String(dailyBudgetRmb) : ''
+    dailyBudgetRmb != null ? String(dailyBudgetRmb) : '20'
   );
+  const [unlimitedBudget, setUnlimitedBudget] = useState(false);
+  const [budgetError, setBudgetError] = useState('');
+  const [finishing, setFinishing] = useState(false);
   const [detectHint, setDetectHint] = useState<string>('');
+
+  useEffect(() => {
+    if (!showOnboarding) return;
+    setBudgetDraft(dailyBudgetRmb != null ? String(dailyBudgetRmb) : '20');
+    setUnlimitedBudget(false);
+    setBudgetError('');
+  }, [showOnboarding]);
 
   if (!showOnboarding) return null;
 
@@ -72,18 +85,65 @@ export const FirstLaunchOnboarding: React.FC = () => {
     addToast('登录态检测完成（演示）', `当前可用来源 ${readyCount} 个`);
   };
 
-  const handleFinish = () => {
-    const trimmed = budgetDraft.trim();
-    if (trimmed) {
-      const parsed = Number(trimmed);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        setDailyBudgetRmb(parsed);
-      }
-    } else {
-      setDailyBudgetRmb(null);
+  const persistOnboardingState = async (
+    state: Omit<OnboardingAppState, 'updatedAt'>
+  ): Promise<boolean> => {
+    if (!isRealDataMode) return true;
+    try {
+      await onboardingAppStateApi.put({
+        ...state,
+        updatedAt: new Date().toISOString(),
+      });
+      return true;
+    } catch (err) {
+      const e = err as RealApiError;
+      addToast('保存引导状态未成功', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+      return false;
     }
-    completeOnboarding();
-    addToast('欢迎使用 NexusAgent', '已进入工作台，可随时在设置中调整来源、项目与预算');
+  };
+
+  const handleFinish = async () => {
+    const trimmed = budgetDraft.trim();
+    const parsed = Number(trimmed);
+    if (!unlimitedBudget && (!trimmed || !Number.isFinite(parsed) || parsed <= 0)) {
+      setBudgetError('请输入大于 0 的每日预算，或显式选择「不设上限」');
+      return;
+    }
+    setBudgetError('');
+    setFinishing(true);
+    try {
+      const saved = await setDailyBudgetRmb(unlimitedBudget ? null : parsed);
+      if (!saved) return;
+      const persisted = await persistOnboardingState({
+        completed: true,
+        skipped: false,
+        step: 3,
+        unlimitedBudget,
+        budgetRmb: unlimitedBudget ? null : parsed,
+      });
+      if (!persisted) return;
+      completeOnboarding();
+      addToast('欢迎使用 NexusAgent', '已进入工作台，可随时在设置中调整来源、项目与预算');
+    } finally {
+      setFinishing(false);
+    }
+  };
+
+  const handleSkip = async () => {
+    setFinishing(true);
+    try {
+      const persisted = await persistOnboardingState({
+        completed: true,
+        skipped: true,
+        step,
+        unlimitedBudget: dailyBudgetRmb == null,
+        budgetRmb: dailyBudgetRmb,
+      });
+      if (!persisted) return;
+      completeOnboarding();
+    } finally {
+      setFinishing(false);
+    }
   };
 
   const steps = [
@@ -118,8 +178,9 @@ export const FirstLaunchOnboarding: React.FC = () => {
               <button
                 type="button"
                 data-testid="onboarding-skip-btn"
-                onClick={completeOnboarding}
-                className="text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer"
+                disabled={finishing}
+                onClick={() => void handleSkip()}
+                className="text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 稍后再说
               </button>
@@ -386,31 +447,63 @@ export const FirstLaunchOnboarding: React.FC = () => {
               <div className="space-y-4" data-testid="onboarding-step-3">
                 <div>
                   <div className="text-[14px] font-semibold text-[var(--color-text)]">
-                    ③ 设置每日预算（可选）
+                    ③ 设置每日预算
                   </div>
                   <p className="text-[12.5px] text-[var(--color-text-secondary)] mt-0.5">
-                    默认留空不限制。设定后在消耗达到 80% 时提示，达到 100% 自动暂停新运行，避免团队协作意外超额。
+                    默认预填 ¥20，可自行修改。消耗达到 80% 时提示，达到 100%
+                    自动暂停新运行；只有显式选择「不设上限」才会关闭拦截。
                   </p>
                 </div>
 
                 <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-panel)] p-4 space-y-3">
-                  <label className="flex items-center gap-2 text-[13px] font-medium text-[var(--color-text)]">
-                    <Wallet className="w-4 h-4 text-[var(--color-text-secondary)]" />
-                    <span>每日预算上限（元 / RMB）</span>
-                  </label>
+                  <div className="flex items-center justify-between gap-3">
+                    <label className="flex items-center gap-2 text-[13px] font-medium text-[var(--color-text)]">
+                      <Wallet className="w-4 h-4 text-[var(--color-text-secondary)]" />
+                      <span>每日预算上限（元 / RMB）</span>
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="onboarding-budget-unlimited-btn"
+                      aria-pressed={unlimitedBudget}
+                      onClick={() => {
+                        setUnlimitedBudget((value) => !value);
+                        setBudgetError('');
+                      }}
+                      className={`h-7 px-2.5 rounded-[7px] border text-[11.5px] font-medium cursor-pointer ${
+                        unlimitedBudget
+                          ? 'border-[var(--color-text)] bg-[var(--color-text)] text-[var(--color-surface)]'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
+                      }`}
+                    >
+                      不设上限
+                    </button>
+                  </div>
                   <input
                     type="number"
-                    min={1}
+                    min={0.01}
                     step={1}
                     data-testid="onboarding-budget-input"
                     value={budgetDraft}
-                    onChange={(e) => setBudgetDraft(e.target.value)}
-                    placeholder="留空表示暂不限制（例如输入 50）"
+                    onChange={(e) => {
+                      setBudgetDraft(e.target.value);
+                      setUnlimitedBudget(false);
+                      setBudgetError('');
+                    }}
+                    placeholder="例如 20"
                     className="w-full h-9 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] font-mono text-[13px] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-text)]"
                   />
+                  {budgetError && (
+                    <p className="text-[11.5px] text-[var(--color-danger)] leading-snug">
+                      {budgetError}
+                    </p>
+                  )}
                   <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--color-text-muted)]">
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>可随时在「设置 → 偏好设置」中修改或清空。</span>
+                    <span>
+                      {unlimitedBudget
+                        ? '已显式选择不设上限，保存后不触发 80% 预警或 100% 暂停。'
+                        : '可随时在「设置 → 偏好设置」中修改或改为不设上限。'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -424,9 +517,11 @@ export const FirstLaunchOnboarding: React.FC = () => {
                 ? `已就绪 ${readyCount} 个来源`
                 : step === 2
                 ? `当前已挂载 ${projects.length} 个项目`
+                : unlimitedBudget
+                ? '不设每日预算上限'
                 : budgetDraft.trim()
                 ? `预算上限：¥${budgetDraft.trim()} / 天`
-                : '不设每日预算上限'}
+                : '请填写预算或选择不设上限'}
             </div>
 
             <div className="flex items-center gap-2">
@@ -452,10 +547,11 @@ export const FirstLaunchOnboarding: React.FC = () => {
                 <button
                   type="button"
                   data-testid="onboarding-finish-btn"
-                  onClick={handleFinish}
-                  className="h-8 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
+                  disabled={finishing}
+                  onClick={() => void handleFinish()}
+                  className="h-8 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  进入工作台
+                  {finishing ? '正在保存…' : '进入工作台'}
                 </button>
               )}
             </div>

@@ -18,6 +18,8 @@ import {
   ACTIVE_PROJECT_STORAGE_KEY,
   saveRecentProjectsToStorage,
 } from '../utils/workbenchHelpers';
+import { onboardingAppStateApi } from '../services/api/appStateApi';
+import type { RealApiError } from '../services/api/http';
 
 export type { ConfirmDialogState };
 
@@ -28,6 +30,7 @@ const PlatformEffects: React.FC<{ stores: PlatformStoresRegistry }> = ({ stores 
 
   // Sync projects & activeProjectId to localStorage when they change
   useEffect(() => {
+    if (stores.isRealMode) return;
     let prevProjects = stores.goalsStore.getState().projects;
     let prevActiveId = stores.goalsStore.getState().activeProjectId;
     const persist = () => {
@@ -46,19 +49,69 @@ const PlatformEffects: React.FC<{ stores: PlatformStoresRegistry }> = ({ stores 
     });
   }, [stores]);
 
+  // real 模式的引导完成状态以服务端 app-state 为准，localStorage 仅作为 demo 与首屏占位
+  useEffect(() => {
+    if (!stores.isRealMode) return;
+    let cancelled = false;
+    void onboardingAppStateApi
+      .get()
+      .then(({ value }) => {
+        if (cancelled) return;
+        const ui = stores.uiStore.getState();
+        if (value?.completed) {
+          if (ui.showOnboarding) ui.completeOnboarding();
+        } else if (value && !ui.showOnboarding) {
+          ui.reopenOnboarding();
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const e = err as RealApiError;
+        stores.uiStore
+          .getState()
+          .addToast('读取引导状态失败', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stores]);
+
   // real 模式首屏拉取与统一 SSE 订阅（40903 时刷新快照并提示“已同步最新状态”）
   useEffect(() => {
     if (!stores.isRealMode) return;
-    void stores.refreshRealSnapshot();
+    let lastBudgetLevel = stores.budgetStore.getState().budgetLevel;
+    const refreshSnapshot = async () => {
+      await stores.refreshRealSnapshot();
+      const budget = stores.budgetStore.getState();
+      if (budget.budgetLevel === 'warning' && lastBudgetLevel !== 'warning') {
+        stores.uiStore
+          .getState()
+          .addToast(
+            '今日预算已用 80%',
+            `已用 ¥${budget.dailyUsedRmb.toFixed(2)} / ¥${budget.dailyBudgetRmb?.toFixed(2)}，请注意控制消耗`,
+            'warning'
+          );
+      } else if (budget.budgetLevel === 'paused' && lastBudgetLevel !== 'paused') {
+        stores.uiStore
+          .getState()
+          .addToast(
+            '今日预算已达上限',
+            `已用 ¥${budget.dailyUsedRmb.toFixed(2)} / ¥${budget.dailyBudgetRmb?.toFixed(2)}，新运行已暂停`,
+            'danger'
+          );
+      }
+      lastBudgetLevel = budget.budgetLevel;
+    };
+    void refreshSnapshot();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = sseClient.subscribe({
       onEvent: () => {
         if (timer) clearTimeout(timer);
-        timer = setTimeout(() => void stores.refreshRealSnapshot(), 120);
+        timer = setTimeout(() => void refreshSnapshot(), 120);
       },
       onSnapshotRefresh: () => {
         if (timer) clearTimeout(timer);
-        void stores.refreshRealSnapshot().then(() => {
+        void refreshSnapshot().then(() => {
           stores.uiStore.getState().addToast('已同步最新状态', '事件重放窗口已重置，已拉取最新快照');
         });
       },

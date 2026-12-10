@@ -47,10 +47,18 @@ test('domain stores：各域独立订阅互不干扰通知', () => {
   stores.budgetStore.getState().applyBudgetSnapshot(85, 100);
   assert.equal(budgetCalls, 1);
   assert.equal(stores.budgetStore.getState().isBudgetPaused, false);
+  assert.equal(stores.budgetStore.getState().budgetLevel, 'warning');
 
   stores.budgetStore.getState().applyBudgetSnapshot(100, 100);
   assert.equal(budgetCalls, 2);
   assert.equal(stores.budgetStore.getState().isBudgetPaused, true);
+  assert.equal(stores.budgetStore.getState().budgetLevel, 'paused');
+
+  stores.budgetStore.getState().applyBudgetSnapshot(5, 100);
+  assert.equal(stores.budgetStore.getState().budgetLevel, 'ok');
+  stores.budgetStore.getState().applyBudgetSnapshot(5, null);
+  assert.equal(stores.budgetStore.getState().budgetLevel, 'unset');
+  assert.equal(stores.budgetStore.getState().budgetRatio, null);
 
   u1();
   u2();

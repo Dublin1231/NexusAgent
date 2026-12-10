@@ -9,10 +9,15 @@ import {
   Terminal,
   ChevronRight,
   Loader2,
+  RefreshCw,
+  Archive,
 } from 'lucide-react';
-import { useGoalsStore } from '../../stores';
+import { useGoalsStore, usePlatformStores, useSettingsStore, useUiStore } from '../../stores';
 import { middleTruncatePath } from '../../utils/workbenchHelpers';
 import { localProjectApi } from '../../services/apiClient';
+import { projectsApi } from '../../services/api/projectsApi';
+import type { RealApiError } from '../../services/api/http';
+import type { ProjectItem } from '../../types/platform';
 import { LocalFolderModal } from './LocalFolderModal';
 
 interface ProjectPickerPopoverProps {
@@ -30,6 +35,9 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
     setActiveProjectId: s.setActiveProjectId,
     openLocalProject: s.openLocalProject,
   }));
+  const stores = usePlatformStores();
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const addToast = useUiStore((s) => s.addToast);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -38,8 +46,36 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [pasting, setPasting] = useState(false);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [loadingProjects, setLoadingProjects] = useState(false);
+  const [busyProjectId, setBusyProjectId] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+
+  const applyProjectList = (nextProjects: ProjectItem[]) => {
+    const goals = stores.goalsStore.getState();
+    goals.applyGoalsSnapshot({
+      projects: nextProjects,
+      conversations: goals.conversations,
+      tasks: goals.tasks,
+    });
+  };
+
+  const loadRealProjects = async () => {
+    setLoadingProjects(true);
+    try {
+      applyProjectList(await projectsApi.listProjects());
+    } catch (err) {
+      const e = err as RealApiError;
+      addToast('读取最近项目失败', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+    } finally {
+      setLoadingProjects(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !isRealDataMode) return;
+    void loadRealProjects();
+  }, [open, isRealDataMode]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -73,6 +109,67 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
     );
   });
 
+  const selectProject = async (project: ProjectItem) => {
+    if (!isRealDataMode) {
+      setActiveProjectId(project.id);
+      setOpen(false);
+      return;
+    }
+    setBusyProjectId(project.id);
+    try {
+      const res = await projectsApi.openProject(project.directory_path || project.directory);
+      openLocalProject(res.project, res.warning);
+      await loadRealProjects();
+      setOpen(false);
+    } catch (err) {
+      const e = err as RealApiError;
+      addToast('切换项目失败', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
+  const refreshProject = async (project: ProjectItem) => {
+    setBusyProjectId(project.id);
+    try {
+      const refreshed = await projectsApi.refreshProject(project.id);
+      const goals = stores.goalsStore.getState();
+      applyProjectList(
+        goals.projects.map((item) => (item.id === refreshed.id ? refreshed : item))
+      );
+      addToast('项目状态已刷新', `${refreshed.name} · ${refreshed.branch || '无 Git'}`);
+    } catch (err) {
+      const e = err as RealApiError;
+      addToast('刷新项目失败', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
+  const archiveProject = async (project: ProjectItem) => {
+    if (
+      !window.confirm(
+        `归档项目「${project.name}」？\n仅从最近项目列表隐藏，不会删除磁盘文件夹或其中的任何文件。`
+      )
+    ) {
+      return;
+    }
+    setBusyProjectId(project.id);
+    try {
+      await projectsApi.archiveProject(project.id);
+      applyProjectList(
+        stores.goalsStore.getState().projects.filter((item) => item.id !== project.id)
+      );
+      await loadRealProjects();
+      addToast('项目已归档', '磁盘文件未受影响，可在后端保留归档记录');
+    } catch (err) {
+      const e = err as RealApiError;
+      addToast('归档项目失败', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
   const handlePasteSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const cleaned = pastePath.trim();
@@ -83,11 +180,14 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
     setPasting(true);
     setPasteError(null);
     try {
-      const res = await localProjectApi.openProject(cleaned);
+      const res = isRealDataMode
+        ? await projectsApi.openProject(cleaned)
+        : await localProjectApi.openProject(cleaned);
       openLocalProject(res.project, res.warning);
       setPastePath('');
       setPasteMode(false);
       setOpen(false);
+      if (isRealDataMode) void loadRealProjects();
     } catch (err: any) {
       setPasteError(err?.message || '无法打开该路径');
     } finally {
@@ -141,40 +241,59 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
             {/* Recent Projects List */}
             <div className="px-3 pt-2 pb-1 text-[11px] font-medium text-[var(--color-text-muted)] flex items-center justify-between">
               <span>最近项目</span>
-              <span className="font-mono">{filteredProjects.length}</span>
+              <span className="font-mono flex items-center gap-1.5">
+                {loadingProjects && <Loader2 className="w-3 h-3 animate-spin" />}
+                {filteredProjects.length}
+              </span>
             </div>
 
             <div className="max-h-[230px] overflow-y-auto px-1.5 pb-1.5 space-y-0.5">
               {filteredProjects.length === 0 ? (
                 <div className="py-6 text-center text-[12px] text-[var(--color-text-secondary)]">
-                  未找到匹配项目
+                  {loadingProjects
+                    ? '正在同步最近项目…'
+                    : projects.length === 0
+                    ? '暂无最近项目'
+                    : '未找到匹配项目'}
                 </div>
               ) : (
                 filteredProjects.map((p) => {
                   const active = p.id === currentProject.id;
+                  const busy = busyProjectId === p.id;
                   return (
-                    <button
+                    <div
                       key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveProjectId(p.id);
-                        setOpen(false);
-                      }}
-                      className={`w-full px-2.5 py-2 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      data-project-id={p.id}
+                      className={`group w-full px-2.5 py-2 rounded-[8px] text-left flex items-center justify-between gap-2 transition-colors ${
                         active
                           ? 'bg-[var(--color-surface-muted)] text-[var(--color-text)]'
                           : 'hover:bg-[var(--color-surface-hover)] text-[var(--color-text)]'
                       }`}
                     >
-                      <div className="flex items-start gap-2 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => void selectProject(p)}
+                        disabled={busy}
+                        className="flex items-start gap-2 min-w-0 flex-1 text-left cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+                      >
                         <Folder className="w-3.5 h-3.5 text-[var(--color-text-secondary)] mt-0.5 shrink-0" />
                         <div className="min-w-0">
-                          <div className="text-[12.5px] font-medium truncate">{p.name}</div>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[12.5px] font-medium truncate">{p.name}</span>
+                            {p.dirty && (
+                              <span
+                                title="工作区有未提交变更"
+                                className="px-1 py-0.5 rounded-[4px] bg-[var(--color-warning-bg)] text-[9.5px] text-[var(--color-warning)] shrink-0"
+                              >
+                                未提交
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] font-mono text-[var(--color-text-muted)] truncate">
-                            {middleTruncatePath(p.directory, 32)}
+                            {middleTruncatePath(p.directory_path || p.directory, 32)}
                           </div>
                         </div>
-                      </div>
+                      </button>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {p.branch && (
                           <span className="text-[10.5px] font-mono text-[var(--color-text-secondary)] flex items-center gap-0.5">
@@ -182,9 +301,39 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
                             <span>{p.branch}</span>
                           </span>
                         )}
+                        {isRealDataMode && (
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => void refreshProject(p)}
+                              disabled={busy}
+                              title="刷新 Git 状态"
+                              aria-label={`刷新项目 ${p.name}`}
+                              data-testid={`project-refresh-${p.id}`}
+                              className="w-6 h-6 rounded-[5px] hover:bg-[var(--color-surface-hover)] flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+                            >
+                              {busy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3 h-3" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void archiveProject(p)}
+                              disabled={busy}
+                              title="归档项目（不删除磁盘文件）"
+                              aria-label={`归档项目 ${p.name}`}
+                              data-testid={`project-archive-${p.id}`}
+                              className="w-6 h-6 rounded-[5px] hover:bg-[var(--color-surface-hover)] flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+                            >
+                              <Archive className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
                         {active && <Check className="w-3.5 h-3.5 text-[var(--color-text)]" />}
                       </div>
-                    </button>
+                    </div>
                   );
                 })
               )}

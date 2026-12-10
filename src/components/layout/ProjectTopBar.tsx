@@ -13,6 +13,7 @@ import {
   Check,
   X,
   ArrowUpRight,
+  Wallet,
 } from 'lucide-react';
 import {
   useBudgetStore,
@@ -27,6 +28,9 @@ import { ModuleId, SystemStateMode } from '../../types/platform';
 import { CustomSelect } from '../common/CustomSelect';
 import { buildInboxSummary, selectPendingDecisionItems } from '../../utils/soloCompanyHelpers';
 import { getBudgetState } from '../../utils/workbenchHelpers';
+import { budgetApi, type BudgetStatusDto } from '../../services/api/budgetApi';
+import type { RealApiError } from '../../services/api/http';
+import { sseClient } from '../../services/sseClient';
 
 const MODULE_TITLES: Record<ModuleId, string> = {
   chat: '对话',
@@ -82,9 +86,11 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
     devSpecsVisible: s.devSpecsVisible,
     isRealDataMode: s.isRealDataMode,
   }));
-  const { dailyUsedRmb, dailyBudgetRmb } = useBudgetStore((s) => ({
+  const { dailyUsedRmb, dailyBudgetRmb, budgetLevel, applyBudgetSnapshot } = useBudgetStore((s) => ({
     dailyUsedRmb: s.dailyUsedRmb,
     dailyBudgetRmb: s.dailyBudgetRmb,
+    budgetLevel: s.budgetLevel,
+    applyBudgetSnapshot: s.applyBudgetSnapshot,
   }));
   const {
     activeModule,
@@ -104,8 +110,13 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
 
   const [decisionPopoverOpen, setDecisionPopoverOpen] = useState(false);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
+  const [budgetPopoverOpen, setBudgetPopoverOpen] = useState(false);
+  const [budgetDetails, setBudgetDetails] = useState<BudgetStatusDto | null>(null);
+  const [budgetDetailsLoading, setBudgetDetailsLoading] = useState(false);
+  const [reconnectAttempt, setReconnectAttempt] = useState(() => sseClient.getReconnectAttempt());
   const decisionRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
+  const budgetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -115,11 +126,15 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifPopoverOpen(false);
       }
+      if (budgetRef.current && !budgetRef.current.contains(e.target as Node)) {
+        setBudgetPopoverOpen(false);
+      }
     };
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDecisionPopoverOpen(false);
         setNotifPopoverOpen(false);
+        setBudgetPopoverOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -129,6 +144,14 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
       window.removeEventListener('keydown', onEsc);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isRealDataMode) return;
+    const updateReconnectAttempt = () => setReconnectAttempt(sseClient.getReconnectAttempt());
+    updateReconnectAttempt();
+    const timer = window.setInterval(updateReconnectAttempt, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRealDataMode]);
 
   const inboxSummary = buildInboxSummary({
     approvals,
@@ -140,6 +163,54 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
   const pendingDecisions = inboxSummary.totalActionableCount;
   const unreadNotifs = notifications.filter((n) => n.unread).length;
   const budgetState = getBudgetState(dailyUsedRmb, dailyBudgetRmb);
+  const effectiveBudgetLevel = budgetDetails?.level ?? budgetLevel;
+  const effectiveBudgetLimit = budgetDetails ? budgetDetails.dailyBudgetRmb : dailyBudgetRmb;
+  const effectiveBudgetUsed = budgetDetails?.usedRmb ?? dailyUsedRmb;
+  const effectiveBudgetRatio =
+    budgetDetails
+      ? budgetDetails.ratio
+      : effectiveBudgetLimit != null && effectiveBudgetLimit > 0
+      ? effectiveBudgetUsed / effectiveBudgetLimit
+      : null;
+  const effectiveBudgetPct =
+    effectiveBudgetRatio == null ? 0 : Math.min(999, Math.round(effectiveBudgetRatio * 100));
+
+  const openBudgetDetails = async () => {
+    const nextOpen = !budgetPopoverOpen;
+    setBudgetPopoverOpen(nextOpen);
+    if (!nextOpen) return;
+    if (!isRealDataMode) {
+      setBudgetDetails(null);
+      return;
+    }
+    setBudgetDetailsLoading(true);
+    try {
+      const status = await budgetApi.getBudget();
+      setBudgetDetails(status);
+      applyBudgetSnapshot(status.usedRmb, status.dailyBudgetRmb);
+    } catch (err) {
+      const e = err as RealApiError;
+      addToast('读取预算明细失败', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
+    } finally {
+      setBudgetDetailsLoading(false);
+    }
+  };
+
+  const budgetPillClass =
+    effectiveBudgetLevel === 'paused'
+      ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)] border border-[var(--color-danger)]/25'
+      : effectiveBudgetLevel === 'warning'
+      ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)] border border-[var(--color-warning)]/25'
+      : 'border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]';
+
+  const budgetPillLabel =
+    effectiveBudgetLevel === 'unset'
+      ? '未设置预算'
+      : effectiveBudgetLevel === 'paused'
+      ? `已暂停 · ¥${effectiveBudgetUsed.toFixed(2)} / ¥${effectiveBudgetLimit?.toFixed(2)}`
+      : effectiveBudgetLevel === 'warning'
+      ? `预警 · ¥${effectiveBudgetUsed.toFixed(2)} / ¥${effectiveBudgetLimit?.toFixed(2)}`
+      : `今日 ¥${effectiveBudgetUsed.toFixed(2)} / ¥${effectiveBudgetLimit?.toFixed(2)}`;
 
   const resolvedTitle = title !== undefined ? title : MODULE_TITLES[activeModule] || '工作台';
 
@@ -172,44 +243,160 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           {rightSlot}
 
-          {isRealDataMode && (
-            <button
-              type="button"
-              onClick={() => navigateToEntity('settings', 'preferences')}
-              data-testid="topbar-budget-status"
-              title="查看日预算设置"
-              className={`h-7 px-2.5 rounded-[7px] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer tabular-nums whitespace-nowrap ${
-                budgetState.isPaused
-                  ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)] border border-[var(--color-danger)]/25'
-                  : budgetState.pct >= 80
-                  ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)] border border-[var(--color-warning)]/25'
-                  : 'border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]'
-              }`}
-            >
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {dailyBudgetRmb == null
-                  ? '未设置预算'
-                  : `预算 ¥${dailyBudgetRmb.toFixed(0)} · 已用 ¥${dailyUsedRmb.toFixed(2)}`}
-              </span>
-            </button>
-          )}
+          {(isRealDataMode || budgetState.showPill) && (
+            <div className="relative" ref={budgetRef}>
+              <button
+                type="button"
+                onClick={() => void openBudgetDetails()}
+                data-testid={isRealDataMode ? 'topbar-budget-status' : 'topbar-budget-pill'}
+                data-budget-level={effectiveBudgetLevel}
+                aria-haspopup="dialog"
+                aria-expanded={budgetPopoverOpen}
+                title="查看今日预算明细"
+                className={`h-7 px-2.5 rounded-[7px] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer tabular-nums whitespace-nowrap ${
+                  isRealDataMode ? budgetPillClass : budgetState.isPaused ? budgetPillClass : 'bg-[var(--color-warning-bg)] text-[var(--color-warning)] border border-[var(--color-warning)]/25'
+                }`}
+              >
+                {effectiveBudgetLevel === 'warning' || effectiveBudgetLevel === 'paused' ? (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Wallet className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {isRealDataMode
+                    ? budgetPillLabel
+                    : budgetState.isPaused
+                    ? '已暂停'
+                    : `预算 ${budgetState.pct}%`}
+                </span>
+              </button>
 
-          {!isRealDataMode && budgetState.showPill && (
-            <button
-              type="button"
-              onClick={() => navigateToEntity('settings', 'preferences')}
-              data-testid="topbar-budget-pill"
-              title="查看日预算设置与消耗明细"
-              className={`h-7 px-2.5 rounded-[7px] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer tabular-nums whitespace-nowrap ${
-                budgetState.isPaused
-                  ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)] border border-[var(--color-danger)]/25'
-                  : 'bg-[var(--color-warning-bg)] text-[var(--color-warning)] border border-[var(--color-warning)]/25'
-              }`}
-            >
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>{budgetState.isPaused ? '已暂停' : `预算 ${budgetState.pct}%`}</span>
-            </button>
+              {budgetPopoverOpen && (
+                <div
+                  role="dialog"
+                  aria-label="今日预算明细"
+                  data-testid="topbar-budget-details"
+                  className="absolute right-0 top-full mt-1.5 w-[300px] max-w-[90vw] rounded-[12px] bg-[var(--color-surface-elevated)] border border-[var(--color-border)] shadow-xl z-50 overflow-hidden whitespace-normal"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-[var(--color-border)] flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--color-text)]">
+                      今日预算明细
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium ${
+                        effectiveBudgetLevel === 'paused'
+                          ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
+                          : effectiveBudgetLevel === 'warning'
+                          ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
+                          : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]'
+                      }`}
+                    >
+                      {effectiveBudgetLevel === 'unset'
+                        ? '不限额'
+                        : effectiveBudgetLevel === 'ok'
+                        ? '正常'
+                        : effectiveBudgetLevel === 'warning'
+                        ? '预警'
+                        : '已暂停'}
+                    </span>
+                  </div>
+
+                  <div className="px-3.5 py-3 space-y-3">
+                    {budgetDetailsLoading && (
+                      <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--color-text-secondary)]">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>正在读取最新预算状态…</span>
+                      </div>
+                    )}
+
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[11.5px] text-[var(--color-text-secondary)]">
+                        今日已用
+                      </span>
+                      <span
+                        data-testid="topbar-budget-used"
+                        className="text-[16px] font-semibold font-mono tabular-nums text-[var(--color-text)]"
+                      >
+                        ¥{effectiveBudgetUsed.toFixed(2)}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span className="text-[var(--color-text-secondary)]">每日上限</span>
+                        <span
+                          data-testid="topbar-budget-limit"
+                          className="font-mono tabular-nums text-[var(--color-text)]"
+                        >
+                          {effectiveBudgetLimit == null
+                            ? '不设上限'
+                            : `¥${effectiveBudgetLimit.toFixed(2)}`}
+                        </span>
+                      </div>
+                      {effectiveBudgetLimit != null && (
+                        <div className="h-1.5 rounded-full bg-[var(--color-surface-muted)] overflow-hidden">
+                          <div
+                            data-testid="topbar-budget-progress"
+                            className={`h-full rounded-full ${
+                              effectiveBudgetLevel === 'paused'
+                                ? 'bg-[var(--color-danger)]'
+                                : effectiveBudgetLevel === 'warning'
+                                ? 'bg-[var(--color-warning)]'
+                                : 'bg-[var(--color-text-secondary)]'
+                            }`}
+                            style={{ width: `${Math.min(100, effectiveBudgetPct)}%` }}
+                          />
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span className="text-[var(--color-text-secondary)]">
+                          {effectiveBudgetLimit == null
+                            ? '拦截状态'
+                            : effectiveBudgetUsed > effectiveBudgetLimit
+                            ? '已超出'
+                            : '剩余'}
+                        </span>
+                        <span
+                          data-testid="topbar-budget-remaining"
+                          className={`font-mono tabular-nums ${
+                            effectiveBudgetLevel === 'paused'
+                              ? 'text-[var(--color-danger)]'
+                              : 'text-[var(--color-text)]'
+                          }`}
+                        >
+                          {effectiveBudgetLimit == null
+                            ? '不拦截'
+                            : `¥${Math.abs(effectiveBudgetLimit - effectiveBudgetUsed).toFixed(2)}`}
+                        </span>
+                      </div>
+                    </div>
+
+                    {budgetDetails?.unpricedRecords ? (
+                      <div className="px-2.5 py-2 rounded-[7px] bg-[var(--color-warning-bg)] text-[11px] text-[var(--color-warning)] leading-snug">
+                        {budgetDetails.unpricedRecords} 条用量未匹配价格，暂按 ¥0 计入
+                      </div>
+                    ) : null}
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[10.5px] font-mono text-[var(--color-text-muted)]">
+                        {budgetDetails?.localDate ?? '按本机时区每日重置'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBudgetPopoverOpen(false);
+                          navigateToEntity('settings', 'preferences');
+                        }}
+                        className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[11.5px] font-medium text-[var(--color-text)] flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>调整预算</span>
+                        <ArrowUpRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {devSpecsVisible && (
@@ -445,6 +632,19 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
           )}
         </div>
       </header>
+
+      {isRealDataMode && reconnectAttempt > 0 && (
+        <div
+          role="status"
+          data-testid="sse-reconnect-banner"
+          className="px-5 py-2 bg-[var(--color-warning-bg)] border-b border-[var(--color-border)] flex items-center gap-2 text-[12px] text-[var(--color-warning)]"
+        >
+          <WifiOff className="w-4 h-4 shrink-0" />
+          <span>
+            本地事件流连接已断开，正在第 {reconnectAttempt} 次重连；期间界面数据可能不是最新。
+          </span>
+        </div>
+      )}
 
       {/* Non-blocking System Notification Banner */}
       {systemStateMode === 'service_unavailable' && (
