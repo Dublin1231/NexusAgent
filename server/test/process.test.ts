@@ -21,6 +21,7 @@ import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../proces
 import {
   collectProcessTreePids,
   isPidAlive,
+  isParentChainBroken,
   listWindowsProcesses,
   matchProcessIdentities,
   type ProcessIdentity,
@@ -229,9 +230,10 @@ test('P2 强杀后 0 残留（Windows，含 PPID 断链孙进程）', async (t) 
     const pids = readLoggedPids(pidLog);
     await sleep(400);
 
-    const rows = listWindowsProcesses().filter((row) => pids.includes(row.pid));
+    const snapshot = listWindowsProcesses();
+    const rows = snapshot.filter((row) => pids.includes(row.pid));
     const brokenChain = rows.filter(
-      (row) => !pids.includes(row.ppid) && row.ppid !== 0 && !isPidAlive(row.ppid)
+      (row) => !pids.includes(row.ppid) && isParentChainBroken(row, snapshot)
     );
     assert.equal(brokenChain.length, 1, '应存在 1 个 PPID 已断链的孤儿子进程');
     assert.ok(pids.includes(brokenChain[0].pid));

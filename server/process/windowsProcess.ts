@@ -79,6 +79,19 @@ export function collectProcessTreePids(rootPid: number): number[] {
 }
 
 /**
+ * 父子进程的 createdAt 都来自同一套 PowerShell ToString('o') UTC 固定格式，
+ * 字段宽度一致且按时间递增，可直接按字符串字典序比较，无需反复解析 Date。
+ */
+export function isParentChainBroken(
+  child: ProcessSnapshot,
+  snapshot: readonly ProcessSnapshot[]
+): boolean {
+  if (child.ppid === 0) return false;
+  const parent = snapshot.find((row) => row.pid === child.ppid);
+  return !parent || parent.createdAt > child.createdAt;
+}
+
+/**
  * 按 pid + createdAt 比对期望身份与 CIM 快照：
  * 同 pid 同 createdAt 为真实残留；同 pid 不同 createdAt 为 PID 复用；pid 不在快照视为已退出。
  */
