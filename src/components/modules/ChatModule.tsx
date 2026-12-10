@@ -1584,11 +1584,14 @@ export const ChatModule: React.FC = () => {
                     focusFilePath: file.filePath,
                   })
                 }
-                onRevertChanges={() =>
-                  handleRequestRevertChanges(
-                    currentActiveChanges.map((c) => c.id),
-                    `本目标全部 ${currentActiveChanges.length} 个文件的改动`
-                  )
+                onRevertChanges={
+                  isRealDataMode
+                    ? undefined
+                    : () =>
+                        handleRequestRevertChanges(
+                          currentActiveChanges.map((c) => c.id),
+                          `本目标全部 ${currentActiveChanges.length} 个文件的改动`
+                        )
                 }
               />
             ) : (
@@ -1868,11 +1871,14 @@ export const ChatModule: React.FC = () => {
                                         focusFilePath: diff.filePath,
                                       })
                                     }
-                                    onRevertChanges={() =>
-                                      handleRequestRevertChanges(
-                                        visibleDiffs.map((d) => `chg-${d.id}`),
-                                        `该轮已编辑的 ${visibleDiffs.length} 个文件`
-                                      )
+                                    onRevertChanges={
+                                      isRealDataMode
+                                        ? undefined
+                                        : () =>
+                                            handleRequestRevertChanges(
+                                              visibleDiffs.map((d) => `chg-${d.id}`),
+                                              `该轮已编辑的 ${visibleDiffs.length} 个文件`
+                                            )
                                     }
                                   />
                                 );

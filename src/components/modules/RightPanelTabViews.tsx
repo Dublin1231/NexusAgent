@@ -227,11 +227,7 @@ export const SubAgentsTabView: React.FC<SubAgentsTabViewProps> = ({
   onViewSubAgentChanges,
   onUpdateStatus,
 }) => {
-  const { isRealDataMode, devSpecsVisible } = useSettingsStore((s) => ({
-    isRealDataMode: s.isRealDataMode,
-    devSpecsVisible: s.devSpecsVisible,
-  }));
-  const demoControlsVisible = !isRealDataMode || devSpecsVisible;
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const grouped = useMemo(() => groupSubAgentsByStatus(subAgents), [subAgents]);
 
@@ -338,30 +334,28 @@ export const SubAgentsTabView: React.FC<SubAgentsTabViewProps> = ({
                 </span>
               </button>
 
-              {(isRunning || isPaused) && (
+              {(isRunning || isPaused) && !isRealDataMode && (
                 <div className="flex items-center gap-1.5">
-                  {demoControlsVisible && (
-                    <button
-                      type="button"
-                      data-testid="subagent-pause-btn"
-                      onClick={() =>
-                        onUpdateStatus(sa.id, isPaused ? 'running' : 'paused')
-                      }
-                      className="h-7 px-2.5 rounded-[7px] bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      {isPaused ? (
-                        <>
-                          <Play className="w-3 h-3" />
-                          <span>继续</span>
-                        </>
-                      ) : (
-                        <>
-                          <Pause className="w-3 h-3" />
-                          <span>暂停</span>
-                        </>
-                      )}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    data-testid="subagent-pause-btn"
+                    onClick={() =>
+                      onUpdateStatus(sa.id, isPaused ? 'running' : 'paused')
+                    }
+                    className="h-7 px-2.5 rounded-[7px] bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {isPaused ? (
+                      <>
+                        <Play className="w-3 h-3" />
+                        <span>继续</span>
+                      </>
+                    ) : (
+                      <>
+                        <Pause className="w-3 h-3" />
+                        <span>暂停</span>
+                      </>
+                    )}
+                  </button>
                   <button
                     type="button"
                     data-testid="subagent-stop-btn"
@@ -489,6 +483,7 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
   const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
 
   useEffect(() => {
     if (!focusFileId && !focusFilePath) return;
@@ -620,15 +615,17 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
           >
             <Search className="w-3.5 h-3.5" />
           </button>
-          <button
-            type="button"
-            title="刷新变更列表"
-            aria-label="刷新变更列表"
-            onClick={() => onToast('已刷新变更列表（演示数据）')}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
+          {!isRealDataMode && (
+            <button
+              type="button"
+              title="刷新变更列表"
+              aria-label="刷新变更列表"
+              onClick={() => onToast('已刷新变更列表（演示数据）')}
+              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             data-testid="changes-toggle-all-btn"
@@ -662,22 +659,24 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
           >
             <Columns2 className="w-3.5 h-3.5" />
           </button>
-          <button
-            type="button"
-            data-testid="changes-revert-all-btn"
-            disabled={visibleChanges.length === 0}
-            title="撤销当前范围全部变更"
-            aria-label="撤销全部"
-            onClick={() =>
-              onRequestRevert(
-                visibleChanges.map((c) => c.id),
-                `当前范围全部 ${visibleChanges.length} 个文件`
-              )
-            }
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
+          {!isRealDataMode && (
+            <button
+              type="button"
+              data-testid="changes-revert-all-btn"
+              disabled={visibleChanges.length === 0}
+              title="撤销当前范围全部变更"
+              aria-label="撤销全部"
+              onClick={() =>
+                onRequestRevert(
+                  visibleChanges.map((c) => c.id),
+                  `当前范围全部 ${visibleChanges.length} 个文件`
+                )
+              }
+              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -774,16 +773,18 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
                       <Copy className="w-3.5 h-3.5" />
                     </button>
 
-                    <button
-                      type="button"
-                      data-testid="changes-file-revert-btn"
-                      title="撤销此文件"
-                      aria-label={`撤销 ${fileName}`}
-                      onClick={() => onRequestRevert([item.id], fileName)}
-                      className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </button>
+                    {!isRealDataMode && (
+                      <button
+                        type="button"
+                        data-testid="changes-file-revert-btn"
+                        title="撤销此文件"
+                        aria-label={`撤销 ${fileName}`}
+                        onClick={() => onRequestRevert([item.id], fileName)}
+                        className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
 
                     <div className="relative">
                       <button
@@ -825,17 +826,19 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
                           >
                             复制路径
                           </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setRowMenuId(null);
-                              onRequestRevert([item.id], fileName);
-                            }}
-                            className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] cursor-pointer"
-                          >
-                            撤销此文件
-                          </button>
+                          {!isRealDataMode && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setRowMenuId(null);
+                                onRequestRevert([item.id], fileName);
+                              }}
+                              className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] cursor-pointer"
+                            >
+                              撤销此文件
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

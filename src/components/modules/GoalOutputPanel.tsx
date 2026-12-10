@@ -353,6 +353,7 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
 
   const handleDownloadBinary = () => {
     if (!activeOutputItem) return;
+    if (isRealDataMode && !activeOutputItem.content) return;
     const filename = sanitizeDownloadFilename(activeOutputItem.title);
     const content =
       activeOutputItem.content ||
@@ -821,6 +822,12 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
                       type="button"
                       onClick={handleDownloadBinary}
                       data-testid="right-panel-binary-download-btn"
+                      disabled={isRealDataMode && !activeOutputItem.content}
+                      title={
+                        isRealDataMode && !activeOutputItem.content
+                          ? '暂无可下载内容'
+                          : undefined
+                      }
                       className="h-8 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />

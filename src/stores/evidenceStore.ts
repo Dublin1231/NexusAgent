@@ -148,13 +148,15 @@ export function createEvidenceStore(
     },
 
     deleteEvidenceFile: (fileId) => {
+      const deps = getDeps();
+      if (deps.isRealMode) return;
       const target = store.getState().evidenceFiles.find((f) => f.id === fileId);
       store.setState((prev) => ({
         ...prev,
         evidenceFiles: prev.evidenceFiles.filter((f) => f.id !== fileId),
       }));
       if (target) {
-        getDeps().addToast('已删除存证（演示数据）', target.name);
+        deps.addToast('已删除存证（演示数据）', target.name);
       }
     },
 

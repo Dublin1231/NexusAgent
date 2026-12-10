@@ -427,6 +427,7 @@ export const ConfirmationDialogModal: React.FC = () => {
     removeProject: s.removeProject,
   }));
   const devSpecsVisible = useSettingsStore((s) => s.devSpecsVisible);
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
 
   const cleanupCandidates = evidenceFiles.filter((f) => f.status !== '已核验').slice(0, 3);
   const targetWorkflow = workflows.find((w) => w.id === (confirmDialog.targetId || activeWorkflowId));
@@ -436,6 +437,7 @@ export const ConfirmationDialogModal: React.FC = () => {
   const [terminateReason, setTerminateReason] = useState('');
 
   if (confirmDialog.type === 'none') return null;
+  if (isRealDataMode && confirmDialog.type === 'delete_files') return null;
 
   const close = () => {
     setDeleteConfirmInput('');
@@ -467,19 +469,21 @@ export const ConfirmationDialogModal: React.FC = () => {
                 { id: 'terminate_run', label: '终止运行' },
                 { id: 'clear_memory', label: '清空记忆' },
                 { id: 'remove_project', label: '移除项目' },
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => switchDialogType(item.id as ConfirmDialogState['type'])}
-                  className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                    confirmDialog.type === item.id
-                      ? 'bg-[var(--color-text)] text-[var(--color-surface)] font-medium'
-                      : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
+              ]
+                .filter((item) => !isRealDataMode || item.id !== 'delete_files')
+                .map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => switchDialogType(item.id as ConfirmDialogState['type'])}
+                    className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+                      confirmDialog.type === item.id
+                        ? 'bg-[var(--color-text)] text-[var(--color-surface)] font-medium'
+                        : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
             </div>
           </div>
         )}
