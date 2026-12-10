@@ -640,6 +640,6 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - `GET /api/v1/agents` 在 real 模式未实现（`40400`），能力查询走 `/api/v1/agents/:id/capabilities`。
 - ~~P2 在 `merge-s1` 默认驱动第一轮失败，失败点在强杀之后的 `assertAllDead`（PID 31720 被 CIM 查到，`isPidAlive` 判为已退出），和前两次强杀前的夹具抖动不是同一种失败；整轮重跑通过；建议补充残留进程的身份诊断信息，以便区分 PID 复用和真实残留。~~ 已在 S1-tail（`37e2ccb`）改为有界轮询（3s、每 200ms）并输出 `[CIM-DIAG]` 身份诊断，最终断言仍为 0 残留；合并验证 3 轮未复现。
 - `ProcessTreeUnverifiedError` 类名不准确：21 处 `throw` 全部来自 procguard、Job 与启动失败，没有一处是能力门禁；以后单独改名。
-- `p2b-vr211-gateway.mjs` 第 330 行 `path.resolve(process.env.LOCALAPPDATA || '')`：`LOCALAPPDATA` 未设置时会解析成 cwd，ACL 快照会对错目录；连同 `p2b-lib.mjs:570` 的 Magpie 路径、`scripts/p2/gateway-verify.mjs:24`，合成一张单子统一处理。
+- `p2b-vr211-gateway.mjs` 第 330、909 行 `path.resolve(process.env.LOCALAPPDATA || '')`：`LOCALAPPDATA` 未设置时会解析成 cwd，ACL 快照会对错目录；连同 `p2b-lib.mjs:570` 的 Magpie 路径、`scripts/p2/gateway-verify.mjs:24`，合成一张单子统一处理。
 - `assertAllDead` 超时后最后一轮诊断会重复打印一遍（外观问题）。
 - `LOCALAPPDATA` 为相对路径时，报错文案也写「未设置」（文案不准确，行为正确）。
