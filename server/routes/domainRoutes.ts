@@ -215,5 +215,8 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
     })
   );
 
+  // ---------------- executors ----------------
+  r.delete('/api/v1/executors/:id', handle((req) => svc.deleteExecutor(req.params.id)));
+
   return r;
 }
