@@ -461,6 +461,90 @@ test('预暂存文件不纳入快照，快照前后 git diff --cached 完全不�
   }
 });
 
+test('已有历史提交后无新改动的成功运行仍写完整 base 摘要', async () => {
+  const rig = await createRig();
+  try {
+    applyWorktreeChanges(rig.worktreePath);
+    const firstRun = rig.runs.start({ taskId: TASK_ID, commit: 'will-be-replaced' }, ACTOR);
+    await rig.runs.waitFor(firstRun.id);
+    assert.equal(rig.runs.get(firstRun.id).outcome, 'succeeded');
+    const firstHead = rawGit(rig.worktreePath, ['rev-parse', 'HEAD']).trim();
+
+    const secondRun = rig.runs.start({ taskId: TASK_ID, commit: 'will-be-replaced' }, ACTOR);
+    await rig.runs.waitFor(secondRun.id);
+    assert.equal(rig.runs.get(secondRun.id).outcome, 'succeeded');
+    assert.equal(rawGit(rig.worktreePath, ['rev-parse', 'HEAD']).trim(), firstHead);
+
+    const expected = expectedChanges(rig.worktreePath, rig.base);
+    const rows = changeRows(rig.db);
+    assert.equal(rows.length, expected.files.length);
+    for (const file of expected.files) {
+      const row = rows.find((candidate) => candidate.path === file.path);
+      assert.ok(row, `缺少 changes 行：${file.path}`);
+      assert.equal(row.changeType, file.changeType);
+      assert.equal(Number(row.additions), file.additions);
+      assert.equal(Number(row.deletions), file.deletions);
+      assert.equal(row.runId, secondRun.id);
+      assert.equal(row.headCommit, firstHead);
+    }
+
+    const payloads = changeUpdatedPayloads(rig.db).filter((payload) => payload.runId === secondRun.id);
+    assert.equal(payloads.length, 1);
+    assert.deepEqual(payloads[0].summary, {
+      totalFiles: expected.files.length,
+      totalAdditions: expected.totalAdditions,
+      totalDeletions: expected.totalDeletions,
+    });
+
+    const dto = await createChangeService({ db: rig.db }).getTaskChanges(TASK_ID);
+    assert.equal(dto.totalFiles, expected.files.length);
+    assert.equal(dto.totalAdditions, expected.totalAdditions);
+    assert.equal(dto.totalDeletions, expected.totalDeletions);
+  } finally {
+    await rig.close();
+  }
+});
+
+test('历史提交 diff 中的预暂存文件在快照后仍保持原暂存 patch', async () => {
+  const rig = await createRig();
+  try {
+    writeFile(rig.worktreePath, 'README.md', 'historical readme\n');
+    writeFile(rig.worktreePath, 'modify.txt', 'first modify\n');
+    const firstRun = rig.runs.start({ taskId: TASK_ID, commit: 'will-be-replaced' }, ACTOR);
+    await rig.runs.waitFor(firstRun.id);
+    assert.equal(rig.runs.get(firstRun.id).outcome, 'succeeded');
+    const firstHead = rawGit(rig.worktreePath, ['rev-parse', 'HEAD']).trim();
+
+    writeFile(rig.worktreePath, 'README.md', 'staged readme\n');
+    rawGit(rig.worktreePath, ['add', 'README.md']);
+    const beforePatch = rawGit(rig.worktreePath, ['diff', '--cached', '--no-color']);
+    const beforePaths = rawGit(rig.worktreePath, ['diff', '--cached', '--name-only', '-z']);
+    writeFile(rig.worktreePath, 'second.txt', 'second\n');
+
+    const secondRun = rig.runs.start({ taskId: TASK_ID, commit: 'will-be-replaced' }, ACTOR);
+    await rig.runs.waitFor(secondRun.id);
+    assert.equal(rig.runs.get(secondRun.id).outcome, 'succeeded');
+    const secondHead = rawGit(rig.worktreePath, ['rev-parse', 'HEAD']).trim();
+    assert.notEqual(secondHead, firstHead);
+
+    const afterPatch = rawGit(rig.worktreePath, ['diff', '--cached', '--no-color']);
+    const afterPaths = rawGit(rig.worktreePath, ['diff', '--cached', '--name-only', '-z']);
+    assert.equal(afterPatch, beforePatch);
+    assert.equal(afterPaths, beforePaths);
+
+    const committedPaths = rawGit(rig.worktreePath, ['show', '--format=', '--name-only', secondHead])
+      .split(/\r?\n/)
+      .filter(Boolean);
+    assert.equal(committedPaths.includes('README.md'), false);
+    assert.equal(committedPaths.includes('second.txt'), true);
+
+    const payloads = changeUpdatedPayloads(rig.db).filter((payload) => payload.runId === secondRun.id);
+    assert.equal(payloads.length, 1);
+  } finally {
+    await rig.close();
+  }
+});
+
 test('index.lock 导致快照失败时只写 run_diagnostics，运行终态保持成功', async () => {
   const rig = await createRig({ onEnsure: applyWorktreeChanges });
   const lockPath = path.resolve(

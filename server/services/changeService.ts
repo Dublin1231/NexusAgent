@@ -366,8 +366,14 @@ export class ChangeService {
     });
   }
 
-  private async readSnapshotPaths(worktreePath: string, env: NodeJS.ProcessEnv): Promise<string[]> {
-    const res = await runGit(['diff', '--cached', '--name-status', '-M', '-z'], { cwd: worktreePath, env });
+  private async readSnapshotPaths(
+    worktreePath: string,
+    oldHead: string,
+    newCommit: string
+  ): Promise<string[]> {
+    const res = await runGit(['diff', '--name-status', '-M', '-z', oldHead, newCommit], {
+      cwd: worktreePath,
+    });
     const paths = new Set<string>();
     for (const entry of parseNameStatusZ(res.stdout)) {
       if (entry.path) paths.add(entry.path);
@@ -435,7 +441,6 @@ export class ChangeService {
     let commit: string | null = null;
     let headCommit = '';
     let files: SnapshotFileSummary[] = [];
-    let snapshotPaths: string[] = [];
 
     try {
       await this.withGitErrors(run.task_id, '生成运行快照', async () => {
@@ -448,24 +453,22 @@ export class ChangeService {
           });
         }
 
+        const oldHead = (await runGit(['rev-parse', '--verify', 'HEAD'], { cwd: worktree.path })).stdout.trim();
+        files = await this.readSnapshotFiles(worktree.path, worktree.base_commit, tempEnv);
         const tree = (await runGit(['write-tree'], { cwd: worktree.path, env: tempEnv })).stdout.trim();
-        const headTree = (await runGit(['rev-parse', 'HEAD^{tree}'], { cwd: worktree.path })).stdout.trim();
+        const headTree = (await runGit(['rev-parse', `${oldHead}^{tree}`], { cwd: worktree.path })).stdout.trim();
         if (tree !== headTree) {
-          files = await this.readSnapshotFiles(worktree.path, worktree.base_commit, tempEnv);
-          snapshotPaths = await this.readSnapshotPaths(worktree.path, tempEnv);
-          if (snapshotPaths.length === 0) {
-            snapshotPaths = [
-              ...new Set(files.flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path]))),
-            ];
-          }
           const newCommit = (
-            await runGit(['commit-tree', tree, '-p', 'HEAD', '-m', `nexus: snapshot ${runId}`], {
+            await runGit(['commit-tree', tree, '-p', oldHead, '-m', `nexus: snapshot ${runId}`], {
               cwd: worktree.path,
             })
           ).stdout.trim();
           await runGit(['update-ref', 'HEAD', newCommit], { cwd: worktree.path });
           commit = newCommit;
-          await runGit(['reset', '--mixed', 'HEAD', '--', ...snapshotPaths], { cwd: worktree.path });
+          const snapshotPaths = await this.readSnapshotPaths(worktree.path, oldHead, newCommit);
+          if (snapshotPaths.length > 0) {
+            await runGit(['reset', '--mixed', 'HEAD', '--', ...snapshotPaths], { cwd: worktree.path });
+          }
         }
         headCommit = (await runGit(['rev-parse', 'HEAD'], { cwd: worktree.path })).stdout.trim();
       });
