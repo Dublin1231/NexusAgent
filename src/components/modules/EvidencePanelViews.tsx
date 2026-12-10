@@ -888,21 +888,25 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
                 <span>归档</span>
               </button>
 
-              <div className="my-1 border-t border-[var(--color-border)]" />
+              {!isRealDataMode && (
+                <>
+                  <div className="my-1 border-t border-[var(--color-border)]" />
 
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="files-panel-footer-delete"
-                onClick={() => {
-                  setFooterMenuOpen(false);
-                  onRequestDelete(file);
-                }}
-                className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] flex items-center gap-2 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                <span>删除存证</span>
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="files-panel-footer-delete"
+                    onClick={() => {
+                      setFooterMenuOpen(false);
+                      onRequestDelete(file);
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] flex items-center gap-2 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>删除存证</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
