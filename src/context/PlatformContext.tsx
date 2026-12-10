@@ -58,9 +58,10 @@ const PlatformEffects: React.FC<{ stores: PlatformStoresRegistry }> = ({ stores 
       .then(({ value }) => {
         if (cancelled) return;
         const ui = stores.uiStore.getState();
-        if (value?.completed) {
+        const autostart = window.location.search.includes('autostart=1');
+        if (value?.completed === true) {
           if (ui.showOnboarding) ui.completeOnboarding();
-        } else if (value && !ui.showOnboarding) {
+        } else if (!autostart) {
           ui.reopenOnboarding();
         }
       })
