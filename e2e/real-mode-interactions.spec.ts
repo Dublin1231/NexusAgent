@@ -53,16 +53,20 @@ async function openGoalFromSidebar(
   if (await showAll.count()) {
     await showAll.first().click();
   }
-  const sidebar = page.getByText('按项目分组', { exact: true }).locator('xpath=../..');
+  const sidebar = page.getByTestId('sidebar-project-groups');
+  await expect(sidebar).toHaveCount(1);
   const projectButton = sidebar.getByRole('button', { name: projectName, exact: true });
   await expect(projectButton).toHaveCount(1);
   if ((await projectButton.getAttribute('aria-expanded')) !== 'true') {
     await projectButton.click();
   }
-  const goalButton = projectButton
-    .locator('xpath=..')
-    .getByRole('button')
-    .filter({ hasText: title });
+  const projectGroup = sidebar
+    .getByTestId('sidebar-project-group')
+    .filter({
+      has: page.getByRole('button', { name: projectName, exact: true }),
+    });
+  await expect(projectGroup).toHaveCount(1);
+  const goalButton = projectGroup.getByRole('button').filter({ hasText: title });
   await expect(goalButton).toHaveCount(1);
   await goalButton.click();
   await expect(page.getByTestId('chat-main-column')).toBeVisible();
