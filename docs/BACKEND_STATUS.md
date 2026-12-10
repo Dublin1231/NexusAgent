@@ -611,12 +611,14 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 
 | 项 | 结果 |
 | :--- | :--- |
-| 合入方式 | `merge/be-333-fe-09-fe-10` 以 `--ff-only` 合入 main，HEAD `2891264`；三个源分支 `feat/be-dispatch-branch-queue-sse` @ `7cead70`、`feat/fe-09-workflow-preview` @ `5a1b4ce`、`feat/fe-10-real-hide` @ `8d598de`；BE-333b 随后以 `merge/be-333b` 快进合入 main `1cdbef1`；BE-310c（分支 `feat/be-310b-job-members`，历史上误称 310b）随后以 `merge/be-310b` 合入 main `4ab766c`；VR-212 脚本随后以 `merge/vr212-product-procguard` 合入 main `7d725b7`；S1 随后以 `merge/s1-codex-gate` 合入 main `1d95fc1` |
+| 合入方式 | `merge/be-333-fe-09-fe-10` 以 `--ff-only` 合入 main，HEAD `2891264`；三个源分支 `feat/be-dispatch-branch-queue-sse` @ `7cead70`、`feat/fe-09-workflow-preview` @ `5a1b4ce`、`feat/fe-10-real-hide` @ `8d598de`；BE-333b 随后以 `merge/be-333b` 快进合入 main `1cdbef1`；BE-310c（分支 `feat/be-310b-job-members`，历史上误称 310b）随后以 `merge/be-310b` 合入 main `4ab766c`；VR-212 脚本随后以 `merge/vr212-product-procguard` 合入 main `7d725b7`；S1 随后以 `merge/s1-codex-gate` 合入 main `1d95fc1`；S1-tail 随后以 `merge/s1-tail` 合入 main `37e2ccb`（源 `feat/s1-tail` @ `9efcfce`） |
 | BE-333a | ✅ 已完成（`7cead70`）：`DispatchResult` / `DispatchRunItem.branch`（string \| null）；`run.queued` / `run.updated` payload 带 `queuePosition`；`run.started` payload 带 `branch`；SlotService 五种队列变化（入队、放行、cancel、promote、超时移除）都有回调。333b ✅ 已完成（`1cdbef1`）：按 OQ-07 维持「事件只通知、不带业务数据」，`RunDto` 增加 queuePosition/branch 计算字段，bootstrap 返回活跃 runs，requeue 补发 `run.queued`，前端 `STREAM_EVENT_TYPES` 加 `run.updated` |
 | FE-09 | ✅ 已完成（`a6facf1`、`5a1b4ce`）：real 模式预览横幅、禁用单步调试与试运行入口、去除“仿真”文案、编排页 AC-27；`?dev=1` 例外：real + `?dev=1` 下运行入口仍可用 |
 | FE-10 | 10a ✅ 已完成（`8d598de`）：real 模式隐藏 Gemini 兜底、侧边聊天、仿真入口、暂停/继续、设置里无关分区，资料页演示统计、存证「演示」角标、开发者开关不再显示，短文案替换完成；走查 H4：基线 5 处（AuthModal:904、SpaceAndCodexModals:515、AgentsModule:1623/1714、SettingsModule:2299），4 处已改成短说法，SettingsModule:2303 保留；派发卡（RouterDispatchCard）当前没有这句完整口径，随 FE-03 S-10 摘要行处理；10b 未开始：real 模式交互 toast 与菜单/弹窗仍含「演示」（`DirectThreadComponents:1424/1581`、`FilesModule:409/417/425`、`GoalOutputPanel:541/545/549`、`RightPanelTabViews:627`、`EvidencePanelViews:1318`） |
 | S1 | 部分解除（`1d95fc1`）：Codex `processTreeKill = verified`，只读 + 命令任务放开；可写 / 需审批仍返回 `42230`（缺 `worktreeCompatible`，待 VR-210 托管 unelevated 验证）；预算文件改到 `%LOCALAPPDATA%` 且缺失时 fail-closed；脚本输出改为独立证据文件 |
+| S1-tail | ✅ 已完成（`37e2ccb`，源 `9efcfce`）：预算文件只认 `%LOCALAPPDATA%`，未设置或为相对路径时直接 fail-closed（不再回退 `%TEMP%`），vr211/vr212 托管目录同步；损坏文件与带 BOM 文件处理，`server/test/p2bBudget.test.ts` T1–T7；`capabilities.json` 的 `generatedAt` 对齐 `f69ccec`（`2026-12-09T20:25:31+08:00`）；`errors.ts` 注释按现场更正；P2 `assertAllDead` 改为有界轮询并输出 `[CIM-DIAG]` 诊断 |
 | 验证 | `npm ci`、`npm run lint`、`npm test` 通过（507 tests / 500 pass / 0 fail / 7 skipped，默认驱动与 node:sqlite 两种驱动结果相同）；build、e2e（16 tests / 13 passed / 3 skipped）、procguard（17 tests / 0 failed）、doctor、dev:fake（首页、`/api/health`、`/api/v1/bootstrap` 均 200，`runs` 为数组）均已复验 |
+| S1-tail 验证 | `npm run lint` 通过；`npm test` 默认驱动与 node:sqlite 均为 514 tests / 507 pass / 0 fail / 7 skipped（比 S1 多出的 7 个就是 T1–T7）；`p2bBudget.test.ts` 7/7；`process.test.ts` 连跑 3 轮均为 12 pass / 0 fail / 1 skipped，未出现 `[CIM-DIAG]` |
 
 **遗留（非阻断）**
 
@@ -628,12 +630,16 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - ~~VR-212 预算状态文件在 `%TEMP%\nexus-p2b\call-budget.json`：删掉等于重置，文件缺失时 `readCallBudget()` 默认返回 `{used:0, limit:8}`（闸门形同虚设）。~~ 已在 S1（`1d95fc1`）改到 `%LOCALAPPDATA%\nexus-p2b\call-budget.json`，缺失时 fail-closed。
 - `post_kill_15s` 实际是 15 秒窗口内的轮询，残留清零就提前返回（本次 `elapsedMs=614`），字段名容易误读成「等满 15 秒」。
 - ~~`scripts/p2/p2b-vr212-procguard.mjs:921` 仍把输出写到 `server/agents/codex/fixtures/p2b-vr212-codex.jsonl`；再跑一次会覆盖 `codexProtocol.test.ts` 依赖的非协议样本，要改成新证据文件名。~~ 已在 S1（`1d95fc1`）改为 `p2b-vr212-codex.product-procguard.jsonl`。
-- ~~`server/agents/capabilities.json` 里 codex 的 `processTreeKill` 仍是 `unverified`，note 里「下一轮预算 1 次复测」已过时；S1 门禁放行要等产品决策后再改。~~ 已在 S1（`1d95fc1`）改为 `verified`；`generatedAt` 仍未更新（见下）。
+- ~~`server/agents/capabilities.json` 里 codex 的 `processTreeKill` 仍是 `unverified`，note 里「下一轮预算 1 次复测」已过时；S1 门禁放行要等产品决策后再改。~~ 已在 S1（`1d95fc1`）改为 `verified`；`generatedAt` 已在 S1-tail（`37e2ccb`）更新。
 - ~~`processManager.ts:61` 的注释仍写 BE-310b，脚本头部用法注释仍是旧 `CREATE_SUSPENDED` 说法。~~ 已在 S1（`1d95fc1`）修正。
 - Claude 没有用产品宿主（`nexus-procguard.exe`）复测，`processTreeKill` 的 caveat 仍在。
-- `LOCALAPPDATA` 未设置时预算文件会退回 `%TEMP%`，以后改为直接 fail-closed。
-- 重新批预算的办法：产品负责人在 `%LOCALAPPDATA%\nexus-p2b\call-budget.json` 手工写入新的 limit，必须使用无 BOM 的 UTF-8；带 BOM 会让 `JSON.parse` 失败。
+- ~~`LOCALAPPDATA` 未设置时预算文件会退回 `%TEMP%`，以后改为直接 fail-closed。~~ 已在 S1-tail（`37e2ccb`）改为直接 fail-closed，未设置和相对路径都按耗尽处理（T2/T3）。
+- 重新批预算的办法：产品负责人在 `%LOCALAPPDATA%\nexus-p2b\call-budget.json` 手工写入新的 limit，必须使用无 BOM 的 UTF-8；带 BOM 会让 `JSON.parse` 失败。S1-tail 合入后 `%LOCALAPPDATA%\nexus-p2b\call-budget.json` 不存在，预算视为耗尽（预期行为）；代码不再读取 `%TEMP%\nexus-p2b\call-budget.json`，该文件暂时保留，由用户自行处理。
 - vr210、vr211 脚本也读新的预算路径，同样按 8/8 被拦（预期行为）。
-- `server/process/errors.ts` 的 `processTreeKill=unverified` 字面量命名容易误导；预算 fail-closed 没有单测；`capabilities.json` 的 `generatedAt` 没更新。
+- ~~`server/process/errors.ts` 的 `processTreeKill=unverified` 字面量命名容易误导；预算 fail-closed 没有单测；`capabilities.json` 的 `generatedAt` 没更新。~~ 已在 S1-tail（`37e2ccb`）处理：`errors.ts` 注释按现场更正（能力门禁走 `CodexCapabilityGateError` / `42230`，不走 `ProcessTreeUnverifiedError`）；fail-closed 单测见 T1–T7；`generatedAt` 已更新。
 - `GET /api/v1/agents` 在 real 模式未实现（`40400`），能力查询走 `/api/v1/agents/:id/capabilities`。
-- P2 在 `merge-s1` 默认驱动第一轮失败，失败点在强杀之后的 `assertAllDead`（PID 31720 被 CIM 查到，`isPidAlive` 判为已退出），和前两次强杀前的夹具抖动不是同一种失败；整轮重跑通过；建议补充残留进程的身份诊断信息，以便区分 PID 复用和真实残留。
+- ~~P2 在 `merge-s1` 默认驱动第一轮失败，失败点在强杀之后的 `assertAllDead`（PID 31720 被 CIM 查到，`isPidAlive` 判为已退出），和前两次强杀前的夹具抖动不是同一种失败；整轮重跑通过；建议补充残留进程的身份诊断信息，以便区分 PID 复用和真实残留。~~ 已在 S1-tail（`37e2ccb`）改为有界轮询（3s、每 200ms）并输出 `[CIM-DIAG]` 身份诊断，最终断言仍为 0 残留；合并验证 3 轮未复现。
+- `ProcessTreeUnverifiedError` 类名不准确：21 处 `throw` 全部来自 procguard、Job 与启动失败，没有一处是能力门禁；以后单独改名。
+- `p2b-vr211-gateway.mjs` 第 330 行 `path.resolve(process.env.LOCALAPPDATA || '')`：`LOCALAPPDATA` 未设置时会解析成 cwd，ACL 快照会对错目录；连同 `p2b-lib.mjs:570` 的 Magpie 路径、`scripts/p2/gateway-verify.mjs:24`，合成一张单子统一处理。
+- `assertAllDead` 超时后最后一轮诊断会重复打印一遍（外观问题）。
+- `LOCALAPPDATA` 为相对路径时，报错文案也写「未设置」（文案不准确，行为正确）。
