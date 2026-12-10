@@ -8,6 +8,16 @@ export interface ProcessSnapshot {
   createdAt: string;
 }
 
+export interface ProcessIdentity {
+  pid: number;
+  createdAt: string;
+}
+
+export interface ProcessIdentityMatch {
+  alive: ProcessSnapshot[];
+  reused: { expected: ProcessIdentity; actual: ProcessSnapshot }[];
+}
+
 const PS_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $list = Get-CimInstance Win32_Process | ForEach-Object {
@@ -66,6 +76,29 @@ export function collectProcessTreePids(rootPid: number): number[] {
     queue.push(...(children.get(pid) ?? []));
   }
   return result;
+}
+
+/**
+ * 按 pid + createdAt 比对期望身份与 CIM 快照：
+ * 同 pid 同 createdAt 为真实残留；同 pid 不同 createdAt 为 PID 复用；pid 不在快照视为已退出。
+ */
+export function matchProcessIdentities(
+  expected: readonly ProcessIdentity[],
+  snapshot: readonly ProcessSnapshot[]
+): ProcessIdentityMatch {
+  const actualByPid = new Map(snapshot.map((row) => [row.pid, row]));
+  const alive: ProcessSnapshot[] = [];
+  const reused: ProcessIdentityMatch['reused'] = [];
+  for (const identity of expected) {
+    const actual = actualByPid.get(identity.pid);
+    if (!actual) continue;
+    if (actual.createdAt === identity.createdAt) {
+      alive.push(actual);
+    } else {
+      reused.push({ expected: identity, actual });
+    }
+  }
+  return { alive, reused };
 }
 
 export function isPidAlive(pid: number): boolean {
