@@ -17,10 +17,15 @@ import { createProjectRouter } from './routes/projectRoutes';
 import { createChangeRouter } from './routes/changeRoutes';
 import { createAppStateRouter } from './routes/appStateRoutes';
 import { createWorktreeRouter } from './routes/worktreeRoutes';
+import { createMergeRouter } from './routes/mergeRoutes';
+import { createInboxRouter } from './routes/inboxRoutes';
+import { createGatewayRouter } from './routes/gatewayRoutes';
 import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
 import { createGeminiRouter, createUnavailableGeminiRouter } from './routes/geminiRoutes';
 import { createDomainRouter } from './routes/domainRoutes';
 import { createDomainService } from './services/domainService';
+import { createMergeService, type MergeService } from './services/mergeService';
+import { createNotificationService } from './services/notificationService';
 import { openDatabase, type SqliteDriverName } from './db/driver';
 import { runMigrations } from './db/migrate';
 import { seedDemoDatabase, upsertDemoProject } from './db/demoSeed';
@@ -144,10 +149,15 @@ export function createApp(ctx: AppContext): CreatedApp {
   const db = config.dataMode === 'real' ? ctx.db! : openDatabase(':memory:', config.sqliteDriver);
   const hub = new EventHub(db, ctx.stream);
   const outbox = createOutbox(db, hub);
+  const notifications = createNotificationService(db);
   const settings = createSettingsService(db);
   const budget = createBudgetService(db, settings);
   const usage = createUsageService(db);
-  const domain = createDomainService(db, { assertBudget: (a) => budget.assertNotPaused(a) });
+  let merges!: MergeService;
+  const domain = createDomainService(db, {
+    assertBudget: (a) => budget.assertNotPaused(a),
+    triggerMerge: (approvalId, actor) => merges.executeApprovedMerge(approvalId, actor),
+  });
   const evidence = createEvidenceService(db);
   const catalog = createCatalogService(db, createSecretStore(config.dataMode === 'real' ? config.dataDir : null));
   const slots = new SlotService(() => settings.get().worktreeMaxParallel);
@@ -156,6 +166,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     rootDir: ctx.worktreesRoot ?? path.join(config.dataDir, 'worktrees'),
     ...ctx.worktreeOptions,
   });
+  merges = createMergeService({ db, worktrees, domain });
   const adapterFactory = createAdapterFactory({
     mode: config.adapterMode,
     fakeOptions: ctx.fakeAdapter ?? {},
@@ -188,7 +199,7 @@ export function createApp(ctx: AppContext): CreatedApp {
           workflows: [],
           agents: [],
           approvals: snap.approvals,
-          notifications: [],
+          notifications: notifications.list().items,
         })
       );
     });
@@ -247,6 +258,21 @@ export function createApp(ctx: AppContext): CreatedApp {
   app.use(createChangeRouter({ db }));
   app.use(createAppStateRouter({ db }));
   app.use(createWorktreeRouter({ worktrees, settings }));
+
+  if (config.dataMode === 'real') {
+    app.use(createMergeRouter({ merges }));
+    app.use(
+      createInboxRouter({
+        db,
+        registry: adapterRegistry,
+        domain,
+        notifications,
+        hub,
+        outbox,
+      })
+    );
+    app.use(createGatewayRouter({ gateway: null, catalog }));
+  }
 
   // real 模式下未实现的 /api/v1 接口统一返回 404 包络，避免落到前端 HTML 兜底
   if (config.dataMode === 'real') {
