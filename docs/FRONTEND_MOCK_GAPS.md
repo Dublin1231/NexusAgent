@@ -5,6 +5,8 @@
 > 目标：逐页列出前端仍在使用的 mock、写死、占位数据，并标注应对应的接口/字段。没有对应后端字段的，单独标 **无对应后端字段**。
 >
 > 原则：mock 不是真实数据；演示 toast 不是已接入；本地 state 不是持久化。
+>
+> 2026-12-11 M1-3 更新：本批已接线的行用删除线标出；FE-06b / FE-08b 的未完成项继续保留。
 
 ---
 
@@ -58,8 +60,8 @@
 | 任务标签 | 按 `goalTaskIds`/标题/前 4 条回退 | `getTasksForGoal` | `GET /tasks?goalId=` | 回退逻辑会把无关任务算进来 |
 | 子智能体标签 | 固定 5 个演示子智能体 | `buildGoalSubAgents` | `GET /goals/:id/subagents` | 不是真实派生 |
 | 子智能体控制 | 本地 `statusOverrides` | `ChatModule` | `POST /goals/:id/subagents/:id/{pause|resume|stop}` | 只改本地状态 |
-| 变更标签 | 消息 diff + 代码 Diff 存证 + 4 个硬编码文件 | `buildGoalChanges` | `GET /goals/:id/changes` | scopes 全部写死 |
-| 撤销变更 | 本地从列表移除 | `ChatModule` | `POST /goals/:id/changes/revert` | 不执行 Git 回滚 |
+| 变更标签 | ~~消息 diff + 代码 Diff 存证 + 4 个硬编码文件~~ FE-05（M1-3，`b20845d`）real 改为从 `GET /tasks/:id/changes` 拉取文件列表与单文件 diff；demo 仍用本地数据 | `buildGoalChanges`；`changesApi` | 已实现 | ~~scopes 全部写死~~ real 使用后端 files / scope |
+| 撤销变更 | ~~本地从列表移除~~ FE-05 real 先走应用内确认，再调用 `POST /tasks/:id/changes/revert`；demo 仍本地 | `ChatModule`；`changesApi` | 已实现 | ~~不执行 Git 回滚~~ real 走后端临时索引回滚 |
 | 存证标签 | `INITIAL_EVIDENCE_FILES` + 本地新增 | `PlatformContext` | `GET /evidence` | 待实现 |
 | 终端标签 | 只读演示回放 | `RunsModule`/`RightPanelTabViews` | `GET /runs/:id/logs` | 未连接 PTY |
 | 新标签页搜索 | 本地合并 outputs/evidence/tasks/subagents | `searchNewTabItems` | 无对应后端字段 | **无对应后端字段**；搜索索引待定义 |
@@ -176,13 +178,13 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| Provider 列表 | 10 个目录项 | `createInitialModelProviders` | `GET /model-providers` | 待实现 |
-| 登录态 | “已登录（演示）” | `createInitialModelProviders` | `ModelProviderConfig.loggedIn` | 无真实检测 |
+| Provider 列表 | ~~10 个目录项~~ FE-08a（M1-3，`b20845d`）real 从 `GET /model-providers` 读取；demo 保留目录项 | `settingsStore` | `GET /model-providers` | ~~待实现~~ |
+| 登录态 | ~~“已登录（演示）”~~ real 不再伪造登录态，订阅来源显示「未验证」；真实探测仍未接 | `settingsStore` | `ModelProviderConfig.loggedIn` | 仍缺真实检测 |
 | 检测登录态 | 演示 toast | `SettingsModule` | 目标契约：`POST /providers/:id/detect` | 未定义/未实现 |
-| 自定义厂商 | 本地增删改 | `CustomModelSourcesPanel` | `POST/DELETE /model-providers` | 未调用接口 |
-| 连接测试 | 演示成功/失败 | `CustomModelSourcesPanel` | `POST /model-providers/:id/test` | 未调用接口 |
-| 网关状态 | 固定 `running + 64288` | `createInitialModelProviders` | `GET /model-gateway/status` | 待实现 |
-| 网关启动/停止 | 演示 toast | `CustomModelSourcesPanel` | `POST /model-gateway/start|stop` | 未接入 Magpie |
+| 自定义厂商 | ~~本地增删改~~ FE-08a 已接真实 `POST/DELETE /model-providers`；demo 仍本地 | `CustomModelSourcesPanel`；`settingsStore` | 已实现 | ~~未调用接口~~ |
+| 连接测试 | ~~演示成功/失败~~ FE-08a 已接 `POST /model-providers/:id/test`；真实网关不可用时显示后端错误 | `CustomModelSourcesPanel`；`gatewayApi` | 已实现 | ~~未调用接口~~ |
+| 网关状态 | ~~固定 `running + 64288`~~ FE-08a 已接 `GET /gateway`；real 后端当前返回未配置 | `settingsStore`；`gatewayApi` | 已实现 | 真实网关数据待 FE-08b / BE-402b |
+| 网关启动/停止 | ~~演示 toast~~ FE-08a 已接 `POST /gateway/start|stop`；real 后端当前返回未配置 | `CustomModelSourcesPanel`；`gatewayApi` | 已实现 | 真实启停待 FE-08b / BE-402b |
 | API Key | 只显示末四位 | `CustomModelVendor.apiKeyLast4` | 后端 `hasKey/apiKeyLast4` | 前端无完整 Key（正确） |
 | 模型编排 | 本地 state | `INITIAL_MODEL_ORCHESTRATION` | 目标契约：`GET/PUT /model-orchestration` | 未定义/未实现 |
 
@@ -190,9 +192,9 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 执行者列表 | 3 个预置执行者 | `INITIAL_EXECUTORS` | `GET /executors` | 待实现 |
-| 新增/编辑/删除 | 本地 state | `PlatformContext` | `POST/PATCH/DELETE /executors` | 未调用接口 |
-| 可用性 | 根据 Provider `enabled/configured/loggedIn` 本地判断 | `isExecutorAvailable` | 目标契约：后端校验 | 无真实来源探测 |
+| 执行者列表 | ~~3 个预置执行者~~ FE-08a 已接真实 `GET /executors` | `settingsStore` | 已实现 | ~~待实现~~ |
+| 新增/编辑/删除 | ~~本地 state~~ FE-08a 已接 `POST/PATCH/DELETE /executors` | `PlatformContext`；`settingsApi` | 已实现 | ~~未调用接口~~ |
+| 可用性 | ~~根据 Provider `enabled/configured/loggedIn` 本地判断~~ FE-08a 已接 `GET /agents/detect` + 能力门禁 | `settingsStore` | 已实现 | ~~无真实来源探测~~ |
 | 自定义模型选项 | 仅 `supportsCustomGateway === 'verified'` 可选 | `AgentsModule`/`SettingsModule` | `supportsCustomGateway` | 前端 gating，正确 |
 
 ### 7.7 模型分工与编排（`model-orchestration`）
@@ -209,8 +211,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 4 条规则 | 组件内联 state | `SettingsModule` | 目标契约：`GET/PUT /pre-auth-rules` | 未定义/未实现 |
 | 修改规则 | 本地 state + toast | `SettingsModule` | 目标契约：`PATCH /pre-auth-rules/:id` | 未定义/未实现 |
-| 审批列表 | `INITIAL_APPROVALS` | `PlatformContext` | `GET /approvals` | 待实现 |
-| 审批决策 | 本地改状态；`驳回` 只 toast | `handleApprovalAction` | `POST /approvals/:id/decision` | server 只回显 |
+| 审批列表 | ~~`INITIAL_APPROVALS`~~ FE-06a（M1-3，`b20845d`）real 从 `GET /inbox` / 审批接口读取；demo 保留 | `inboxStore` | 已实现 | ~~待实现~~ |
+| 审批决策 | ~~本地改状态；`驳回` 只 toast~~ FE-06a 已接批准/拒绝/退回、拒绝二次确认与后端决策 | `inboxStore`；`approvalsApi` | 已实现 | ~~server 只回显~~ |
 
 ### 7.9 工作树（`worktree`）
 
@@ -220,7 +222,7 @@
 | 分支前缀 | `work/` | 同上 | 无对应后端字段 | **无对应后端字段** |
 | 自动清理 | `true` | 同上 | 无对应后端字段 | **无对应后端字段** |
 | 最大并行 | `4` | 同上 | 无对应后端字段 | **无对应后端字段** |
-| 工作树实例列表 | **不存在** | — | 目标契约：`GET /worktrees` | **无对应后端字段/接口** |
+| 工作树实例列表 | ~~**不存在**~~ FE-08a 已接 `GET /worktrees`、清理、`40920` 与孤儿目录展示 | `worktreesApi`；`settingsStore` | 已实现 | ~~**无对应后端字段/接口**~~ |
 
 ### 7.10 关于与更新（`about`）
 
@@ -313,4 +315,4 @@
 - 好友、语音、桌宠、导入、多模态、联网、钩子、梦、浏览器、电脑操控、远程控制。
 - 用户资料/认证/活动统计/设备指纹。
 - Agent 工具/知识/权限/评估/版本发布的真实接口。
-- 频道/私信/通知列表接口。
+- 频道/私信接口；~~通知列表接口~~ 已由 BE-507a / FE-06a 接入。
