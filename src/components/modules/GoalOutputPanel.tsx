@@ -234,6 +234,18 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
     return summarizeGoalChanges(activeFiles);
   }, [changes, revertedChangeIds]);
 
+  const goalTasks = useMemo(() => {
+    const changeTaskIds = new Set(
+      changes
+        .map((change) => change.taskId)
+        .filter((taskId): taskId is string => Boolean(taskId))
+    );
+    const scoped = tasks.filter(
+      (task) => task.goalId === goalId || changeTaskIds.has(task.id)
+    );
+    return scoped;
+  }, [tasks, changes, goalId]);
+
   // Reset transient toolbar state when switching tabs
   useEffect(() => {
     setCopied(false);
@@ -492,6 +504,7 @@ export const GoalOutputPanel: React.FC<GoalOutputPanelProps> = ({
           return (
             <ChangesTabView
               changes={changes}
+              tasks={goalTasks}
               revertedIds={revertedChangeIds}
               filterSubAgentId={currentTab.filterSubAgentId}
               focusFileId={currentTab.focusChangeFileId}

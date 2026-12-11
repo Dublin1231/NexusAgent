@@ -14,8 +14,10 @@ import {
   FileDiff,
   FileText,
   FolderOpen,
+  GitMerge,
   HelpCircle,
   ListTree,
+  Loader2,
   MessageSquarePlus,
   MoreHorizontal,
   Pause,
@@ -28,7 +30,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { AgentRun, TaskNode } from '../../types/platform';
+import { AgentRun, FileDiffItem, TaskNode } from '../../types/platform';
 import { useSettingsStore } from '../../stores';
 import {
   ChangeScope,
@@ -49,6 +51,26 @@ import { AgentIcon } from '../common/AgentIcon';
 import { MiddleEllipsisText } from '../common/MiddleEllipsisText';
 import { DirectFileDiffGroup } from './DirectThreadComponents';
 import { safeCopyText } from '../../utils/clipboard';
+import {
+  CHANGE_TYPE_LABELS,
+  changesApi,
+  parseUnifiedDiff,
+  planRevert,
+  resolveChangesSource,
+  toApiErrorInfo,
+  toRealChangeRows,
+  type ApiErrorInfo,
+  type RealChangeRow,
+  type TaskChanges,
+} from '../../services/api/changesApi';
+import {
+  MERGE_CONFLICT_OPTIONS,
+  mergeApi,
+  planMergeRequest,
+  type MergeApiError,
+  type MergeConflictOption,
+  type MergeRequestResult,
+} from '../../services/api/mergeApi';
 
 // ============================================================================
 // 1. 「任务」标签视图（原最右侧「任务拓扑与协同流」原样迁入）
@@ -450,8 +472,103 @@ const SCOPE_LABELS: Record<ChangeScope, string> = {
   uncommitted: '未提交',
 };
 
+interface RealChangeDiffProps {
+  taskId: string;
+  filePath: string;
+  branch: string;
+}
+
+const RealChangeDiff: React.FC<RealChangeDiffProps> = ({ taskId, filePath, branch }) => {
+  const [diff, setDiff] = useState<FileDiffItem | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+
+  useEffect(() => {
+    if (!taskId) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setDiff(null);
+    setTruncated(false);
+    changesApi
+      .getChangeFile(taskId, filePath)
+      .then((detail) => {
+        if (cancelled) return;
+        if (detail.binary) {
+          setError('二进制文件已变更，无法显示文本差异');
+          setLoading(false);
+          return;
+        }
+        setDiff(
+          parseUnifiedDiff(filePath, detail.patch, {
+            branch,
+            additions: detail.additions,
+            deletions: detail.deletions,
+            id: `real-diff-${taskId}-${filePath}`,
+          })
+        );
+        setTruncated(detail.truncated);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const info = toApiErrorInfo(err);
+        setError(info.code ? `错误码 ${info.code} · ${info.message}` : info.message);
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [taskId, filePath, branch]);
+
+  if (loading) {
+    return (
+      <div
+        data-testid="changes-diff-loading"
+        className="py-2 flex items-center gap-2 text-[12px] text-[var(--color-text-muted)]"
+      >
+        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        正在读取单文件差异…
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div
+        data-testid="changes-diff-error"
+        className="py-2 text-[12px] text-[var(--color-danger)] whitespace-pre-wrap"
+      >
+        {error}
+      </div>
+    );
+  }
+  if (!diff || diff.lines.length === 0) {
+    return (
+      <div data-testid="changes-diff-empty" className="py-2 text-[12px] text-[var(--color-text-secondary)]">
+        该文件无文本差异（可能仅权限或模式变更）
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {truncated && (
+        <div
+          data-testid="changes-diff-truncated"
+          className="mb-2 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--color-text-secondary)]"
+        >
+          差异超过 1 MB 或 5000 行，已按后端上限截断
+        </div>
+      )}
+      <DirectFileDiffGroup fileDiffs={[diff]} defaultExpanded hideHeaderSummary />
+    </>
+  );
+};
+
 export interface ChangesTabViewProps {
   changes: GoalChangeFileItem[];
+  tasks?: TaskNode[];
   revertedIds: string[];
   filterSubAgentId?: string;
   focusFileId?: string;
@@ -465,6 +582,7 @@ export interface ChangesTabViewProps {
 
 export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
   changes,
+  tasks = [],
   revertedIds,
   filterSubAgentId,
   focusFileId,
@@ -485,9 +603,127 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
 
+  const [realTaskId, setRealTaskId] = useState<string | null>(null);
+  const [realData, setRealData] = useState<TaskChanges | null>(null);
+  const [realLoading, setRealLoading] = useState(false);
+  const [realError, setRealError] = useState<ApiErrorInfo | null>(null);
+  const [realReloadSeq, setRealReloadSeq] = useState(0);
+  const [realRevertTarget, setRealRevertTarget] = useState<{
+    filePath?: string;
+    label: string;
+  } | null>(null);
+  const [realRevertBusy, setRealRevertBusy] = useState(false);
+  const [realRevertError, setRealRevertError] = useState<string | null>(null);
+  const [mergeConfirmOpen, setMergeConfirmOpen] = useState(false);
+  const [mergeBusy, setMergeBusy] = useState(false);
+  const [mergeResult, setMergeResult] = useState<MergeRequestResult | null>(null);
+  const [mergeError, setMergeError] = useState<MergeApiError | null>(null);
+  const [conflictBusy, setConflictBusy] = useState<MergeConflictOption | null>(null);
+
+  const source = resolveChangesSource(isRealDataMode, realTaskId);
+  const activeTaskId = source.mode === 'real' ? source.taskId : null;
+
+  const taskChoices = useMemo(() => {
+    const seen = new Set<string>();
+    const result: TaskNode[] = [];
+    for (const task of tasks) {
+      if (seen.has(task.id)) continue;
+      seen.add(task.id);
+      result.push(task);
+    }
+    return result;
+  }, [tasks]);
+
+  const realRowsSource = useMemo<RealChangeRow[]>(
+    () => (realData ? toRealChangeRows(realData) : []),
+    [realData]
+  );
+
+  const realMetaById = useMemo(() => {
+    const map = new Map<string, RealChangeRow>();
+    for (const row of realRowsSource) map.set(row.id, row);
+    return map;
+  }, [realRowsSource]);
+
+  const listChanges = useMemo<GoalChangeFileItem[]>(() => {
+    if (source.mode === 'demo') return changes;
+    return realRowsSource.map((row) => ({
+      id: row.id,
+      filePath: row.filePath,
+      branch: row.branch,
+      additions: row.additions,
+      deletions: row.deletions,
+      scopes: ['last_turn', 'all_goal', 'uncommitted'],
+      taskId: realData?.taskId,
+      diff: {
+        id: `diff-${row.id}`,
+        branch: row.branch,
+        filePath: row.filePath,
+        additions: row.additions,
+        deletions: row.deletions,
+        lines: [],
+      },
+    }));
+  }, [source.mode, changes, realRowsSource, realData?.taskId]);
+
+  useEffect(() => {
+    if (!isRealDataMode) return;
+    if (realTaskId && taskChoices.some((task) => task.id === realTaskId)) return;
+    const fromChange = changes.find((change) => change.taskId)?.taskId ?? null;
+    const next =
+      fromChange && taskChoices.some((task) => task.id === fromChange)
+        ? fromChange
+        : taskChoices[0]?.id ?? fromChange;
+    if (next !== realTaskId) setRealTaskId(next);
+  }, [isRealDataMode, realTaskId, taskChoices, changes]);
+
+  useEffect(() => {
+    if (!isRealDataMode) {
+      setRealData(null);
+      setRealLoading(false);
+      setRealError(null);
+      return;
+    }
+    if (!activeTaskId) {
+      setRealData(null);
+      setRealLoading(false);
+      setRealError(null);
+      return;
+    }
+    let cancelled = false;
+    setRealLoading(true);
+    setRealData(null);
+    setRealError(null);
+    changesApi
+      .getTaskChanges(activeTaskId)
+      .then((data) => {
+        if (cancelled) return;
+        setRealData(data);
+        setRealLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setRealData(null);
+        setRealError(toApiErrorInfo(err));
+        setRealLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isRealDataMode, activeTaskId, realReloadSeq]);
+
+  useEffect(() => {
+    setMergeConfirmOpen(false);
+    setMergeResult(null);
+    setMergeError(null);
+    setConflictBusy(null);
+    setRealRevertTarget(null);
+    setRealRevertError(null);
+  }, [activeTaskId]);
+
   useEffect(() => {
     if (!focusFileId && !focusFilePath) return;
-    const target = changes.find(
+    const target = listChanges.find(
       (c) =>
         (focusFileId && c.id === focusFileId) ||
         (focusFilePath && c.filePath === focusFilePath)
@@ -513,20 +749,20 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
       }
     }, 40);
     return () => window.clearTimeout(scrollTimer);
-  }, [focusFileId, focusFilePath, focusChangeSeq, changes]);
+  }, [focusFileId, focusFilePath, focusChangeSeq, listChanges]);
 
   const visibleChanges = useMemo(() => {
     const filtered = filterGoalChanges({
-      changes,
+      changes: listChanges,
       scope,
-      revertedIds,
-      filterSubAgentId,
+      revertedIds: source.mode === 'demo' ? revertedIds : [],
+      filterSubAgentId: source.mode === 'demo' ? filterSubAgentId : undefined,
     });
     return sortGoalChanges(filtered, sortMode);
-  }, [changes, scope, revertedIds, filterSubAgentId, sortMode]);
+  }, [listChanges, scope, revertedIds, filterSubAgentId, sortMode, source.mode]);
 
   const summary = useMemo(() => summarizeGoalChanges(visibleChanges), [visibleChanges]);
-  const filterSubAgent = filterSubAgentId
+  const filterSubAgent = source.mode === 'demo' && filterSubAgentId
     ? subAgents.find((s) => s.id === filterSubAgentId)
     : undefined;
 
@@ -547,10 +783,103 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const handleRefresh = () => {
+    if (source.mode === 'real') {
+      setRealReloadSeq((value) => value + 1);
+      return;
+    }
+    onToast('已刷新变更列表（演示数据）');
+  };
+
+  const handleRequestRevert = (filePath: string | undefined, fileIds: string[], label: string) => {
+    const plan = planRevert(source.mode === 'real', filePath);
+    if (plan.mode === 'demo') {
+      onRequestRevert(fileIds, label);
+      return;
+    }
+    setRealRevertError(null);
+    setRealRevertTarget({ filePath, label });
+  };
+
+  const handleConfirmRealRevert = async () => {
+    if (!realRevertTarget || !activeTaskId) return;
+    setRealRevertBusy(true);
+    setRealRevertError(null);
+    try {
+      const result = await changesApi.revertChange(
+        activeTaskId,
+        realRevertTarget.filePath === undefined
+          ? { all: true }
+          : { filePath: realRevertTarget.filePath }
+      );
+      setRealRevertTarget(null);
+      onToast(
+        '已撤销变更',
+        result.reverted.length > 0 ? `已还原 ${result.reverted.length} 个文件` : realRevertTarget.label
+      );
+      setRealReloadSeq((value) => value + 1);
+    } catch (err) {
+      const info = toApiErrorInfo(err);
+      setRealRevertError(info.code ? `错误码 ${info.code} · ${info.message}` : info.message);
+    } finally {
+      setRealRevertBusy(false);
+    }
+  };
+
+  const handleOpenMergeConfirm = () => {
+    const plan = planMergeRequest(source.mode === 'real', activeTaskId);
+    if (!plan) return;
+    setMergeConfirmOpen(true);
+  };
+
+  const handleConfirmMerge = async () => {
+    if (!activeTaskId) return;
+    setMergeBusy(true);
+    setMergeError(null);
+    try {
+      const result = await mergeApi.requestMerge(activeTaskId);
+      setMergeResult(result);
+      setMergeConfirmOpen(false);
+      onToast('已生成合并审批单', `${result.approvalId} · ${result.approval.status}`);
+    } catch (err) {
+      setMergeError(err as MergeApiError);
+      setMergeConfirmOpen(false);
+    } finally {
+      setMergeBusy(false);
+    }
+  };
+
+  const handleResolveConflict = async (option: MergeConflictOption) => {
+    if (!activeTaskId || !mergeError) return;
+    const mergeId =
+      typeof mergeError.extra?.mergeId === 'string' ? mergeError.extra.mergeId : '';
+    if (!mergeId) return;
+    setConflictBusy(option);
+    try {
+      const result = await mergeApi.resolveConflict(activeTaskId, { mergeId, option });
+      setMergeError(null);
+      onToast('冲突处理已提交', result.message);
+      setRealReloadSeq((value) => value + 1);
+    } catch (err) {
+      setMergeError(err as MergeApiError);
+    } finally {
+      setConflictBusy(null);
+    }
+  };
+
   const handleCopyPath = async (filePath: string) => {
     const ok = await safeCopyText(filePath);
     if (ok) onToast('已复制路径', filePath);
   };
+
+  const mergeExtra = mergeError?.extra;
+  const mergeConflicts =
+    mergeExtra && Array.isArray(mergeExtra.conflicts)
+      ? mergeExtra.conflicts.filter((item): item is string => typeof item === 'string')
+    : [];
+  const mergeErrorId =
+    typeof mergeError?.extra?.mergeId === 'string' ? mergeError.extra.mergeId : '';
+  const mergeExtraText = mergeError?.extra ? JSON.stringify(mergeError.extra, null, 2) : '';
 
   return (
     <div
@@ -615,17 +944,21 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
           >
             <Search className="w-3.5 h-3.5" />
           </button>
-          {!isRealDataMode && (
-            <button
-              type="button"
-              title="刷新变更列表"
-              aria-label="刷新变更列表"
-              onClick={() => onToast('已刷新变更列表（演示数据）')}
-              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="changes-refresh-btn"
+            title={source.mode === 'real' && realLoading ? '正在刷新变更列表' : '刷新变更列表'}
+            aria-label="刷新变更列表"
+            disabled={source.mode === 'real' && realLoading}
+            onClick={handleRefresh}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${
+                source.mode === 'real' && realLoading ? 'animate-spin' : ''
+              }`}
+            />
+          </button>
           <button
             type="button"
             data-testid="changes-toggle-all-btn"
@@ -659,26 +992,159 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
           >
             <Columns2 className="w-3.5 h-3.5" />
           </button>
-          {!isRealDataMode && (
-            <button
-              type="button"
-              data-testid="changes-revert-all-btn"
-              disabled={visibleChanges.length === 0}
-              title="撤销当前范围全部变更"
-              aria-label="撤销全部"
-              onClick={() =>
-                onRequestRevert(
-                  visibleChanges.map((c) => c.id),
-                  `当前范围全部 ${visibleChanges.length} 个文件`
-                )
-              }
-              className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="changes-revert-all-btn"
+            disabled={visibleChanges.length === 0}
+            title="撤销当前范围全部变更"
+            aria-label="撤销全部"
+            onClick={() =>
+              handleRequestRevert(
+                undefined,
+                visibleChanges.map((c) => c.id),
+                `当前范围全部 ${visibleChanges.length} 个文件`
+              )
+            }
+            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
+
+      {source.mode === 'real' && (
+        <div
+          data-testid="changes-real-toolbar"
+          className="px-3.5 py-2 border-b border-[var(--color-border)] bg-[var(--color-panel)]/45 space-y-2 shrink-0"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+            <div className="flex items-center gap-2 text-[12px] min-w-0">
+              <span className="text-[var(--color-text-secondary)] shrink-0">任务</span>
+              {taskChoices.length > 1 ? (
+                <select
+                  data-testid="changes-task-select"
+                  value={activeTaskId ?? ''}
+                  onChange={(event) => setRealTaskId(event.target.value || null)}
+                  className="h-7 max-w-[240px] rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-[12px] text-[var(--color-text)] cursor-pointer"
+                >
+                  {taskChoices.map((task) => (
+                    <option key={task.id} value={task.id}>
+                      {task.number} {task.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span data-testid="changes-task-label" className="truncate text-[var(--color-text)]">
+                  {taskChoices[0]?.title || activeTaskId || '未绑定任务'}
+                </span>
+              )}
+              {realData?.branch && (
+                <span className="text-[var(--color-text-secondary)] truncate min-w-0">
+                  分支 {realData.branch}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              data-testid="changes-merge-request-btn"
+              disabled={!activeTaskId || !realData?.worktreeId || mergeBusy}
+              onClick={handleOpenMergeConfirm}
+              className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[12px] font-medium text-[var(--color-text)] flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              {mergeBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitMerge className="w-3.5 h-3.5" />}
+              申请合并
+            </button>
+          </div>
+
+          {mergeResult && (
+            <div
+              data-testid="merge-approval-panel"
+              className="rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-2 text-[11.5px] text-[var(--color-text-secondary)] space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[var(--color-text)] font-medium">
+                  {mergeResult.approval.title}
+                </span>
+                <span className="shrink-0 rounded-full border border-[var(--color-border)] px-2 py-0.5">
+                  {mergeResult.approval.status}
+                </span>
+              </div>
+              <div className="font-mono text-[11px]">
+                审批单 {mergeResult.approvalId} · 合并单 {mergeResult.mergeId}
+              </div>
+              <div>{mergeResult.approval.actionSummary}</div>
+              <div>{mergeResult.approval.reason}</div>
+              <div>{mergeResult.approval.validityNote}</div>
+              {mergeResult.precheck && (
+                <>
+                  <div className="font-mono text-[11px]">
+                    {mergeResult.precheck.targetBranch} @ {mergeResult.precheck.targetHead.slice(0, 8)} ←{' '}
+                    {mergeResult.precheck.sourceBranch} @ {mergeResult.precheck.sourceHead.slice(0, 8)}
+                  </div>
+                  <div>
+                    变更 {mergeResult.precheck.diff?.totalFiles ?? 0} 个文件，+
+                    {mergeResult.precheck.diff?.totalAdditions ?? 0}/-
+                    {mergeResult.precheck.diff?.totalDeletions ?? 0}；hooks{' '}
+                    {mergeResult.precheck.hooks.entries.length} 个，读取失败{' '}
+                    {mergeResult.precheck.hooks.issues.length} 处
+                    {mergeResult.precheck.hooks.highRisk ? '（高危）' : ''}
+                  </div>
+                </>
+              )}
+              {mergeResult.approval.evidenceSummary.length > 0 && (
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                  {mergeResult.approval.evidenceSummary.map((item) => (
+                    <span key={item.label}>
+                      {item.passed ? '✓' : '✗'} {item.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {mergeError && (
+            <div
+              data-testid="merge-error-panel"
+              className="rounded-[8px] border border-[var(--color-danger)]/40 bg-[var(--color-danger)]/5 px-2.5 py-2 text-[11.5px] text-[var(--color-text-secondary)] space-y-1.5"
+            >
+              <div data-testid="merge-error-message" className="text-[var(--color-text)]">
+                错误码 {mergeError.code ?? '—'} · {mergeError.message}
+              </div>
+              {mergeConflicts.length > 0 && (
+                <div data-testid="merge-conflict-files" className="font-mono text-[11px] break-all">
+                  冲突文件：{mergeConflicts.join('、')}
+                </div>
+              )}
+              {mergeError.code === 40910 && mergeErrorId && (
+                <div data-testid="merge-conflict-options" className="flex flex-wrap gap-1.5 pt-0.5">
+                  {MERGE_CONFLICT_OPTIONS.map((option) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-testid={`merge-conflict-option-${option.id}`}
+                      title={option.description}
+                      disabled={conflictBusy !== null}
+                      onClick={() => handleResolveConflict(option.id)}
+                      className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[11.5px] text-[var(--color-text)] cursor-pointer"
+                    >
+                      {conflictBusy === option.id ? '提交中…' : option.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {mergeExtraText && (
+                <pre
+                  data-testid="merge-error-extra"
+                  className="max-h-[160px] overflow-auto rounded-[6px] bg-[var(--color-panel)] p-2 text-[10.5px] leading-relaxed font-mono whitespace-pre-wrap break-all"
+                >
+                  {mergeExtraText}
+                </pre>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Sub-agent Filter Chip */}
       {filterSubAgent && (
@@ -705,17 +1171,34 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
         ref={listRef}
         className="flex-1 overflow-y-auto divide-y divide-[var(--color-border)]/70"
       >
-        {visibleChanges.length === 0 ? (
+        {source.mode === 'real' && realLoading ? (
+          <div
+            data-testid="changes-real-loading"
+            className="px-4 py-12 flex items-center justify-center gap-2 text-[13px] text-[var(--color-text-muted)]"
+          >
+            <Loader2 className="w-4 h-4 animate-spin" />
+            正在读取变更…
+          </div>
+        ) : source.mode === 'real' && realError ? (
+          <div
+            data-testid="changes-real-error"
+            className="px-4 py-10 text-center text-[13px] text-[var(--color-danger)] whitespace-pre-wrap"
+          >
+            {realError.code ? `错误码 ${realError.code} · ` : ''}
+            {realError.message}
+          </div>
+        ) : visibleChanges.length === 0 ? (
           <div
             data-testid="changes-empty"
             className="px-4 py-12 text-center text-[13px] text-[var(--color-text-muted)]"
           >
-            当前范围下暂无待查看的变更文件
+            {source.mode === 'real' ? '该任务暂无变更文件' : '当前范围下暂无待查看的变更文件'}
           </div>
         ) : (
           visibleChanges.map((item) => {
             const isExpanded = Boolean(expandedIds[item.id]);
             const isFocused = highlightedFileId === item.id;
+            const meta = source.mode === 'real' ? realMetaById.get(item.id) : undefined;
             const parts = item.filePath.split('/');
             const fileName = parts.pop() || item.filePath;
             const dirPath = parts.join('/');
@@ -736,6 +1219,7 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
                     type="button"
                     data-testid="changes-file-toggle-btn"
                     aria-expanded={isExpanded}
+                    title={meta?.oldPath ? `${meta.oldPath} → ${item.filePath}` : item.filePath}
                     onClick={() => toggleRow(item.id)}
                     className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-text)] rounded-[4px]"
                   >
@@ -758,10 +1242,27 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
                   </button>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="font-mono text-[12px] tabular-nums flex items-center gap-1 mr-1">
-                      <span className="text-[var(--color-success)]">+{item.additions}</span>
-                      <span className="text-[var(--color-danger)]">-{item.deletions}</span>
-                    </span>
+                    {meta && (
+                      <span
+                        data-testid="changes-type-badge"
+                        className="rounded-full border border-[var(--color-border)] px-1.5 py-0.5 text-[10.5px] text-[var(--color-text-secondary)]"
+                      >
+                        {CHANGE_TYPE_LABELS[meta.changeType]}
+                      </span>
+                    )}
+                    {meta?.binary ? (
+                      <span
+                        data-testid="changes-binary-badge"
+                        className="font-mono text-[11px] text-[var(--color-text-secondary)] mr-1"
+                      >
+                        二进制
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[12px] tabular-nums flex items-center gap-1 mr-1">
+                        <span className="text-[var(--color-success)]">+{item.additions}</span>
+                        <span className="text-[var(--color-danger)]">-{item.deletions}</span>
+                      </span>
+                    )}
 
                     <button
                       type="button"
@@ -773,18 +1274,16 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
                       <Copy className="w-3.5 h-3.5" />
                     </button>
 
-                    {!isRealDataMode && (
-                      <button
-                        type="button"
-                        data-testid="changes-file-revert-btn"
-                        title="撤销此文件"
-                        aria-label={`撤销 ${fileName}`}
-                        onClick={() => onRequestRevert([item.id], fileName)}
-                        className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      data-testid="changes-file-revert-btn"
+                      title="撤销此文件"
+                      aria-label={`撤销 ${fileName}`}
+                      onClick={() => handleRequestRevert(item.filePath, [item.id], fileName)}
+                      className="w-6 h-6 rounded-[6px] flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
 
                     <div className="relative">
                       <button
@@ -826,19 +1325,17 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
                           >
                             复制路径
                           </button>
-                          {!isRealDataMode && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                setRowMenuId(null);
-                                onRequestRevert([item.id], fileName);
-                              }}
-                              className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] cursor-pointer"
-                            >
-                              撤销此文件
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setRowMenuId(null);
+                              handleRequestRevert(item.filePath, [item.id], fileName);
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-[12px] text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] cursor-pointer"
+                          >
+                            撤销此文件
+                          </button>
                         </div>
                       )}
                     </div>
@@ -850,7 +1347,24 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
                     data-testid="changes-file-diff-expanded"
                     className="px-3.5 pb-3 pt-0.5 bg-[var(--color-panel)]/35"
                   >
-                    <DirectFileDiffGroup fileDiffs={[item.diff]} defaultExpanded hideHeaderSummary />
+                    {source.mode === 'real' && meta ? (
+                      meta.binary ? (
+                        <div
+                          data-testid="changes-binary-notice"
+                          className="py-2 text-[12px] text-[var(--color-text-secondary)]"
+                        >
+                          二进制文件已变更，无法显示文本差异
+                        </div>
+                      ) : (
+                        <RealChangeDiff
+                          taskId={realData?.taskId ?? activeTaskId ?? ''}
+                          filePath={item.filePath}
+                          branch={item.branch}
+                        />
+                      )
+                    ) : (
+                      <DirectFileDiffGroup fileDiffs={[item.diff]} defaultExpanded hideHeaderSummary />
+                    )}
                   </div>
                 )}
               </div>
@@ -858,6 +1372,37 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
           })
         )}
       </div>
+
+      <RevertConfirmDialog
+        isOpen={source.mode === 'real' && Boolean(realRevertTarget)}
+        isRealDataMode
+        targetLabel={realRevertTarget?.label || ''}
+        busy={realRevertBusy}
+        error={realRevertError}
+        onCancel={() => {
+          if (realRevertBusy) return;
+          setRealRevertTarget(null);
+          setRealRevertError(null);
+        }}
+        onConfirm={handleConfirmRealRevert}
+      />
+
+      <MergeConfirmDialog
+        isOpen={source.mode === 'real' && mergeConfirmOpen}
+        taskId={activeTaskId || ''}
+        taskTitle={taskChoices.find((task) => task.id === activeTaskId)?.title || ''}
+        branch={realData?.branch || ''}
+        targetRef={realData?.baseRef || ''}
+        fileCount={realData?.totalFiles ?? visibleChanges.length}
+        additions={realData?.totalAdditions ?? summary.additions}
+        deletions={realData?.totalDeletions ?? summary.deletions}
+        busy={mergeBusy}
+        onCancel={() => {
+          if (mergeBusy) return;
+          setMergeConfirmOpen(false);
+        }}
+        onConfirm={handleConfirmMerge}
+      />
     </div>
   );
 };
@@ -1336,6 +1881,9 @@ export const ReadOnlyLogsTabView: React.FC<{
 export interface RevertConfirmDialogProps {
   isOpen: boolean;
   targetLabel: string;
+  isRealDataMode?: boolean;
+  busy?: boolean;
+  error?: string | null;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -1343,6 +1891,9 @@ export interface RevertConfirmDialogProps {
 export const RevertConfirmDialog: React.FC<RevertConfirmDialogProps> = ({
   isOpen,
   targetLabel,
+  isRealDataMode = false,
+  busy = false,
+  error,
   onCancel,
   onConfirm,
 }) => {
@@ -1364,15 +1915,26 @@ export const RevertConfirmDialog: React.FC<RevertConfirmDialogProps> = ({
         <div className="space-y-1.5">
           <h3 className="text-[15px] font-semibold text-[var(--color-text)]">确认撤销变更</h3>
           <p className="text-[13px] text-[var(--color-text-secondary)] leading-relaxed">
-            撤销后该文件的改动会还原，是否继续？（目标：{targetLabel}，当前为演示数据）
+            {isRealDataMode
+              ? `撤销后该文件的改动会还原并生成快照提交，是否继续？（目标：${targetLabel}）`
+              : `撤销后该文件的改动会还原，是否继续？（目标：${targetLabel}，当前为演示数据）`}
           </p>
+          {error && (
+            <p
+              data-testid="revert-confirm-error"
+              className="text-[12.5px] text-[var(--color-danger)] whitespace-pre-wrap"
+            >
+              {error}
+            </p>
+          )}
         </div>
         <div className="flex items-center justify-end gap-2">
           <button
             type="button"
             data-testid="revert-cancel-btn"
             onClick={onCancel}
-            className="h-8 px-3.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] font-medium text-[var(--color-text)] cursor-pointer"
+            disabled={busy}
+            className="h-8 px-3.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[12.5px] font-medium text-[var(--color-text)] cursor-pointer"
           >
             取消
           </button>
@@ -1380,9 +1942,96 @@ export const RevertConfirmDialog: React.FC<RevertConfirmDialogProps> = ({
             type="button"
             data-testid="revert-confirm-btn"
             onClick={onConfirm}
-            className="h-8 px-3.5 rounded-[8px] bg-[var(--color-danger)] text-white hover:opacity-90 text-[12.5px] font-medium cursor-pointer"
+            disabled={busy}
+            className="h-8 px-3.5 rounded-[8px] bg-[var(--color-danger)] text-white hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed text-[12.5px] font-medium cursor-pointer"
           >
-            确认撤销
+            {busy ? '撤销中…' : '确认撤销'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export interface MergeConfirmDialogProps {
+  isOpen: boolean;
+  taskId: string;
+  taskTitle: string;
+  branch: string;
+  targetRef: string;
+  fileCount: number;
+  additions: number;
+  deletions: number;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export const MergeConfirmDialog: React.FC<MergeConfirmDialogProps> = ({
+  isOpen,
+  taskId,
+  taskTitle,
+  branch,
+  targetRef,
+  fileCount,
+  additions,
+  deletions,
+  busy,
+  onCancel,
+  onConfirm,
+}) => {
+  if (!isOpen) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="确认申请合并"
+      data-testid="merge-confirm-dialog"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onCancel}
+    >
+      <div
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-[440px] rounded-[16px] bg-[var(--color-surface-elevated)] border border-[var(--color-border)] shadow-[var(--shadow-elevated)] p-5 space-y-4"
+      >
+        <div className="space-y-2">
+          <h3 className="text-[15px] font-semibold text-[var(--color-text)]">确认申请合并</h3>
+          <p className="text-[13px] text-[var(--color-text-secondary)] leading-relaxed">
+            本次确认会立即执行合并预检并生成合并审批单；预检通过后审批单进入待审批，审批通过后由平台执行合并。
+          </p>
+          <div className="rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[12px] text-[var(--color-text-secondary)] space-y-1">
+            <div className="text-[var(--color-text)]">
+              {taskTitle || '未命名任务'} <span className="font-mono text-[11px]">{taskId}</span>
+            </div>
+            <div className="font-mono text-[11.5px] break-all">
+              {branch || '—'} → {targetRef || '—'}
+            </div>
+            <div>
+              变更 {fileCount} 个文件，+{additions}/-{deletions}
+            </div>
+            <div>预检覆盖目标分支 HEAD、worktree 清洁度、merge-tree 冲突与 hooks 三来源。</div>
+          </div>
+        </div>
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            data-testid="merge-confirm-cancel-btn"
+            onClick={onCancel}
+            disabled={busy}
+            className="h-8 px-3.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[12.5px] font-medium text-[var(--color-text)] cursor-pointer"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            data-testid="merge-confirm-submit-btn"
+            onClick={onConfirm}
+            disabled={busy}
+            className="h-8 px-3.5 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 disabled:opacity-45 disabled:cursor-not-allowed text-[12.5px] font-medium cursor-pointer flex items-center gap-1.5"
+          >
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {busy ? '预检中…' : '确认申请合并'}
           </button>
         </div>
       </div>
