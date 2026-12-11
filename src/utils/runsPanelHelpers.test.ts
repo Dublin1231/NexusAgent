@@ -3,10 +3,15 @@ import assert from 'node:assert/strict';
 import {
   RunsPanelState,
   closeRunsPanelTab,
+  computeVirtualStepWindow,
   filterRunsByKind,
   formatRunLogLines,
+  getQueueLabel,
+  getUsageSourceLabel,
   openRunsPanelTab,
   searchRunsItems,
+  toRunStepViewModel,
+  toRunViewModel,
 } from './runsPanelHelpers';
 import { INITIAL_RUNS } from '../data/initialData';
 
@@ -79,4 +84,76 @@ test('searchRunsItems, filterRunsByKind, and formatRunLogLines derive strictly f
   const logText = formatRunLogLines(firstRunWithCmd);
   assert.equal(logText.includes('worker-pod-391'), false);
   assert.ok(logText.includes(firstRunWithCmd.steps[0].title));
+});
+
+test('toRunViewModel / toRunStepViewModel：真实 DTO 映射不伪造未采集字段', () => {
+  const run = toRunViewModel({
+    id: 'run-real',
+    taskId: 'task-1',
+    goalId: null,
+    adapterId: 'codex-cli',
+    status: '等待中',
+    outcome: null,
+    failureReason: null,
+    commit: 'abcdef0',
+    priority: 0,
+    exitCode: null,
+    model: null,
+    totalTokens: 1200,
+    durationMs: null,
+    cwd: null,
+    willExecuteCommand: true,
+    queuedAt: '2026-12-10T01:00:00.000Z',
+    startedAt: null,
+    endedAt: null,
+    version: 1,
+    queuePosition: 2,
+    branch: null,
+    taskTitle: '接通运行页',
+    executorName: null,
+    inputTokens: null,
+    outputTokens: null,
+    costRmb: null,
+    usageSource: null,
+  });
+  assert.equal(run.agentName, 'codex-cli');
+  assert.equal(run.workdir, '—');
+  assert.equal(run.branch, '—');
+  assert.equal(run.cost, '—');
+  assert.equal(run.usageSource, null);
+  assert.equal(run.tokens, '1.2K');
+  assert.equal(getQueueLabel(run), '排队中 · 第 2 位');
+
+  const step = toRunStepViewModel({
+    seq: 9,
+    kind: 'command',
+    title: '运行测试',
+    status: 'completed',
+    detail: { command: 'npm test' },
+    itemId: 'item-1',
+    sourceSequence: 17,
+    command: 'npm test',
+    startedAt: '2026-12-10T01:00:00.000Z',
+    endedAt: '2026-12-10T01:00:02.000Z',
+    durationMs: 2000,
+  });
+  assert.equal(step.id, 'step-9');
+  assert.equal(step.seq, 9);
+  assert.equal(step.sourceSequence, 17);
+  assert.equal(step.duration, '2s');
+});
+
+test('computeVirtualStepWindow 只渲染视口与 overscan 覆盖的行', () => {
+  const window = computeVirtualStepWindow({
+    scrollTop: 250,
+    viewportHeight: 200,
+    rowHeights: [100, 100, 100, 100, 100, 100],
+    overscan: 1,
+  });
+  assert.equal(window.start, 1);
+  assert.equal(window.end, 6);
+  assert.equal(window.offsetTop, 100);
+  assert.equal(window.totalHeight, 600);
+  assert.equal(getUsageSourceLabel('gateway'), '网关回执');
+  assert.equal(getUsageSourceLabel(null), '未采集');
 });
