@@ -20,6 +20,7 @@ import { createWorktreeRouter } from './routes/worktreeRoutes';
 import { createMergeRouter } from './routes/mergeRoutes';
 import { createInboxRouter, type InboxRouter } from './routes/inboxRoutes';
 import { createConversationRouter } from './routes/conversationRoutes';
+import { createEvidenceExtraRouter } from './routes/evidenceExtraRoutes';
 import { createGatewayRouter } from './routes/gatewayRoutes';
 import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
 import { createGeminiRouter, createUnavailableGeminiRouter } from './routes/geminiRoutes';
@@ -184,6 +185,7 @@ export function createApp(ctx: AppContext): CreatedApp {
   const budget = createBudgetService(db, settings);
   const usage = createUsageService(db);
   let merges!: MergeService;
+  let inboxRouter: InboxRouter | null = null;
   const domain = createDomainService(db, {
     assertBudget: (a) => budget.assertNotPaused(a),
     triggerMerge: (approvalId, actor) => merges.executeApprovedMerge(approvalId, actor),
@@ -218,6 +220,9 @@ export function createApp(ctx: AppContext): CreatedApp {
     worktrees: config.dataMode === 'real' ? worktrees : null,
     adapterFactory,
     queueTimeoutMs: () => settings.get().runQueueTimeoutMs,
+    ...(config.dataMode === 'real'
+      ? { assertRunResumeAllowed: (runId: string) => inboxRouter!.service.assertRunResumeAllowed(runId) }
+      : {}),
   });
   const conversations = createConversationService(db, {
     steerRun: (runId, text) => runs.steer(runId, text),
@@ -295,9 +300,9 @@ export function createApp(ctx: AppContext): CreatedApp {
   app.use(createAppStateRouter({ db }));
   app.use(createWorktreeRouter({ worktrees, settings }));
 
-  let inboxRouter: InboxRouter | null = null;
   if (config.dataMode === 'real') {
     app.use(createMergeRouter({ merges }));
+    app.use(createEvidenceExtraRouter({ db, evidence }));
     app.use(createConversationRouter(conversations));
     const realInboxRouter = createInboxRouter({
       db,
