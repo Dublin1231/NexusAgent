@@ -29,7 +29,9 @@ import {
   RunsPanelTabKind,
   filterRunsByKind,
   formatRunLogLines,
+  getUsageSourceLabel,
   searchRunsItems,
+  type RunViewModel,
 } from '../../utils/runsPanelHelpers';
 
 export function renderRunStatusBadge(status: AgentRun['status']): React.ReactNode {
@@ -94,12 +96,13 @@ export function renderRunTabIcon(kind: RunsPanelTabKind, status?: AgentRun['stat
 }
 
 interface RunDetailTabViewProps {
-  run: AgentRun;
+  run: RunViewModel;
   initialSegment?: RunDetailSegment;
   onTogglePause: (runId: string) => void;
-  onOpenTerminal: (run: AgentRun) => void;
+  onOpenTerminal: (run: RunViewModel) => void;
   onSaveAsEvidence: (runId: string, stepId: string) => void;
-  onRequestTerminate: (run: AgentRun) => void;
+  onRequestTerminate: (run: RunViewModel) => void;
+  onLoadLogs: (runId: string, options?: { append?: boolean }) => void;
   onNavigateToEntity: (
     module: 'chat' | 'tasks' | 'files' | 'runs' | 'workflows' | 'agents' | 'inbox' | 'settings',
     entityId?: string
@@ -116,16 +119,13 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
   onOpenTerminal,
   onSaveAsEvidence,
   onRequestTerminate,
+  onLoadLogs,
   onNavigateToEntity,
   onNotify,
   moreMenuOpen,
   setMoreMenuOpen,
 }) => {
-  const { isRealDataMode, devSpecsVisible } = useSettingsStore((s) => ({
-    isRealDataMode: s.isRealDataMode,
-    devSpecsVisible: s.devSpecsVisible,
-  }));
-  const demoControlsVisible = !isRealDataMode || devSpecsVisible;
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const [segment, setSegment] = useState<RunDetailSegment>(initialSegment || 'overview');
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
@@ -133,6 +133,12 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
     setSegment(initialSegment || 'overview');
     setMoreMenuOpen(false);
   }, [run.id, initialSegment, setMoreMenuOpen]);
+
+  useEffect(() => {
+    if (segment === 'logs' && isRealDataMode && !run.logsLoaded) {
+      onLoadLogs(run.id);
+    }
+  }, [segment, isRealDataMode, run.id, run.logsLoaded, onLoadLogs]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -177,26 +183,26 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
             </div>
           </div>
 
-          {demoControlsVisible && (
-            <button
-              type="button"
-              data-testid="runs-panel-pause-btn"
-              onClick={() => onTogglePause(run.id)}
-              className="h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
-            >
-              {isRunning ? (
-                <>
-                  <Pause className="w-3 h-3" />
-                  <span>暂停</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-3 h-3" />
-                  <span>继续</span>
-                </>
-              )}
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="runs-panel-pause-btn"
+            disabled={isRealDataMode}
+            title={isRealDataMode ? '暂停 / 继续未接入' : undefined}
+            onClick={() => onTogglePause(run.id)}
+            className="h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            {isRunning ? (
+              <>
+                <Pause className="w-3 h-3" />
+                <span>{isRealDataMode ? '暂停 · 未接入' : '暂停'}</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-3 h-3" />
+                <span>{isRealDataMode ? '继续 · 未接入' : '继续'}</span>
+              </>
+            )}
+          </button>
         </div>
 
         {/* Segmented Switch: 概览 | 日志 | 工具调用 | 资源 */}
@@ -284,6 +290,22 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
                 <span className="text-[var(--color-text-secondary)] shrink-0">当前节点</span>
                 <span className="text-[var(--color-text)] truncate">{run.currentStepTitle}</span>
               </div>
+              {run.status === '等待中' && run.queuePosition !== null && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--color-text-secondary)] shrink-0">队列排位</span>
+                  <span className="font-mono tabular-nums text-[var(--color-text)]">
+                    第 {run.queuePosition} 位
+                  </span>
+                </div>
+              )}
+              {run.failureReason && (
+                <div className="pt-2 border-t border-[var(--color-border)]/70">
+                  <div className="text-[var(--color-text-secondary)] mb-1">失败原因</div>
+                  <div className="text-[var(--color-danger)] leading-relaxed break-words">
+                    {run.failureReason}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="p-3.5 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] space-y-2">
@@ -296,9 +318,15 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[var(--color-text-secondary)] flex items-center gap-1.5">
-                  <DollarSign className="w-3.5 h-3.5" /> 预估成本
+                  <DollarSign className="w-3.5 h-3.5" /> {isRealDataMode ? '成本' : '预估成本'}
                 </span>
                 <span className="font-mono tabular-nums text-[var(--color-text)]">{run.cost}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[var(--color-text-secondary)]">用量来源</span>
+                <span className="text-[var(--color-text)]">
+                  {isRealDataMode ? getUsageSourceLabel(run.usageSource) : '运行汇总'}
+                </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[var(--color-text-secondary)] flex items-center gap-1.5">
@@ -323,13 +351,22 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
         {segment === 'logs' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-semibold text-[var(--color-text)]">沙箱输出</span>
+              <span className="text-[12.5px] font-semibold text-[var(--color-text)]">
+                {isRealDataMode ? '只读日志流' : '沙箱输出'}
+              </span>
               <button
                 type="button"
                 onClick={async () => {
-                  const fullLog = formatRunLogLines(run);
+                  const fullLog = isRealDataMode
+                    ? run.logs.map((log) => `[${log.seq}] [${log.stream}] ${log.chunk}`).join('\n')
+                    : formatRunLogLines(run);
                   await safeCopyText(fullLog);
-                  onNotify('已复制沙箱日志', `${run.title} (${run.steps.length} 条步骤记录)`);
+                  onNotify(
+                    isRealDataMode ? '已复制只读日志' : '已复制沙箱日志',
+                    isRealDataMode
+                      ? `${run.title} (${run.logs.length} 个日志分段)`
+                      : `${run.title} (${run.steps.length} 条步骤记录)`
+                  );
                 }}
                 className="text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] flex items-center gap-1 cursor-pointer"
               >
@@ -338,7 +375,28 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
               </button>
             </div>
             <div className="p-3 rounded-[10px] bg-[var(--color-bg)] border border-[var(--color-border)] font-mono text-[11.5px] space-y-1.5 max-h-[420px] overflow-y-auto leading-relaxed">
-              {run.steps.length === 0 ? (
+              {isRealDataMode ? (
+                run.logsLoading && run.logs.length === 0 ? (
+                  <div className="text-[var(--color-text-secondary)]">正在读取日志...</div>
+                ) : run.logs.length === 0 ? (
+                  <div className="text-[var(--color-text-secondary)]">
+                    {run.logsLoaded
+                      ? '没有可回放的日志；运行结束后内存日志会释放。'
+                      : '正在读取日志...'}
+                  </div>
+                ) : (
+                  run.logs.map((log) => (
+                    <pre
+                      key={log.seq}
+                      className="whitespace-pre-wrap break-words text-[var(--color-text-secondary)]"
+                    >
+                      <span className="text-[var(--color-text-muted)]">[{log.seq}]</span>{' '}
+                      <span className="text-[var(--color-text)]">[{log.stream}]</span>{' '}
+                      {log.chunk}
+                    </pre>
+                  ))
+                )
+              ) : run.steps.length === 0 ? (
                 <div className="text-[var(--color-text-secondary)]">暂无执行日志</div>
               ) : (
                 run.steps.map((step) => (
@@ -415,12 +473,22 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
                 </div>
               </div>
               <div className="p-3 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)]">
-                <div className="text-[var(--color-text-secondary)]">预估成本</div>
+                <div className="text-[var(--color-text-secondary)]">
+                  {isRealDataMode ? '成本' : '预估成本'}
+                </div>
                 <div className="text-[15px] font-mono font-semibold text-[var(--color-text)] tabular-nums mt-0.5">
                   {run.cost}
                 </div>
               </div>
             </div>
+            {isRealDataMode && (
+              <div className="px-3 py-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)]/60 text-[11.5px] text-[var(--color-text-muted)]">
+                用量来源：{getUsageSourceLabel(run.usageSource)}
+                {run.inputTokens !== null || run.outputTokens !== null
+                  ? ` · 输入 ${run.inputTokens ?? 0} / 输出 ${run.outputTokens ?? 0} tokens`
+                  : ' · 未返回输入/输出拆分'}
+              </div>
+            )}
             <div className="px-3 py-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)]/60 text-[11.5px] text-[var(--color-text-muted)]">
               {isRealDataMode ? '未采集宿主机 CPU/内存实时遥测数据（仅展示当前运行会话的统计字段）' : '演示环境未采集宿主机 CPU/内存实时遥测数据（仅展示当前运行会话的统计字段）'}
             </div>
@@ -478,28 +546,41 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
             <button
               type="button"
               role="menuitem"
+              disabled={isRealDataMode}
+              title={isRealDataMode ? '步骤存证未接入' : undefined}
               onClick={() => {
                 setMoreMenuOpen(false);
+                if (isRealDataMode) return;
                 if (latestStepId) {
                   onSaveAsEvidence(run.id, latestStepId);
                 } else {
                   onNotify('无可存证步骤', '当前运行暂无可归档的步骤日志', 'warning');
                 }
               }}
-              className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] flex items-center gap-2 cursor-pointer"
+              className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <FileText className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
-              <span>保存为存证</span>
+              <span>{isRealDataMode ? '保存为存证 · 未接入' : '保存为存证'}</span>
             </button>
             <div className="my-1 border-t border-[var(--color-border)]" />
             <button
               type="button"
               role="menuitem"
+              disabled={
+                isRealDataMode &&
+                !['运行中', '等待中', '待人工干预'].includes(run.status)
+              }
               onClick={() => {
                 setMoreMenuOpen(false);
+                if (
+                  isRealDataMode &&
+                  !['运行中', '等待中', '待人工干预'].includes(run.status)
+                ) {
+                  return;
+                }
                 onRequestTerminate(run);
               }}
-              className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] flex items-center gap-2 cursor-pointer"
+              className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-danger)] hover:bg-[var(--color-surface-hover)] flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <XCircle className="w-3.5 h-3.5" />
               <span>终止运行</span>
@@ -512,8 +593,8 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
 };
 
 interface RunsNewTabViewProps {
-  runs: AgentRun[];
-  onOpenRun: (run: AgentRun) => void;
+  runs: RunViewModel[];
+  onOpenRun: (run: RunViewModel) => void;
   onOpenQuickKind: (
     kind: 'filter_running' | 'filter_action_needed' | 'filter_completed' | 'filter_history'
   ) => void;
@@ -657,8 +738,8 @@ export const RunsNewTabView: React.FC<RunsNewTabViewProps> = ({
 
 interface RunsFilteredListTabViewProps {
   kind: 'filter_running' | 'filter_action_needed' | 'filter_completed' | 'filter_history';
-  runs: AgentRun[];
-  onOpenRun: (run: AgentRun) => void;
+  runs: RunViewModel[];
+  onOpenRun: (run: RunViewModel) => void;
   onTogglePause: (runId: string) => void;
 }
 
@@ -668,11 +749,7 @@ export const RunsFilteredListTabView: React.FC<RunsFilteredListTabViewProps> = (
   onOpenRun,
   onTogglePause,
 }) => {
-  const { isRealDataMode, devSpecsVisible } = useSettingsStore((s) => ({
-    isRealDataMode: s.isRealDataMode,
-    devSpecsVisible: s.devSpecsVisible,
-  }));
-  const demoControlsVisible = !isRealDataMode || devSpecsVisible;
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const titleMap: Record<typeof kind, string> = {
     filter_running: '运行中',
     filter_action_needed: '待人工干预',
@@ -728,14 +805,21 @@ export const RunsFilteredListTabView: React.FC<RunsFilteredListTabViewProps> = (
                   <span>打开详情</span>
                   <ArrowRight className="w-3 h-3" />
                 </button>
-                {demoControlsVisible &&
-                  (r.status === '运行中' || r.status === '等待中' || r.status === '待人工干预') && (
+                {(r.status === '运行中' || r.status === '等待中' || r.status === '待人工干预') && (
                   <button
                     type="button"
+                    disabled={isRealDataMode}
+                    title={isRealDataMode ? '暂停 / 继续未接入' : undefined}
                     onClick={() => onTogglePause(r.id)}
-                    className="h-6.5 px-2.5 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[11.5px] font-medium text-[var(--color-text)] cursor-pointer"
+                    className="h-6.5 px-2.5 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[11.5px] font-medium text-[var(--color-text)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
-                    {r.status === '运行中' ? '暂停' : '继续'}
+                    {isRealDataMode
+                      ? r.status === '运行中'
+                        ? '暂停 · 未接入'
+                        : '继续 · 未接入'
+                      : r.status === '运行中'
+                      ? '暂停'
+                      : '继续'}
                   </button>
                 )}
               </div>

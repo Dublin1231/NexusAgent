@@ -152,3 +152,35 @@ test('realApi 执行者：读取列表、创建与带 expectedVersion 更新', a
     stub.restore();
   }
 });
+
+test('realApi 运行：列表按 BE-508a 分页对象消费并继续支持步骤游标', async () => {
+  const list = {
+    items: [
+      {
+        id: 'run-1',
+        taskId: 'task-1',
+        adapterId: 'codex-cli',
+        status: '运行中',
+        taskTitle: '运行页真实接口',
+      },
+    ],
+    total: 1,
+    page: 1,
+    pageSize: 30,
+    hasMore: false,
+  };
+  const steps = { items: [], total: 0, nextAfterSeq: 12, hasMore: false };
+  const stub = stubFetch([list, steps]);
+  try {
+    const page = await realApi.listRuns({ page: 1, pageSize: 30 });
+    assert.equal(page.items[0].id, 'run-1');
+    assert.equal(page.hasMore, false);
+
+    const stepPage = await realApi.getRunSteps('run-1', { afterSeq: 12 });
+    assert.equal(stepPage.nextAfterSeq, 12);
+    assert.match(stub.calls[0].url, /^\/api\/v1\/runs\?/);
+    assert.match(stub.calls[1].url, /\/api\/v1\/runs\/run-1\/steps\?afterSeq=12/);
+  } finally {
+    stub.restore();
+  }
+});
