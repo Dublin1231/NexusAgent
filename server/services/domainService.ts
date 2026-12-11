@@ -1,3 +1,4 @@
+import fs from 'fs';
 import type { SqlDatabase } from '../db/driver';
 import type {
   ApprovalItem,
@@ -14,6 +15,7 @@ import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { appendStateEvent } from '../events/stateEvents';
 import { DomainError, forbidden, invalidTransition, notFound, versionConflict } from '../errors';
 import { newId, nowIso } from '../ids';
+import { GitService, type GitLogEntry } from '../git';
 import type { Actor } from './actor';
 import { buildDispatchPlan, buildSplitSuggestion } from './dispatchPlan';
 import { projectGoal } from './goalProjector';
@@ -43,7 +45,47 @@ export type TaskDto = Nullable<
   | 'latestCommitMsg'
   | 'latestCommitHash'
   | 'latestCommitTime'
-> & { goalId: string | null; projectId: string | null; version: number; createdAt: string; updatedAt: string };
+> & {
+  goalId: string | null;
+  projectId: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  worktree: TaskWorktreeDto | null;
+};
+
+export interface TaskWorktreeDto {
+  id: string;
+  path: string;
+  branch: string;
+  headCommit: string | null;
+  status: 'creating' | 'ready' | 'in_use' | 'merged' | 'removing' | 'removed' | 'orphaned' | 'failed';
+  dirty: boolean;
+}
+
+export interface TaskCommitDto {
+  hash: string;
+  shortHash: string;
+  authorName: string;
+  authorEmail: string;
+  authoredAt: string;
+  subject: string;
+  body: string;
+}
+
+export interface TaskDeliverableDto {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+  branch: string;
+  commit: string;
+  runId: string | null;
+  sizeBytes: number | null;
+  sha256: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
 
 export type GoalDto = Conversation & { version: number; createdAt: string; prompt: string; divisionMode: GoalDivisionMode };
 
@@ -97,6 +139,30 @@ interface TaskRow {
   goal_title?: string | null;
 }
 
+interface TaskWorktreeRow {
+  id: string;
+  task_id: string;
+  path: string;
+  branch: string;
+  head_commit: string | null;
+  status: TaskWorktreeDto['status'];
+  dirty: number;
+}
+
+interface TaskDeliverableRow {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+  branch: string;
+  commit_ref: string;
+  run_id: string | null;
+  size_bytes: number | null;
+  sha256: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
 function taskRowToDto(r: TaskRow): TaskDto {
   const display = r.display_json ? (JSON.parse(r.display_json) as Partial<TaskNode>) : {};
   return {
@@ -129,6 +195,18 @@ function taskRowToDto(r: TaskRow): TaskDto {
     version: Number(r.version),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
+    worktree: null,
+  };
+}
+
+function taskWorktreeRowToDto(r: TaskWorktreeRow): TaskWorktreeDto {
+  return {
+    id: r.id,
+    path: r.path,
+    branch: r.branch,
+    headCommit: r.head_commit,
+    status: r.status,
+    dirty: Number(r.dirty) === 1,
   };
 }
 
@@ -230,6 +308,21 @@ export interface CreateTaskInput {
   description?: string;
 }
 
+export const TASK_USER_ACTIONS = ['cancel', 'retry', 'accept'] as const;
+export type TaskUserAction = (typeof TASK_USER_ACTIONS)[number];
+
+const TASK_ACTION_TARGET: Record<TaskUserAction, TaskStatus> = {
+  cancel: '已阻塞',
+  retry: '进行中',
+  accept: '已完成',
+};
+
+const TASK_ACTION_ALLOWED_FROM: Record<TaskUserAction, readonly TaskStatus[]> = {
+  cancel: ['待开始'],
+  retry: ['已阻塞', '已完成'],
+  accept: ['待审批'],
+};
+
 export interface CreateApprovalInput {
   title: string;
   type: ApprovalItem['type'];
@@ -260,6 +353,10 @@ function paginate<T>(db: SqlDatabase, baseSql: string, params: unknown[], q: Pag
   return { items: rows.map(map), total, page: q.page, pageSize: q.pageSize, hasMore: q.page * q.pageSize < total };
 }
 
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
 /**
  * 目标 / 任务 / 审批的领域服务（demo 与 real 共用，差别只在数据库是内存种子还是磁盘文件）。
  * 所有状态变化：校验状态机 → 比对 expectedVersion → UPDATE ... version + 1 → 追加 *_state_events，同一事务。
@@ -269,10 +366,13 @@ export interface DomainHooks {
   assertBudget?: (action: string) => void;
   /** 合并审批批准后的执行入口；由 server/app.ts 注入 MergeService */
   triggerMerge?: (approvalId: string, actor: Actor) => Promise<unknown>;
+  /** Git 提交读取；未注入时使用只读 GitService，避免 BE-506 改动 app.ts */
+  git?: Pick<GitService, 'log'>;
 }
 
 export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
   const assertBudget = hooks.assertBudget ?? (() => {});
+  const git = hooks.git ?? new GitService();
   // ---------------- 目标 ----------------
   function getGoalRow(id: string): GoalRow {
     const row = db.prepare('SELECT * FROM goals WHERE id = ? AND archived_at IS NULL').get<GoalRow>(id);
@@ -345,6 +445,35 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
     const row = db.prepare(`${TASK_SELECT} WHERE t.id = ?`).get<TaskRow>(id);
     if (!row) throw notFound('任务', id);
     return row;
+  }
+
+  function attachTaskWorktrees(items: TaskDto[]): TaskDto[] {
+    if (items.length === 0) return items;
+    const placeholders = items.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT id, task_id, path, branch, head_commit, status, dirty
+           FROM worktrees
+          WHERE task_id IN (${placeholders})`
+      )
+      .all<TaskWorktreeRow>(...items.map((item) => item.id));
+    const byTaskId = new Map(rows.map((row) => [row.task_id, taskWorktreeRowToDto(row)]));
+    for (const item of items) item.worktree = byTaskId.get(item.id) ?? null;
+    return items;
+  }
+
+  function getTaskWithWorktree(id: string): TaskDto {
+    return attachTaskWorktrees([taskRowToDto(getTaskRow(id))])[0]!;
+  }
+
+  function getTaskWorktreeRow(taskId: string): TaskWorktreeRow | undefined {
+    return db
+      .prepare(
+        `SELECT id, task_id, path, branch, head_commit, status, dirty
+           FROM worktrees
+          WHERE task_id = ?`
+      )
+      .get<TaskWorktreeRow>(taskId);
   }
 
   function insertTask(
@@ -628,17 +757,23 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
     },
 
     // ======================= Tasks =======================
-    listTasks(filter: { status?: string; ownerId?: string; goalId?: string }, q: PageQuery): Page<TaskDto> {
+    listTasks(filter: { status?: string; ownerId?: string; goalId?: string; q?: string }, q: PageQuery): Page<TaskDto> {
       const where: string[] = ['1 = 1'];
       const params: unknown[] = [];
       if (filter.status) (where.push('t.status = ?'), params.push(filter.status));
       if (filter.ownerId) (where.push('t.owner_id = ?'), params.push(filter.ownerId));
       if (filter.goalId) (where.push('t.goal_id = ?'), params.push(filter.goalId));
-      return paginate(db, `${TASK_SELECT} WHERE ${where.join(' AND ')}`, params, q, taskRowToDto);
+      if (filter.q) {
+        const pattern = `%${escapeLike(filter.q)}%`;
+        where.push("(t.number LIKE ? ESCAPE '\\' OR t.title LIKE ? ESCAPE '\\' OR t.branch LIKE ? ESCAPE '\\')");
+        params.push(pattern, pattern, pattern);
+      }
+      const page = paginate(db, `${TASK_SELECT} WHERE ${where.join(' AND ')}`, params, q, taskRowToDto);
+      return { ...page, items: attachTaskWorktrees(page.items) };
     },
 
     getTask(id: string): TaskDto {
-      return taskRowToDto(getTaskRow(id));
+      return getTaskWithWorktree(id);
     },
 
     createTask(input: CreateTaskInput, actor: Actor): TaskDto {
@@ -651,7 +786,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
         for (const dep of input.dependencies ?? []) {
           if (!db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(dep)) throw notFound('依赖任务', dep);
         }
-        return taskRowToDto(getTaskRow(insertTask(input, actor)));
+        return getTaskWithWorktree(insertTask(input, actor));
       });
     },
 
@@ -686,8 +821,116 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           payload: { from: t.status, to: input.status, note: input.note ?? null, commitHash: input.commitHash ?? null },
         });
         if (t.goal_id) projectGoal(db, t.goal_id);
-        return taskRowToDto(getTaskRow(id));
+        return getTaskWithWorktree(id);
       });
+    },
+
+    applyTaskAction(
+      id: string,
+      input: { action: TaskUserAction; note?: string; expectedVersion: number },
+      actor: Actor
+    ): TaskDto {
+      return db.transaction(() => {
+        const task = getTaskRow(id);
+        if (!TASK_ACTION_ALLOWED_FROM[input.action].includes(task.status)) {
+          throw invalidTransition('任务', task.status, input.action);
+        }
+        if (Number(task.version) !== input.expectedVersion) {
+          throw versionConflict('任务', input.expectedVersion, Number(task.version));
+        }
+
+        const target = TASK_ACTION_TARGET[input.action];
+        if (!canTransitionTask(task.status, target)) {
+          throw invalidTransition('任务', task.status, target);
+        }
+        const now = nowIso();
+        if (input.action === 'cancel') {
+          db.prepare(
+            `UPDATE tasks
+                SET status = ?, block_kind = 'other', block_detail = ?, notes = COALESCE(?, notes),
+                    version = version + 1, updated_at = ?
+              WHERE id = ? AND version = ?`
+          ).run(target, input.note ?? '用户取消', input.note ?? null, now, id, input.expectedVersion);
+        } else if (input.action === 'retry') {
+          db.prepare(
+            `UPDATE tasks
+                SET status = ?, progress = 0, block_kind = NULL, block_detail = NULL,
+                    started_at = ?, notes = COALESCE(?, notes), version = version + 1, updated_at = ?
+              WHERE id = ? AND version = ?`
+          ).run(target, now, input.note ?? null, now, id, input.expectedVersion);
+        } else {
+          db.prepare(
+            `UPDATE tasks
+                SET status = ?, progress = 100, notes = COALESCE(?, notes),
+                    version = version + 1, updated_at = ?
+              WHERE id = ? AND version = ?`
+          ).run(target, input.note ?? null, now, id, input.expectedVersion);
+        }
+
+        appendStateEvent(db, 'task_state_events', {
+          aggregateId: id,
+          eventType: 'task.status_changed',
+          actorType: actor.type,
+          actorId: actor.id,
+          payload: { from: task.status, to: target, action: input.action, note: input.note ?? null },
+        });
+        if (task.goal_id) projectGoal(db, task.goal_id);
+        return getTaskWithWorktree(id);
+      });
+    },
+
+    taskDeliverables(id: string): { items: TaskDeliverableDto[]; total: number } {
+      getTaskRow(id);
+      const rows = db
+        .prepare(
+          `SELECT id, name, type, status, branch, commit_ref, run_id, size_bytes, sha256, updated_at, archived_at
+             FROM evidence
+            WHERE task_id = ?
+            ORDER BY updated_at DESC, id DESC`
+        )
+        .all<TaskDeliverableRow>(id);
+      return {
+        items: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          type: row.type,
+          status: row.status,
+          branch: row.branch,
+          commit: row.commit_ref,
+          runId: row.run_id,
+          sizeBytes: row.size_bytes === null ? null : Number(row.size_bytes),
+          sha256: row.sha256,
+          updatedAt: row.updated_at,
+          archivedAt: row.archived_at,
+        })),
+        total: rows.length,
+      };
+    },
+
+    async taskCommits(
+      id: string,
+      limit: number
+    ): Promise<{ items: TaskCommitDto[]; worktree: TaskWorktreeDto | null }> {
+      getTaskRow(id);
+      const row = getTaskWorktreeRow(id);
+      if (!row) return { items: [], worktree: null };
+      const worktree = taskWorktreeRowToDto(row);
+      if (row.status === 'removed' || !fs.existsSync(row.path)) {
+        return { items: [], worktree };
+      }
+      const entries: GitLogEntry[] = await git.log(row.path, { ref: row.branch, limit });
+      return {
+        items: entries.map((entry) => ({
+          hash: entry.hash,
+          shortHash: entry.shortHash,
+          authorName: entry.authorName,
+          authorEmail: entry.authorEmail,
+          authoredAt: entry.authoredAt,
+          subject: entry.subject,
+          body: entry.body,
+        })),
+        worktree,
+      };
     },
 
     // ======================= Approvals =======================
