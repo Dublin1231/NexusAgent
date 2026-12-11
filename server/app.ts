@@ -62,6 +62,7 @@ import {
   type WorktreeService,
   type WorktreeServiceOptions,
 } from './worktree';
+import { DomainError } from './errors';
 
 export interface AppContext {
   config: ServerConfig;
@@ -113,6 +114,32 @@ export function stopRuntimeServices(targets: RuntimeStopTargets): void {
   targets.evidenceAutoRegistrar?.stop();
   targets.conversationCards?.stop();
   targets.db?.close();
+}
+
+export interface RealDomainHookDeps {
+  db: SqlDatabase;
+  dispatcher: Pick<Dispatcher, 'dispatchGoal' | 'cancelQueued'>;
+  runs: Pick<RunService, 'terminate'>;
+}
+
+/** real 模式下依赖 Dispatcher / RunService 的领域副作用；抽成纯组装函数供 wire 测试直接覆盖。 */
+export function buildRealDomainHooks({ db, dispatcher, runs }: RealDomainHookDeps): DomainHooks {
+  return {
+    redispatchTask: async (taskId: string, actor: Parameters<Dispatcher['dispatchGoal']>[1]) => {
+      const task = db
+        .prepare('SELECT goal_id FROM tasks WHERE id = ?')
+        .get<{ goal_id: string | null }>(taskId);
+      if (!task?.goal_id) {
+        throw new DomainError(ApiStatusCode.NOT_FOUND, `任务未绑定目标，无法重新派发：${taskId}`);
+      }
+      await dispatcher.dispatchGoal(task.goal_id, actor, { taskId });
+    },
+    terminateActiveRun: (runId: string, actor: Parameters<RunService['terminate']>[1]) => {
+      runs.terminate(runId, actor);
+    },
+    cancelQueuedRun: (runId: string, actor: Parameters<Dispatcher['cancelQueued']>[1]) =>
+      dispatcher.cancelQueued(runId, actor),
+  };
 }
 
 export interface StartupGitCheckResult {
@@ -232,21 +259,6 @@ export function createApp(ctx: AppContext): CreatedApp {
   });
   const conversationCards = createConversationCards({ db, hub });
   if (config.dataMode === 'real') {
-    Object.assign(domainHooks, {
-      redispatchTask: async (taskId: string, actor: Parameters<Dispatcher['dispatchGoal']>[1]) => {
-        const task = db
-          .prepare('SELECT goal_id FROM tasks WHERE id = ?')
-          .get<{ goal_id: string | null }>(taskId);
-        if (task?.goal_id) {
-          await dispatcher.dispatchGoal(task.goal_id, actor, { taskId });
-        }
-      },
-      terminateActiveRun: (runId: string, actor: Parameters<RunService['terminate']>[1]) => {
-        runs.terminate(runId, actor);
-      },
-      cancelQueuedRun: (runId: string, actor: Parameters<Dispatcher['cancelQueued']>[1]) =>
-        dispatcher.cancelQueued(runId, actor),
-    });
     projects = createSqliteProjectService(db, config.allowedRoots);
     app.get('/api/v1/bootstrap', (_req, res) => {
       // real 模式只返回已落库数据；未接入的领域为空数组，绝不回落到演示数据
@@ -298,6 +310,9 @@ export function createApp(ctx: AppContext): CreatedApp {
     adapterFactory,
     hub,
   });
+  if (config.dataMode === 'real') {
+    Object.assign(domainHooks, buildRealDomainHooks({ db, dispatcher, runs }));
+  }
 
   // 领域接口先于 demo 旧接口挂载：同路径（POST /tasks、/approvals/:id/decision）由真实状态机处理
   app.use(createDomainRouter(db, domain, dispatcher));
