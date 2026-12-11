@@ -756,50 +756,15 @@ export const CreateWorkflowModal: React.FC = () => {
     addToast: s.addToast,
   }));
   const createWorkflowDraft = useRunsStore((s) => s.createWorkflowDraft);
-  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const [wfName, setWfName] = useState('企业级自动化研发流水线');
   const [wfDesc, setWfDesc] = useState('包含静态代码检查、前后端联调测试、人工审批及生产部署存证。');
   const [aiPrompt, setAiPrompt] = useState('根据客服系统的微服务架构，生成一个包含断网恢复测试与安全审批的 CI/CD 流程');
-  const [isGenerating, setIsGenerating] = useState(false);
 
   if (createWorkflowModal === 'none') return null;
 
   const handleCreate = () => {
     createWorkflowDraft(wfName, wfDesc, undefined, createWorkflowModal === 'ai');
     setCreateWorkflowModal('none');
-  };
-
-  const handleAiGenerate = async () => {
-    if (isRealDataMode) {
-      addToast('AI 流水线生成未接入后端', 'real 模式不提供本地兜底生成', 'warning');
-      return;
-    }
-    setIsGenerating(true);
-    try {
-      const res = await fetch('/api/gemini/generate-workflow', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: aiPrompt }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.workflow) {
-          createWorkflowDraft(data.workflow.name, data.workflow.description, undefined, true);
-          setCreateWorkflowModal('none');
-          setIsGenerating(false);
-          return;
-        }
-      }
-    } catch {
-      // demo 模式沿用本地兜底生成
-    }
-
-    setTimeout(() => {
-      createWorkflowDraft('AI 生成：智能客服断网容灾与发布流水线', aiPrompt, undefined, true);
-      setCreateWorkflowModal('none');
-      setIsGenerating(false);
-      addToast('AI 流水线生成成功', '已根据架构拓扑建立 5 节点 DAG');
-    }, 600);
   };
 
   return (
@@ -841,15 +806,14 @@ export const CreateWorkflowModal: React.FC = () => {
                   rows={3}
                   value={aiPrompt}
                   onChange={(e) => setAiPrompt(e.target.value)}
+                  disabled
                   placeholder="例如：为客服平台生成一个监听 PR、运行单元测试、由架构师审批并打 Tag 的发布流程..."
-                  className="w-full p-3 rounded-[8px] bg-[var(--color-bg)] border border-[var(--color-border)] text-[13px] text-[var(--color-text)] focus:outline-none focus:border-[var(--color-text)]"
+                  className="w-full p-3 rounded-[8px] bg-[var(--color-bg)] border border-[var(--color-border)] text-[13px] text-[var(--color-text)] opacity-60 focus:outline-none"
                 />
               </div>
               <div className="p-3.5 rounded-[8px] bg-[var(--color-surface-muted)] text-[12px] text-[var(--color-text-secondary)] space-y-1">
-                <div className="font-semibold text-[var(--color-text)]">智能拓扑规划特性：</div>
-                <div>• 自动推断触发器条件与前置单测命令</div>
-                <div>• 自动根据企业高危规则插入双人人工审批节点</div>
-                <div>• 自动在交付末端绑定 SHA-256 存证签名任务</div>
+                <div className="font-semibold text-[var(--color-text)]">AI 流水线生成 · 未接入</div>
+                <div>当前版本不会生成拓扑，也不会伪造工作流节点。</div>
               </div>
             </>
           ) : (
@@ -888,11 +852,11 @@ export const CreateWorkflowModal: React.FC = () => {
             取消
           </button>
           <button
-            disabled={isGenerating}
-            onClick={createWorkflowModal === 'ai' ? handleAiGenerate : handleCreate}
-            className="px-4 py-1.5 rounded-[6px] bg-[var(--color-text)] text-[var(--color-surface)] text-[13px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
+            disabled={createWorkflowModal === 'ai'}
+            onClick={createWorkflowModal === 'ai' ? undefined : handleCreate}
+            className="px-4 py-1.5 rounded-[6px] bg-[var(--color-text)] text-[var(--color-surface)] text-[13px] font-medium hover:opacity-90 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {isGenerating ? 'AI 正在分析生成中...' : createWorkflowModal === 'ai' ? '生成并进入画布' : '创建并进入画布'}
+            {createWorkflowModal === 'ai' ? 'AI 流水线生成 · 未接入' : '创建并进入画布'}
           </button>
         </div>
       </div>

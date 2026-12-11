@@ -365,9 +365,9 @@ export function createGoalsStore(
     sendMessage: async (
       convId,
       content,
-      modelName = 'GPT-4o',
+      _modelName = 'GPT-4o',
       mode,
-      autoDispatch = true
+      _autoDispatch = true
     ) => {
       const deps = getDeps();
       if (!content.trim()) return;
@@ -414,207 +414,28 @@ export function createGoalsStore(
         }),
       }));
 
-      let aiText = '';
-      let chatUnavailable = deps.isRealMode;
-      let chatUnavailableTitle = '对话后端未接入';
-      let chatUnavailableText = '对话后端未接入。当前 real 模式尚未接入对话后端，本次消息未发送给任何模型。';
-      let chatUnavailableToast = 'real 模式未接入对话后端，请使用目标 / 任务流程';
-      if (!deps.isRealMode) {
-        const currentProjectSnapshot = baseStore.getState().currentProject;
-        try {
-          const res = await fetch('/api/gemini/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              prompt: content,
-              projectName: currentProjectSnapshot.name,
-              model: modelName,
-            }),
-          });
-          const data = await res.json().catch(() => null);
-          if (res.ok && data?.reply) {
-            aiText = data.reply;
-          }
-        } catch {
-          // demo 模式沿用本地兜底回复
-        }
-      }
-
-      if (chatUnavailable) {
-        updateState((prev) => ({
-          ...prev,
-          conversations: prev.conversations.map((c) => {
-            if (c.id !== convId) return c;
-            return {
-              ...c,
-              updatedAt: '刚刚',
-              messages: [
-                ...c.messages,
-                {
-                  id: replyId,
-                  senderType: 'agent',
-                  agentName: '系统提示',
-                  timestamp: nowStr,
-                  content: chatUnavailableText,
-                },
-              ],
-            };
-          }),
-        }));
-        deps.addToast(chatUnavailableTitle, chatUnavailableToast, 'warning');
-        return;
-      }
-
-      const currentProject = baseStore.getState().currentProject;
-      const executors = deps.getExecutors();
-      const projType = currentProject.projectType || 'dev';
-      const dispatchPlan =
-        effectiveMode === 'router'
-          ? buildRouterDispatchPlan(content, modelName, projType, autoDispatch, executors)
-          : undefined;
-
-      if (dispatchPlan && autoDispatch) {
-        deps.recordCostUsage(dispatchPlan.totalEstimatedCostRmb);
-      } else {
-        deps.recordCostUsage(0.04);
-      }
-
       updateState((prev) => ({
         ...prev,
         conversations: prev.conversations.map((c) => {
           if (c.id !== convId) return c;
-          const activeExec = executors[0] || { id: 'exec-codex', name: 'Codex' };
-          const isMentionClaude = content.includes('@Claude');
-          const isMentionQA = content.includes('@测试');
-
-          const responderName =
-            effectiveMode === 'router'
-              ? '团队协作调度'
-              : effectiveMode === 'single'
-              ? activeExec.name || DIRECT_ASSISTANT_NAME
-              : isMentionClaude
-              ? 'Claude Code'
-              : isMentionQA
-              ? 'Codex · 测试'
-              : activeExec.name;
-
-          const responderIcon =
-            effectiveMode === 'router'
-              ? 'architect'
-              : isMentionClaude
-              ? 'architect'
-              : isMentionQA
-              ? 'qa'
-              : 'fe';
-
-          const fallbackContent =
-            effectiveMode === 'router'
-              ? projType === 'business'
-                ? `已完成业务目标分析与任务拆解：\n\n1. **业务目标对齐**：聚焦项目「${currentProject.name}」，已将需求拆解为策略规划、内容产出与合规核验三个阶段。\n2. **用量评估**：本轮团队协作预计消耗 \`${dispatchPlan?.totalEstimatedTokens} Tokens\`（约 \`¥${dispatchPlan?.totalEstimatedCostRmb.toFixed(2)}\`），已在下方展开派发流向卡片。\n3. **交付物沉淀**：各执行者完成后，产出方案将归档至存证中心供您核验。`
-                : `已完成工程意图拆解与任务派发：\n\n1. **代码基线校验**：当前聚焦在 \`${currentProject.name}\` (\`${currentProject.branch} @ ${currentProject.commit}\`)。\n2. **执行者派发方案**：已将「${content.slice(0, 32)}」拆解派发给 \`Claude Code\`、\`Codex\` 与 \`Codex · 测试\`（详见上方派发卡片）。\n3. **用量估算**：本轮预计消耗 \`${dispatchPlan?.totalEstimatedTokens} Tokens\`（约 \`¥${dispatchPlan?.totalEstimatedCostRmb.toFixed(2)}\`）。`
-              : effectiveMode === 'single'
-              ? projType === 'business'
-                ? `已结合工作区 **${currentProject.name}** 的业务上下文完成梳理：\n\n- 针对「${content.slice(0, 36)}」，已对齐当前目标与最近执行记录，可直接展开上方工作日志查看检索明细。`
-                : `已检查工作区 **${currentProject.name}**（分支 \`${currentProject.branch}\`）的上下文与脚本输出：\n\n- 针对「${content.slice(0, 36)}」，核心检查均已完成且类型校验无异常。如需进一步修改代码或运行回归命令，请直接继续说明。`
-              : `已收到指令并分析完毕：\n\n1. **项目上下文**：当前聚焦在 \`${currentProject.name}\`。\n2. **执行方案**：针对任务「${content.slice(0, 36)}...」，相关执行者协作链条已就绪。\n3. **存证留痕**：本轮执行记录已写入审计总线。`;
-
-          const directToolCalls =
-            projType === 'business'
-              ? [
-                  {
-                    id: `tc-${Date.now()}`,
-                    title: '读取 workspace-brief.md',
-                    toolName: '文件读取',
-                    duration: '0.4s',
-                    status: 'completed' as const,
-                    command: 'cat docs/workspace-brief.md',
-                    output: `Workspace: ${currentProject.name}\nGoal: ${currentProject.businessGoal || '业务指标梳理与转化优化'}`,
-                  },
-                ]
-              : [
-                  {
-                    id: `tc-read-${Date.now()}`,
-                    title: '读取 package.json',
-                    toolName: '文件读取',
-                    duration: '0.3s',
-                    status: 'completed' as const,
-                    command: 'cat package.json',
-                    output: '{\n  "name": "nexus-workspace",\n  "scripts": {\n    "typecheck": "tsc --noEmit",\n    "test": "vitest run"\n  }\n}',
-                  },
-                  {
-                    id: `tc-cmd-${Date.now() + 1}`,
-                    title: '检查工作区分支与类型状态',
-                    toolName: 'Shell 沙箱',
-                    duration: '1.1s',
-                    status: 'completed' as const,
-                    command: 'git status --short && pnpm typecheck',
-                    output: `On branch ${currentProject.branch}\n✓ tsc --noEmit passed (0 errors)`,
-                  },
-                ];
-
           return {
             ...c,
-            mode: effectiveMode,
             updatedAt: '刚刚',
             messages: [
               ...c.messages,
               {
                 id: replyId,
                 senderType: 'agent',
-                agentId: activeExec.id,
-                agentName: responderName,
-                agentRoleIcon: responderIcon,
+                agentName: '系统提示',
                 timestamp: nowStr,
-                reasoningSummary:
-                  effectiveMode === 'router'
-                    ? `团队协作拆解 · 预估消耗 ¥${(dispatchPlan?.totalEstimatedCostRmb || 0.08).toFixed(2)} · 拆解派发给 3 个执行者`
-                    : effectiveMode === 'single'
-                    ? `已读取工作区 ${currentProject.name} 上下文并校验当前状态。`
-                    : `调用 ${modelName} 分析项目 ${currentProject.name}`,
-                routerDispatch: dispatchPlan,
-                content: aiText || fallbackContent,
-                toolCallTimestamp: nowStr,
-                durationSec: effectiveMode === 'single' ? 12 : undefined,
-                toolCalls:
-                  effectiveMode === 'single'
-                    ? directToolCalls
-                    : projType === 'business'
-                    ? [
-                        {
-                          id: `tc-${Date.now()}`,
-                          title: `检索 ${currentProject.name} 业务知识库与增长指标`,
-                          toolName: '业务知识引擎',
-                          duration: '0.8s',
-                          status: 'completed',
-                          command: 'nexus-kb query --project="business" --topK=5',
-                          output: '✓ 已命中 5 份行业竞品基准与 Q4 渠道转化率历史样本',
-                        },
-                      ]
-                    : [
-                        {
-                          id: `tc-${Date.now()}`,
-                          title: `检查 ${currentProject.name} 代码仓库状态`,
-                          toolName: '代码检视器',
-                          duration: '1.1s',
-                          status: 'completed',
-                          command: 'git status --short && pnpm typecheck',
-                          output: 'M src/components/ChatPanel.tsx\nM src/routes/chat.ts\n✓ tsc --noEmit passed (0 errors)',
-                        },
-                      ],
+                content: '对话后端未接入。本次消息未发送给任何模型。',
               },
             ],
           };
         }),
       }));
 
-      deps.addToast(
-        effectiveMode === 'router'
-          ? '已生成目标拆解方案'
-          : effectiveMode === 'single'
-          ? `${executors[0]?.name || DIRECT_ASSISTANT_NAME} 已响应`
-          : '执行者已响应',
-        `模型 ${modelName} 处理完毕`
-      );
+      deps.addToast('对话后端未接入', '请使用目标 / 任务流程', 'warning');
     },
 
     submitStartPagePrompt: async (

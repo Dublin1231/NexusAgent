@@ -38,7 +38,7 @@ test('demo 模式：bootstrap 返回种子数据，fs/projects 行为与迁移�
   }
 });
 
-test('demo 模式：/api/v1 与 /api/gemini 缺 token 返回 401，跨源返回 403', async () => {
+test('demo 模式：/api/v1 缺 token 返回 401，跨源返回 403', async () => {
   const srv = await startTestServer();
   try {
     const noToken = await fetch(srv.baseUrl + '/api/v1/fs/list?path=/workspace');
@@ -46,12 +46,6 @@ test('demo 模式：/api/v1 与 /api/gemini 缺 token 返回 401，跨源返回 
     for (const p of ['/api/v1/bootstrap', '/api/v1/goals']) {
       assert.equal((await fetch(srv.baseUrl + p)).status, 401, p);
     }
-    const gemini = await fetch(srv.baseUrl + '/api/gemini/chat', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ prompt: 'hi' }),
-    });
-    assert.equal(gemini.status, 401);
     const cross = await fetch(srv.baseUrl + '/api/v1/fs/list?path=/workspace', {
       headers: { 'x-nexus-local-token': TEST_TOKEN, origin: 'http://evil.example' },
     });

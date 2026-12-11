@@ -1,6 +1,5 @@
 import express from 'express';
 import path from 'path';
-import type { GoogleGenAI } from '@google/genai';
 import { ApiStatusCode, okResponse, failResponse, API_CONTRACT_SPECIFICATIONS } from '../src/shared/apiContracts';
 import { isAllowedDocumentHost } from '../src/shared/localFsService';
 import type { ServerConfig } from './config';
@@ -23,7 +22,6 @@ import { createConversationRouter } from './routes/conversationRoutes';
 import { createEvidenceExtraRouter } from './routes/evidenceExtraRoutes';
 import { createGatewayRouter } from './routes/gatewayRoutes';
 import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
-import { createGeminiRouter, createUnavailableGeminiRouter } from './routes/geminiRoutes';
 import { createDomainRouter } from './routes/domainRoutes';
 import { createDomainService, type DomainHooks } from './services/domainService';
 import { createMergeService, type MergeService } from './services/mergeService';
@@ -69,8 +67,6 @@ export interface AppContext {
   config: ServerConfig;
   /** real 模式必填，demo 模式为 undefined */
   db?: SqlDatabase;
-  /** 可选的 Gemini 客户端；未配置时旧接口返回固定兜底文本 */
-  ai?: GoogleGenAI | null;
   /** 测试注入：替换 FakeAgentAdapter 的事件脚本与步进延迟 */
   fakeAdapter?: { script?: FakeScript; stepDelayMs?: number; capabilities?: Partial<AgentCapabilities> };
   /** 测试注入：SSE 窗口与心跳间隔 */
@@ -194,9 +190,8 @@ export function createApp(ctx: AppContext): CreatedApp {
     res.status(200).json({ ok: true, mode: config.fsMode, dataMode: config.dataMode, sqliteDriver: db.driver });
   });
 
-  // 所有 /api/v1 与 /api/gemini 接口统一走本机鉴权中间件，不留旁路（M2 起 demo 与 real 一致）
+  // 所有 /api/v1 接口统一走本机鉴权中间件，不留旁路（M2 起 demo 与 real 一致）
   app.use('/api/v1', guard);
-  app.use('/api/gemini', guard);
 
   app.get('/api/v1/contracts', (_req, res) => {
     res.json(okResponse(API_CONTRACT_SPECIFICATIONS));
@@ -323,10 +318,9 @@ export function createApp(ctx: AppContext): CreatedApp {
   app.use(createStreamRouter(hub, { heartbeatMs: ctx.stream?.heartbeatMs }));
   app.use(createAgentRouter({ registry: adapterRegistry }));
   if (config.dataMode === 'demo') {
-    app.use(createDemoLegacyRouter(demoStoreRef!, ctx.ai ?? null));
+    app.use(createDemoLegacyRouter(demoStoreRef!));
   }
 
-  app.use(config.dataMode === 'real' ? createUnavailableGeminiRouter() : createGeminiRouter(ctx.ai ?? null));
   app.use(createFsRouter(config, guard));
   app.use(createProjectRouter(projects, guard));
   app.use(createChangeRouter({ db }));
