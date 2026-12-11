@@ -200,6 +200,19 @@ export interface ProjectItem {
   directory_path?: string | null;
   isGit?: boolean;
   localMode?: LocalExecutionMode;
+  /** 后端 projects.last_opened_at；最近项目排序以此为准 */
+  lastOpenedAt?: string | null;
+  /** 后端 Git 工作区是否存在未提交变更 */
+  dirty?: boolean;
+}
+
+export interface OnboardingAppState {
+  completed: boolean;
+  skipped: boolean;
+  step: 1 | 2 | 3;
+  unlimitedBudget: boolean;
+  budgetRmb: number | null;
+  updatedAt: string;
 }
 
 export interface ToolCallStep {

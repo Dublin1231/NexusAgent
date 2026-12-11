@@ -1,5 +1,5 @@
 import type { ToastItem } from '../types/platform';
-import { budgetApi } from '../services/api/budgetApi';
+import { budgetApi, type BudgetStatusDto } from '../services/api/budgetApi';
 import type { RealApiError } from '../services/api/http';
 import { getBudgetState } from '../utils/workbenchHelpers';
 import { createStore, type Store } from './createStore';
@@ -12,10 +12,26 @@ export interface BudgetStoreDeps {
 export interface BudgetStoreState {
   dailyUsedRmb: number;
   dailyBudgetRmb: number | null;
+  budgetLevel: BudgetStatusDto['level'];
+  budgetRatio: number | null;
   isBudgetPaused: boolean;
   setDailyBudgetRmb: (budget: number | null) => Promise<boolean>;
   recordCostUsage: (costRmb: number) => void;
   applyBudgetSnapshot: (usedRmb: number, dailyBudgetRmb: number | null) => void;
+}
+
+function budgetLevelFor(
+  usedRmb: number,
+  dailyBudgetRmb: number | null
+): Pick<BudgetStoreState, 'budgetLevel' | 'budgetRatio'> {
+  if (dailyBudgetRmb === null || !Number.isFinite(dailyBudgetRmb) || dailyBudgetRmb <= 0) {
+    return { budgetLevel: 'unset', budgetRatio: null };
+  }
+  const ratio = usedRmb / dailyBudgetRmb;
+  return {
+    budgetLevel: ratio >= 1 ? 'paused' : ratio >= 0.8 ? 'warning' : 'ok',
+    budgetRatio: ratio,
+  };
 }
 
 export function createBudgetStore(
@@ -28,6 +44,7 @@ export function createBudgetStore(
   const store = createStore<BudgetStoreState>({
     dailyUsedRmb: initialUsed,
     dailyBudgetRmb: initialLimit,
+    ...budgetLevelFor(initialUsed, initialLimit),
     isBudgetPaused: getBudgetState(initialUsed, initialLimit).isPaused,
 
     setDailyBudgetRmb: async (budget) => {
@@ -38,6 +55,8 @@ export function createBudgetStore(
           store.setState({
             dailyBudgetRmb: status.dailyBudgetRmb,
             dailyUsedRmb: status.usedRmb,
+            budgetLevel: status.level,
+            budgetRatio: status.ratio,
             isBudgetPaused: getBudgetState(status.usedRmb, status.dailyBudgetRmb).isPaused,
           });
           return true;
@@ -50,6 +69,7 @@ export function createBudgetStore(
       store.setState((prev) => ({
         ...prev,
         dailyBudgetRmb: budget,
+        ...budgetLevelFor(prev.dailyUsedRmb, budget),
         isBudgetPaused: getBudgetState(prev.dailyUsedRmb, budget).isPaused,
       }));
       return true;
@@ -62,6 +82,7 @@ export function createBudgetStore(
         return {
           ...prev,
           dailyUsedRmb: nextUsed,
+          ...budgetLevelFor(nextUsed, prev.dailyBudgetRmb),
           isBudgetPaused: getBudgetState(nextUsed, prev.dailyBudgetRmb).isPaused,
         };
       });
@@ -71,6 +92,7 @@ export function createBudgetStore(
       store.setState({
         dailyUsedRmb: usedRmb,
         dailyBudgetRmb,
+        ...budgetLevelFor(usedRmb, dailyBudgetRmb),
         isBudgetPaused: getBudgetState(usedRmb, dailyBudgetRmb).isPaused,
       });
     },
