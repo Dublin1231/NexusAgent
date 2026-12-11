@@ -104,10 +104,11 @@ export const InboxModule: React.FC = () => {
       workflows: s.workflows,
       publishWorkflow: s.publishWorkflow,
     }));
-  const { tasks, resolveBlockerTask, advanceTaskStatus } = useGoalsStore((s) => ({
+  const { tasks, resolveBlockerTask, advanceTaskStatus, applyTaskAction } = useGoalsStore((s) => ({
     tasks: s.tasks,
     resolveBlockerTask: s.resolveBlockerTask,
     advanceTaskStatus: s.advanceTaskStatus,
+    applyTaskAction: s.applyTaskAction,
   }));
   const { evidenceFiles, verifyEvidence } = useEvidenceStore((s) => ({
     evidenceFiles: s.evidenceFiles,
@@ -952,7 +953,17 @@ export const InboxModule: React.FC = () => {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => advanceTaskStatus(selectedTask.id, '已完成')}
+                          onClick={() => {
+                            if (isRealDataMode) {
+                              void applyTaskAction(
+                                selectedTask.id,
+                                'accept',
+                                selectedTask.version
+                              );
+                            } else {
+                              advanceTaskStatus(selectedTask.id, '已完成');
+                            }
+                          }}
                           className="h-9 px-5 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
                         >
                           <CheckCircle2 className="w-4 h-4" />

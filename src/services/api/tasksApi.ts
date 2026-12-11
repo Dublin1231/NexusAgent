@@ -5,6 +5,72 @@ import { apiCall, enc } from './http';
 const dash = (v: unknown) => (typeof v === 'string' && v ? v : '—');
 const num = (v: unknown) => (typeof v === 'number' ? v : 0);
 
+export type TaskStateAction = 'cancel' | 'retry' | 'accept';
+
+export interface TaskDetailDto extends TaskNode {
+  goalId: string | null;
+  projectId: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  worktree: {
+    id: string;
+    path: string;
+    branch: string;
+    headCommit: string | null;
+    status: string;
+    dirty: boolean;
+  } | null;
+}
+
+export interface TaskCommitDto {
+  hash: string;
+  shortHash: string;
+  authorName: string;
+  authorEmail: string;
+  authoredAt: string;
+  subject: string;
+  body: string;
+}
+
+export interface TaskCommitsResult {
+  items: TaskCommitDto[];
+  worktree: TaskDetailDto['worktree'];
+  baseCommit?: string | null;
+  headCommit?: string | null;
+  historyBounded?: boolean;
+  boundaryReason?: 'base_commit_missing' | 'head_commit_missing' | 'worktree_unavailable';
+}
+
+export interface TaskDeliverableDto {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+  branch: string;
+  commit: string;
+  runId: string | null;
+  sizeBytes: number | null;
+  sha256: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+
+export interface TaskDeliverablesQuery {
+  page?: number;
+  pageSize?: number;
+  sort?: 'updatedAt' | 'createdAt' | 'status' | 'name';
+  order?: 'asc' | 'desc';
+}
+
+export interface TaskDeliverablesResult {
+  items: TaskDeliverableDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
 export function normalizeTask(t: any): TaskNode {
   return {
     ...t,
@@ -21,24 +87,46 @@ export function normalizeTask(t: any): TaskNode {
   };
 }
 
-/** 与后端状态机一致的“下一步”（已阻塞不能直接到已完成） */
-export function nextTaskStatus(s: TaskNode['status']): TaskNode['status'] {
-  switch (s) {
-    case '待开始':
-      return '进行中';
-    case '进行中':
-      return '待审批';
-    case '待审批':
-      return '已完成';
-    case '已阻塞':
-      return '进行中';
-    default:
-      return '进行中';
-  }
-}
-
 export const tasksApi = {
-  patchTaskStatus(taskId: string, status: TaskNode['status'], expectedVersion: number) {
-    return apiCall('PATCH', `/api/v1/tasks/${enc(taskId)}/status`, { status, expectedVersion });
+  getTask(taskId: string) {
+    return apiCall<any>('GET', `/api/v1/tasks/${enc(taskId)}`).then(
+      (task) => normalizeTask(task) as TaskDetailDto
+    );
+  },
+
+  getTaskCommits(taskId: string, limit = 50) {
+    return apiCall<TaskCommitsResult>(
+      'GET',
+      `/api/v1/tasks/${enc(taskId)}/commits?limit=${encodeURIComponent(String(limit))}`
+    );
+  },
+
+  getTaskDeliverables(
+    taskId: string,
+    query: TaskDeliverablesQuery = {}
+  ) {
+    const params = new URLSearchParams({
+      page: String(query.page ?? 1),
+      pageSize: String(query.pageSize ?? 20),
+      sort: query.sort ?? 'updatedAt',
+      order: query.order ?? 'desc',
+    });
+    return apiCall<TaskDeliverablesResult>(
+      'GET',
+      `/api/v1/tasks/${enc(taskId)}/deliverables?${params.toString()}`
+    );
+  },
+
+  applyTaskState(
+    taskId: string,
+    action: TaskStateAction,
+    expectedVersion: number,
+    note?: string
+  ) {
+    return apiCall<TaskDetailDto>('PATCH', `/api/v1/tasks/${enc(taskId)}/state`, {
+      action,
+      ...(note ? { note } : {}),
+      expectedVersion,
+    });
   },
 };

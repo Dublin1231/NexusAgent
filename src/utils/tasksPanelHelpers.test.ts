@@ -6,10 +6,16 @@ import {
 } from './sidebarHelpers';
 import {
   TasksPanelState,
+  buildTaskDependencyLayers,
+  buildTaskProgress,
   closeTasksPanelTab,
   deriveTaskCommits,
   deriveTaskDeliverables,
   deriveTaskLogs,
+  formatElapsedMs,
+  formatTaskCommitsBoundary,
+  formatTaskProgress,
+  getTaskStateAction,
   openTasksPanelTab,
   searchTasksItems,
 } from './tasksPanelHelpers';
@@ -122,4 +128,128 @@ test('deriveTaskDeliverables / deriveTaskCommits / deriveTaskLogs return real ta
   const found = searchTasksItems(INITIAL_TASKS, 'work/fe-chat');
   assert.equal(found.length, 1);
   assert.equal(found[0].id, 'task-3a');
+});
+
+test('getTaskStateAction：只暴露取消、重试、确认验收三种用户动作', () => {
+  assert.deepEqual(getTaskStateAction({ status: '待开始' }), {
+    action: 'cancel',
+    label: '取消任务',
+  });
+  assert.deepEqual(getTaskStateAction({ status: '进行中' }), {
+    action: 'cancel',
+    label: '取消任务',
+  });
+  assert.deepEqual(getTaskStateAction({ status: '已阻塞' }), {
+    action: 'retry',
+    label: '重试',
+  });
+  assert.deepEqual(getTaskStateAction({ status: '待审批' }), {
+    action: 'accept',
+    label: '确认验收',
+  });
+  assert.equal(getTaskStateAction({ status: '已完成' })?.action, 'retry');
+});
+
+test('进度与提交边界文案：已完成步数、真实用时和未收敛原因', () => {
+  assert.equal(formatElapsedMs(null), '未接入');
+  assert.equal(formatElapsedMs(65_000), '1 分 5 秒');
+  assert.equal(
+    formatTaskProgress({ stepsDone: 3, elapsedMs: 65_000 }),
+    '已完成 3 步 · 用时 1 分 5 秒'
+  );
+  assert.equal(formatTaskProgress(null), '进度未接入');
+  assert.equal(
+    formatTaskCommitsBoundary({
+      historyBounded: false,
+      boundaryReason: 'base_commit_missing',
+    }),
+    '提交历史未收敛：缺少起始提交（base_commit_missing）'
+  );
+  assert.equal(
+    formatTaskCommitsBoundary({ historyBounded: true }),
+    null
+  );
+});
+
+test('buildTaskProgress：只统计已完成步骤，运行时长缺失时如实未接入', () => {
+  assert.deepEqual(
+    buildTaskProgress(
+      [
+        { id: 'run-a', durationMs: 60_000 },
+        { id: 'run-b', durationMs: 5_000 },
+      ],
+      {
+        'run-a': [
+          { status: 'completed' },
+          { status: 'failed' },
+          { status: 'running' },
+        ],
+        'run-b': [{ status: 'completed' }],
+      }
+    ),
+    { stepsDone: 2, elapsedMs: 65_000 }
+  );
+  assert.equal(buildTaskProgress([], {}), null);
+  assert.deepEqual(
+    buildTaskProgress(
+      [
+        { id: 'run-a', durationMs: 60_000 },
+        { id: 'run-live', durationMs: null },
+      ],
+      { 'run-a': [{ status: 'completed' }], 'run-live': [] }
+    ),
+    { stepsDone: 1, elapsedMs: null }
+  );
+});
+
+test('buildTaskDependencyLayers：按 dependencies 分层，识别并行组和环', () => {
+  const base = INITIAL_TASKS[0];
+  const taskA = { ...base, id: 'task-a', dependencies: [] };
+  const taskB = { ...base, id: 'task-b', dependencies: ['task-a'] };
+  const taskC = {
+    ...base,
+    id: 'task-c',
+    dependencies: ['task-a'],
+    parallelGroup: 'step-2',
+  };
+  const layered = buildTaskDependencyLayers([taskA, taskB, taskC]);
+  assert.deepEqual(
+    layered.layers.map((layer) => layer.map((task) => task.id)),
+    [['task-a'], ['task-b', 'task-c']]
+  );
+  assert.deepEqual(layered.cycleTaskIds, []);
+
+  const cyclicA = { ...taskA, id: 'task-cycle-a', dependencies: ['task-cycle-b'] };
+  const cyclicB = { ...taskB, id: 'task-cycle-b', dependencies: ['task-cycle-a'] };
+  const cyclic = buildTaskDependencyLayers([cyclicA, cyclicB]);
+  assert.deepEqual(
+    cyclic.cycleTaskIds.sort(),
+    ['task-cycle-a', 'task-cycle-b']
+  );
+});
+
+test('deriveTaskLogs：同名标题不再回退关联到不同 taskId 或 branch 的运行', () => {
+  const task = {
+    ...INITIAL_TASKS[0],
+    id: 'task-title-only',
+    title: '同名任务',
+    branch: 'branch-only',
+    notes: '',
+    nextStep: '',
+  };
+  const unrelatedRun = {
+    ...INITIAL_RUNS[0],
+    title: '同名任务',
+    taskId: 'task-other',
+    branch: 'branch-other',
+    steps: [
+      {
+        ...INITIAL_RUNS[0].steps[0],
+        id: 'step-unrelated',
+        title: '不该被关联的步骤',
+      },
+    ],
+  };
+
+  assert.deepEqual(deriveTaskLogs(task, [unrelatedRun], []), []);
 });

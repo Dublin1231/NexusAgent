@@ -50,6 +50,7 @@ import {
   TasksPanelTab,
   closeTasksPanelTab,
   getMemoryTasksPanelState,
+  getTaskStateAction,
   openTasksPanelTab,
   setMemoryTasksPanelState,
 } from '../../utils/tasksPanelHelpers';
@@ -75,6 +76,7 @@ export const TasksModule: React.FC = () => {
     createTaskFromInput,
     resolveBlockerTask,
     advanceTaskStatus,
+    applyTaskAction,
     autoSimulateAllTasks,
   } = useGoalsStore((s) => ({
     tasks: s.tasks,
@@ -84,13 +86,15 @@ export const TasksModule: React.FC = () => {
     createTaskFromInput: s.createTaskFromInput,
     resolveBlockerTask: s.resolveBlockerTask,
     advanceTaskStatus: s.advanceTaskStatus,
+    applyTaskAction: s.applyTaskAction,
     autoSimulateAllTasks: s.autoSimulateAllTasks,
   }));
   const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
   const runs = useRunsStore((s) => s.runs);
-  const { devSpecsVisible, executors } = useSettingsStore((s) => ({
+  const { devSpecsVisible, executors, isRealDataMode } = useSettingsStore((s) => ({
     devSpecsVisible: s.devSpecsVisible,
     executors: s.executors,
+    isRealDataMode: s.isRealDataMode,
   }));
   const isBudgetPaused = useBudgetStore((s) => s.isBudgetPaused);
   const { navigateToEntity, navigationFocus, clearNavigationFocus, addToast } = useUiStore((s) => ({
@@ -488,6 +492,15 @@ export const TasksModule: React.FC = () => {
   };
 
   const handlePrimaryTaskAction = (t: TaskNode) => {
+    if (isRealDataMode) {
+      const stateAction = getTaskStateAction(t);
+      if (stateAction) {
+        void applyTaskAction(t.id, stateAction.action, t.version);
+      } else {
+        openTaskTab(t);
+      }
+      return;
+    }
     const action = getTaskContextualAction(t);
     if (action.primaryKind === 'unblock') {
       resolveBlockerTask(t.id);
@@ -507,9 +520,9 @@ export const TasksModule: React.FC = () => {
     setOpenRowMenuId(null);
     if (actionId === 'detail') {
       openTaskTab(t);
-    } else if (actionId === 'review') {
+    } else if (!isRealDataMode && actionId === 'review') {
       advanceTaskStatus(t.id);
-    } else if (actionId === 'reopen') {
+    } else if (!isRealDataMode && actionId === 'reopen') {
       advanceTaskStatus(t.id, '进行中');
     }
   };
@@ -520,13 +533,18 @@ export const TasksModule: React.FC = () => {
         <button
           type="button"
           onClick={() => {
+            if (isRealDataMode) {
+              addToast('新建任务未接入', '真实模式尚未接入任务创建入口', 'warning');
+              return;
+            }
             if (isBudgetPaused) {
               addToast('今日预算已达上限', '请先调整每日预算或等待明日重置', 'warning');
               return;
             }
             createTaskFromInput('新阶段任务探索与实现');
           }}
-          disabled={isBudgetPaused}
+          disabled={isBudgetPaused || isRealDataMode}
+          title={isRealDataMode ? '新建任务未接入' : undefined}
           className="w-full h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-text)] text-[12.5px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
         >
           <Plus className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
@@ -662,7 +680,7 @@ export const TasksModule: React.FC = () => {
                 </button>
               </div>
             )}
-            {devSpecsVisible && (
+            {devSpecsVisible && !isRealDataMode && (
               <button
                 type="button"
                 onClick={autoSimulateAllTasks}
@@ -754,6 +772,18 @@ export const TasksModule: React.FC = () => {
                     setStatusFilter('all');
                   }}
                 />
+              ) : isRealDataMode && viewMode !== 'list' ? (
+                <div
+                  className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden min-h-[360px]"
+                  style={{ transform: `scale(${zoom / 100})` }}
+                >
+                  <TasksDependencyGraphTabView
+                    tasks={filteredTasks}
+                    isRealMode
+                    embedded
+                    onOpenTask={(task) => openTaskTab(task)}
+                  />
+                </div>
               ) : viewMode === 'flow' ? (
                 <div
                   className="space-y-4 transition-transform origin-top"
@@ -1065,6 +1095,13 @@ export const TasksModule: React.FC = () => {
                         <tbody className="divide-y divide-[var(--color-border)]">
                           {filteredTasks.map((t) => {
                             const action = getTaskContextualAction(t);
+                            const stateAction = getTaskStateAction(t);
+                            const primaryLabel = isRealDataMode
+                              ? stateAction?.label ?? '无可用操作'
+                              : action.primaryLabel;
+                            const secondaryActions = isRealDataMode
+                              ? [{ id: 'detail' as const, label: '查看详情' }]
+                              : action.secondaryActions;
                             const isMenuOpen = openRowMenuId === t.id;
                             const isFocused = t.id === highlightedTaskId;
                             const isActiveInPanel = Boolean(
@@ -1093,6 +1130,12 @@ export const TasksModule: React.FC = () => {
                                       {t.number}
                                     </span>
                                     <span className="truncate">{t.title}</span>
+                                  </div>
+                                  <div
+                                    className="mt-0.5 text-[11px] font-normal text-[var(--color-text-secondary)]"
+                                    data-testid={`tasks-list-progress-${t.id}`}
+                                  >
+                                    {isRealDataMode ? '进度未接入' : `进度 ${t.progress}%`}
                                   </div>
                                 </td>
                                 <td className="py-3 px-2.5 whitespace-nowrap">
@@ -1125,9 +1168,10 @@ export const TasksModule: React.FC = () => {
                                     <button
                                       type="button"
                                       onClick={() => handlePrimaryTaskAction(t)}
-                                      className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] cursor-pointer whitespace-nowrap"
+                                      disabled={isRealDataMode && !stateAction}
+                                      className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
                                     >
-                                      {action.primaryLabel}
+                                      {primaryLabel}
                                     </button>
                                     <button
                                       type="button"
@@ -1142,7 +1186,7 @@ export const TasksModule: React.FC = () => {
                                   </div>
                                   {isMenuOpen && (
                                     <div className="absolute right-4 top-10 z-30 w-32 rounded-[9px] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg py-1 text-left">
-                                      {action.secondaryActions.map((sec) => (
+                                      {secondaryActions.map((sec) => (
                                         <button
                                           key={sec.id}
                                           type="button"
@@ -1195,22 +1239,31 @@ export const TasksModule: React.FC = () => {
                     <input
                       type="text"
                       value={taskInput}
-                      disabled={isBudgetPaused}
+                      disabled={isBudgetPaused || isRealDataMode}
                       onChange={(e) => setTaskInput(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && taskInput.trim() && !isBudgetPaused) {
+                        if (
+                          e.key === 'Enter' &&
+                          taskInput.trim() &&
+                          !isBudgetPaused &&
+                          !isRealDataMode
+                        ) {
                           createTaskFromInput(taskInput);
                           setTaskInput('');
                         }
                       }}
-                      placeholder="输入新任务目标并按回车创建..."
+                      placeholder={
+                        isRealDataMode
+                          ? '真实模式新建任务未接入'
+                          : '输入新任务目标并按回车创建...'
+                      }
                       className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--color-text)] placeholder:text-[var(--color-text-secondary)] focus:outline-none disabled:opacity-50"
                     />
                     <button
                       type="button"
-                      disabled={isBudgetPaused || !taskInput.trim()}
+                      disabled={isBudgetPaused || isRealDataMode || !taskInput.trim()}
                       onClick={() => {
-                        if (taskInput.trim() && !isBudgetPaused) {
+                        if (taskInput.trim() && !isBudgetPaused && !isRealDataMode) {
                           createTaskFromInput(taskInput);
                           setTaskInput('');
                         }
@@ -1277,8 +1330,10 @@ export const TasksModule: React.FC = () => {
                       runs={runs}
                       conversations={conversations}
                       devSpecsVisible={devSpecsVisible}
+                      isRealMode={isRealDataMode}
                       onPrimaryAction={handlePrimaryTaskAction}
                       onResolveBlocker={resolveBlockerTask}
+                      onTaskStateAction={applyTaskAction}
                       onAdvanceStatus={advanceTaskStatus}
                       onOpenFullModal={(t) => setFullTaskModal(t)}
                       onNavigateToEntity={navigateToEntity}
@@ -1297,6 +1352,7 @@ export const TasksModule: React.FC = () => {
                     <TasksFilteredListTabView
                       kind={tab.raw.kind}
                       tasks={tasks}
+                      isRealMode={isRealDataMode}
                       onOpenTask={(t) => openTaskTab(t)}
                       onPrimaryAction={handlePrimaryTaskAction}
                     />
@@ -1305,6 +1361,7 @@ export const TasksModule: React.FC = () => {
                 return (
                   <TasksDependencyGraphTabView
                     tasks={tasks}
+                    isRealMode={isRealDataMode}
                     onOpenTask={(t) => openTaskTab(t)}
                     onSwitchToFlowView={() => setViewMode('flow')}
                   />
@@ -1350,7 +1407,12 @@ export const TasksModule: React.FC = () => {
                 <div>执行者: <span className="font-medium text-[var(--color-text)]">{fullTaskModal.ownerName}</span></div>
                 <div>开发分支: <code className="font-mono text-xs">{fullTaskModal.branch}</code></div>
                 <div>最新Commit: <code className="font-mono text-xs">{fullTaskModal.latestCommitHash}</code></div>
-                <div>进度百分比: <span className="font-mono font-medium">{fullTaskModal.progress}%</span></div>
+                <div>
+                  进度:{' '}
+                  <span className="font-mono font-medium">
+                    {isRealDataMode ? '进度未接入' : `${fullTaskModal.progress}%`}
+                  </span>
+                </div>
               </div>
 
               <div>
@@ -1366,7 +1428,10 @@ export const TasksModule: React.FC = () => {
                 onClick={() => {
                   const id = fullTaskModal.id;
                   setFullTaskModal(null);
-                  navigateToEntity('runs', id === 'task-3b' ? 'run-2' : 'run-1');
+                  navigateToEntity(
+                    'runs',
+                    isRealDataMode ? undefined : id === 'task-3b' ? 'run-2' : 'run-1'
+                  );
                 }}
                 className="px-4 py-2 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[13px] font-medium cursor-pointer"
               >
@@ -1375,7 +1440,7 @@ export const TasksModule: React.FC = () => {
               <button
                 onClick={() => {
                   setFullTaskModal(null);
-                  navigateToEntity('files', 'ev-2');
+                  navigateToEntity('files', isRealDataMode ? undefined : 'ev-2');
                 }}
                 className="px-4 py-2 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[13px] font-medium hover:opacity-90 cursor-pointer"
               >
