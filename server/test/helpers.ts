@@ -6,7 +6,7 @@ import type { Server } from 'http';
 import { loadServerConfig, type ServerConfig } from '../config';
 import { openDatabase, type SqlDatabase } from '../db/driver';
 import { runMigrations } from '../db/migrate';
-import { createApp, attachErrorHandler, type AppContext } from '../app';
+import { createApp, attachErrorHandler, stopRuntimeServices, type AppContext } from '../app';
 import { reconcile } from '../services/reconcileService';
 import type { RunService } from '../services/runService';
 import type { SlotService } from '../services/slotService';
@@ -82,7 +82,19 @@ export async function startTestServer(
     db = openDatabase(config.dbFile, config.sqliteDriver);
     runMigrations(db);
   }
-  const { app, runs, slots, hub, outbox, worktrees, removalScheduler, stopPruneSchedule } = createApp({
+  const {
+    app,
+    runs,
+    slots,
+    hub,
+    outbox,
+    worktrees,
+    removalScheduler,
+    inboxRouter,
+    evidenceAutoRegistrar,
+    conversationCards,
+    stopPruneSchedule,
+  } = createApp({
     config,
     db,
     worktreesRoot: path.join(dataDir, 'worktrees'),
@@ -121,7 +133,7 @@ export async function startTestServer(
       stopPruneSchedule();
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      db?.close();
+      stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards, db });
       if (!opts.keepData) await removeTempDirWithRetry(dataDir, 'helpers');
     },
     async api(pathname, init = {}) {
