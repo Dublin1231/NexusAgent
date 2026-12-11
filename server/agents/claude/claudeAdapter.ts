@@ -25,6 +25,7 @@ import {
   type AgentAdapter,
   type AgentCapabilities,
   type AgentDetectResult,
+  type AgentEnvInjector,
   type AgentEvent,
   type AgentSession,
   type AgentStartOptions,
@@ -152,6 +153,7 @@ export interface ClaudeCodeAdapterOptions {
   killConfirmMs?: number;
   gatewayCheckTimeoutMs?: number;
   clock?: () => string;
+  envInjector?: AgentEnvInjector;
 }
 
 class AsyncPushQueue<T> implements AsyncIterable<T> {
@@ -1338,6 +1340,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   private readonly killConfirmMs: number;
   private readonly gatewayCheckTimeoutMs: number;
   private readonly clock?: () => string;
+  private readonly envInjector?: AgentEnvInjector;
 
   constructor(options: ClaudeCodeAdapterOptions = {}) {
     this.platform = options.platform ?? process.platform;
@@ -1351,6 +1354,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.killConfirmMs = options.killConfirmMs ?? DEFAULT_KILL_CONFIRM_MS;
     this.gatewayCheckTimeoutMs = options.gatewayCheckTimeoutMs ?? DEFAULT_GATEWAY_CHECK_TIMEOUT_MS;
     this.clock = options.clock;
+    this.envInjector = options.envInjector;
 
     this.registry =
       options.registry ??
@@ -1415,7 +1419,24 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     }
 
     // S2：settingSources: [] 隔离 + 假 key 注入 + 清除 ANTHROPIC_AUTH_TOKEN
-    const explicitEnv = prepareClaudeExplicitEnv(opts.env ?? {});
+    const injection = this.envInjector?.forRun({
+      adapterId: 'claude-code',
+      baseEnv: process.env,
+      callerEnv: opts.env ?? {},
+      model: opts.task.model,
+      taskId: opts.task.taskId,
+      platform: this.platform,
+    });
+    if (injection && injection.kind !== 'claude-code') {
+      throw new AgentAdapterError(
+        'AGENT_START_FAILED',
+        `Claude envInjector 返回了不匹配的注入类型：${injection.kind}`
+      );
+    }
+    const explicitEnv =
+      injection?.kind === 'claude-code'
+        ? injection.env
+        : prepareClaudeExplicitEnv(opts.env ?? {});
     const gatewayBaseUrl = readEnvCaseInsensitive(explicitEnv, 'ANTHROPIC_BASE_URL');
 
     // S3：启动前零消耗校验 GET /v1/models

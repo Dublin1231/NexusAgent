@@ -2,7 +2,7 @@ import { createLogger, type StructuredLogger } from '../logging';
 import { createClaudeCodeAdapter } from './claude/claudeAdapter';
 import { createCodexCliAdapter } from './codex/codexAdapter';
 import { FakeAgentAdapter, type FakeAgentAdapterOptions } from './fakeAgentAdapter';
-import type { AgentAdapter } from './types';
+import type { AgentAdapter, AgentEnvInjector } from './types';
 
 /** 每次调用都返回新实例；同一 mode 下实例 id 稳定。 */
 export type AdapterFactory = () => AgentAdapter;
@@ -14,6 +14,7 @@ export interface AdapterFactoryOptions {
   /** 可注入，测试用；默认取 config.dataDir */
   dataDir?: string;
   logger?: StructuredLogger;
+  envInjector?: AgentEnvInjector;
 }
 
 /**
@@ -35,11 +36,11 @@ export function createAdapterFactory(options: AdapterFactoryOptions): AdapterFac
       return null;
     }
     case 'codex-cli': {
-      return () => createCodexCliAdapter();
+      return () => createCodexCliAdapter({ envInjector: options.envInjector });
     }
     case 'claude-code': {
-      const { dataDir } = options;
-      return () => createClaudeCodeAdapter({ dataDir });
+      const { dataDir, envInjector } = options;
+      return () => createClaudeCodeAdapter({ dataDir, envInjector });
     }
   }
 }

@@ -26,6 +26,7 @@ import {
   type AgentAdapter,
   type AgentCapabilities,
   type AgentDetectResult,
+  type AgentEnvInjector,
   type AgentEvent,
   type AgentStartOptions,
   type AgentSession,
@@ -111,6 +112,7 @@ export interface CodexCliAdapterOptions {
   jobInfoTimeoutMs?: number;
   confirmKillMs?: number;
   skipModelCheck?: boolean;
+  envInjector?: AgentEnvInjector;
 }
 
 export interface CodexProcguardJobInfo {
@@ -1593,12 +1595,14 @@ export class CodexCliAdapter implements AgentAdapter {
       platform,
     });
 
-    const codexHome = resolveManagedCodexHome({
-      explicitCodexHome: opts.codexHome ?? opts.env.CODEX_HOME ?? this.opts.codexHome,
-      taskId: opts.task.taskId,
-      baseEnv,
-      platform,
-    });
+    let codexHome: string | null = this.opts.envInjector
+      ? null
+      : resolveManagedCodexHome({
+          explicitCodexHome: opts.codexHome ?? opts.env.CODEX_HOME ?? this.opts.codexHome,
+          taskId: opts.task.taskId,
+          baseEnv,
+          platform,
+        });
 
     const model = opts.task.model ?? this.opts.defaultModel;
     if (!model || !model.trim()) {
@@ -1617,6 +1621,26 @@ export class CodexCliAdapter implements AgentAdapter {
     const modelProvider = this.opts.modelProvider ?? DEFAULT_MODEL_PROVIDER;
     const gatewayEnvKey = this.opts.gatewayEnvKey ?? DEFAULT_GATEWAY_ENV_KEY;
     const gatewayApiKey = this.opts.gatewayApiKey ?? DEFAULT_GATEWAY_API_KEY;
+    const injection = this.opts.envInjector?.forRun({
+      adapterId: 'codex-cli',
+      baseEnv,
+      callerEnv: opts.env,
+      model,
+      taskId: opts.task.taskId,
+      platform,
+    });
+    if (injection) {
+      if (injection.kind !== 'codex-cli') {
+        throw new AgentAdapterError(
+          'AGENT_START_FAILED',
+          `Codex envInjector 返回了不匹配的注入类型：${injection.kind}`
+        );
+      }
+      codexHome = injection.codexHome;
+    }
+    if (!codexHome) {
+      throw new AgentAdapterError('AGENT_START_FAILED', 'Codex 缺少托管 CODEX_HOME');
+    }
 
     // 3. S3：启动子进程前零消耗校验 GET /v1/models
     if (!this.opts.skipModelCheck) {
@@ -1630,35 +1654,43 @@ export class CodexCliAdapter implements AgentAdapter {
 
     // 4. 写入托管 CODEX_HOME/config.toml
     fs.mkdirSync(codexHome, { recursive: true });
-    const configToml = buildManagedCodexConfigToml({
-      model,
-      gatewayBaseUrl,
-      modelProvider,
-      envKey: gatewayEnvKey,
-    });
+    const configToml =
+      injection?.kind === 'codex-cli'
+        ? injection.codexConfigToml
+        : buildManagedCodexConfigToml({
+            model,
+            gatewayBaseUrl,
+            modelProvider,
+            envKey: gatewayEnvKey,
+          });
     fs.writeFileSync(path.join(codexHome, 'config.toml'), configToml, 'utf8');
 
     // 5. 构建子进程隔离 env（清 OPENAI_API_KEY / OPENAI_BASE_URL，设 NO_PROXY/no_proxy 与假 key）
-    const stripOpenAiEnv = (obj: Record<string, string | undefined>) => {
-      for (const k of Object.keys(obj)) {
-        if (/^openai_(api_key|base_url)$/i.test(k)) {
-          delete obj[k];
+    let childEnv: NodeJS.ProcessEnv;
+    if (injection?.kind === 'codex-cli') {
+      childEnv = injection.env;
+    } else {
+      const stripOpenAiEnv = (obj: Record<string, string | undefined>) => {
+        for (const k of Object.keys(obj)) {
+          if (/^openai_(api_key|base_url)$/i.test(k)) {
+            delete obj[k];
+          }
         }
-      }
-    };
-    const explicitEnv: Record<string, string> = {
-      ...opts.env,
-      CODEX_HOME: codexHome,
-      [gatewayEnvKey]: gatewayApiKey,
-      NO_PROXY: '127.0.0.1,localhost',
-      no_proxy: '127.0.0.1,localhost',
-    };
-    stripOpenAiEnv(explicitEnv);
+      };
+      const explicitEnv: Record<string, string> = {
+        ...opts.env,
+        CODEX_HOME: codexHome,
+        [gatewayEnvKey]: gatewayApiKey,
+        NO_PROXY: '127.0.0.1,localhost',
+        no_proxy: '127.0.0.1,localhost',
+      };
+      stripOpenAiEnv(explicitEnv);
 
-    const cleanBaseEnv: NodeJS.ProcessEnv = { ...baseEnv };
-    stripOpenAiEnv(cleanBaseEnv);
-    const childEnv = buildAgentEnv(explicitEnv, cleanBaseEnv, platform);
-    stripOpenAiEnv(childEnv);
+      const cleanBaseEnv: NodeJS.ProcessEnv = { ...baseEnv };
+      stripOpenAiEnv(cleanBaseEnv);
+      childEnv = buildAgentEnv(explicitEnv, cleanBaseEnv, platform);
+      stripOpenAiEnv(childEnv);
+    }
 
     // 6. S4：解析原生 codex.exe 并经 nexus-procguard.exe 拉起（出生即入 Job，禁止 adopt）
     const resolveExec = this.opts.resolveExecutableFn ?? resolveNativeExecutable;
