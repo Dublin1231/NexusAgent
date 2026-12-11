@@ -1,4 +1,5 @@
-﻿import { test, expect, type APIRequestContext } from '@playwright/test';
+import { test, expect, type APIRequestContext } from '@playwright/test';
+import { execFileSync } from 'child_process';
 import express from 'express';
 import fs from 'fs';
 import os from 'os';
@@ -24,6 +25,12 @@ async function api(ctx: ApiCtx, method: string, url: string, data?: unknown) {
 
 async function openProject(ctx: ApiCtx) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-e2e-journeyb-'));
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+  execFileSync(
+    'git',
+    ['-c', 'commit.gpgsign=false', '-c', 'user.name=Journey B', '-c', 'user.email=journey-b@example.test', 'commit', '--allow-empty', '-m', 'Journey B base'],
+    { cwd: dir, stdio: 'ignore' }
+  );
   const opened = await api(ctx, 'POST', '/api/v1/projects/open', { path: dir });
   return { dir, project: opened.project };
 }
@@ -53,7 +60,15 @@ async function startJourneyServer(): Promise<JourneyServer> {
   });
   const db = openDatabase(config.dbFile, config.sqliteDriver);
   runMigrations(db);
-  const created = createApp({ config, db, worktreesRoot: path.join(dataDir, 'worktrees') });
+  const created = createApp({
+    config,
+    db,
+    worktreesRoot: path.join(dataDir, 'worktrees'),
+    fakeAdapter: {
+      stepDelayMs: 200,
+      capabilities: { approvalControl: true, worktreeCompatible: true, processTreeKill: true },
+    },
+  });
   const dist = path.resolve('dist');
   created.app.use(express.static(dist, { index: false }));
   created.app.get('*', (req, res, next) => {
@@ -167,7 +182,7 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     const { dir, project } = await openProject(ctx);
     await page.goto(`${srv.base}/?autostart=1`);
 
-    const prompt = `重构 E2E 派发链路并补测试，然后更新文档 ${Date.now()}`;
+    const prompt = `重构 E2E 派发链路并更新文档 ${Date.now()}`;
     const composer = page.getByTestId('start-page-composer-input');
     await expect(composer).toBeVisible();
     await composer.fill(prompt);
@@ -180,13 +195,22 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     await expect(card).toBeVisible();
     const confirm = card.getByRole('button', { name: /确认派发/ });
     await expect(confirm).toBeVisible();
+
+    // 服务端持久化派发卡：刷新页面后仍能从 bootstrap 恢复同一目标视图。
+    await page.reload();
+    await expect(page.getByTestId('sidebar-project-groups')).toBeVisible();
+    await page.getByRole('button', { name: prompt, exact: true }).click();
+    await expect(page.getByTestId('goal-overview-panel')).toBeVisible();
+    await expect(page.getByTestId('router-dispatch-card')).toBeVisible();
+    await expect(page.getByTestId('router-dispatch-card')).not.toContainText('已派发');
+
     const dispatchRequests: string[] = [];
     page.on('request', (req) => {
       if (req.method() === 'POST' && /\/api\/v1\/goals\/[^/]+\/dispatch$/.test(req.url())) {
         dispatchRequests.push(req.url());
       }
     });
-    await confirm.click();
+    await page.getByTestId('router-dispatch-card').getByRole('button', { name: /确认派发/ }).click();
     await expect.poll(() => dispatchRequests.length).toBe(1);
 
     await expect(card.getByTestId('router-dispatch-summary')).toBeVisible();
@@ -200,6 +224,23 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
       })
       .not.toBeNull();
 
+    const goal = (await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`)).items.find(
+      (item: any) => item.title === prompt
+    );
+    const taskIds: string[] = goal.goalTaskIds;
+    await expect
+      .poll(
+        async () => {
+          const runs = await api(ctx, 'GET', '/api/v1/runs?page=1&pageSize=100');
+          const related = runs.items.filter((run: any) => taskIds.includes(run.taskId));
+          return related.length >= taskIds.length && related.every((run: any) => ['已完成', '已终止'].includes(run.status))
+            ? 0
+            : 1;
+        },
+        { timeout: 30_000 }
+      )
+      .toBe(0);
+
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -208,7 +249,7 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     const { dir, project } = await openProject(ctx);
     await page.goto(`${srv.base}/?autostart=1`);
 
-    const prompt = `重构 E2E 排队链路并补测试，然后更新文档 ${Date.now()}`;
+    const prompt = `重构 E2E 排队链路并更新文档 ${Date.now()}`;
     const composer = page.getByTestId('start-page-composer-input');
     await expect(composer).toBeVisible();
     await composer.fill(prompt);
@@ -219,15 +260,17 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     await splitCard.getByTestId('split-accept-btn').click();
     const card = page.getByTestId('router-dispatch-card');
     await expect(card).toBeVisible();
+    const fillerGoalIds: string[] = [];
     for (let index = 0; index < 4; index += 1) {
       const goal = await api(ctx, 'POST', '/api/v1/goals', {
         projectId: project.id,
         prompt: `E2E 排队目标 ${index + 1} ${Date.now()}`,
         providerId: 'codex',
         model: 'gpt-5.3-codex',
-        divisionMode: 'collab',
+        divisionMode: 'single',
         autoDispatch: false,
       });
+      fillerGoalIds.push(goal.goal.id);
       const queued = await api(ctx, 'POST', `/api/v1/goals/${goal.goal.id}/dispatch`, {});
       expect(queued.queuePosition).toBe(index < 4 ? index : index - 4);
     }
@@ -240,6 +283,31 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
         return runs.items.filter((run: any) => run.status === '运行中').length;
       })
       .toBeGreaterThanOrEqual(1);
+
+    const uiGoal = (await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`)).items.find(
+      (item: any) => item.title === prompt
+    );
+    const allGoalIds = [uiGoal.id, ...fillerGoalIds];
+    await expect
+      .poll(
+        async () => {
+          const runs = await api(ctx, 'GET', '/api/v1/runs?page=1&pageSize=100');
+          for (const goalId of allGoalIds) {
+            const detail = await api(ctx, 'GET', `/api/v1/goals/${goalId}`);
+            const taskIds: string[] = detail.goalTaskIds;
+            const related = runs.items.filter((run: any) => taskIds.includes(run.taskId));
+            if (
+              related.length < taskIds.length ||
+              !related.every((run: any) => ['已完成', '已终止'].includes(run.status))
+            ) {
+              return 1;
+            }
+          }
+          return 0;
+        },
+        { timeout: 30_000 }
+      )
+      .toBe(0);
 
     fs.rmSync(dir, { recursive: true, force: true });
   });
