@@ -33,6 +33,12 @@ test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新�
   // 1. 建目标：起始页输入并回车
   await page.goto('/?autostart=1');
   await page.getByTestId('topbar-budget-status').click();
+  await expect(page.getByTestId('topbar-budget-details')).toHaveCount(1);
+  const adjustBudgetBtn = page.getByRole('button', { name: '调整预算', exact: true });
+  await expect(adjustBudgetBtn).toHaveCount(1);
+  await adjustBudgetBtn.click();
+  await expect(page.getByTestId('settings-section-preferences')).toHaveCount(1);
+  await expect(page.getByTestId('daily-budget-input')).toHaveCount(1);
   await page.getByTestId('daily-budget-input').fill('100');
   await Promise.all([
     page.waitForResponse((r) => r.url().includes('/api/v1/budget') && r.request().method() === 'PUT'),
@@ -41,6 +47,11 @@ test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新�
   await page.getByTestId('settings-back-btn').click();
   await expect(page.getByTestId('topbar-budget-status')).toContainText('100');
   await page.getByTestId('topbar-budget-status').click();
+  await expect(page.getByTestId('topbar-budget-details')).toHaveCount(1);
+  await expect(adjustBudgetBtn).toHaveCount(1);
+  await adjustBudgetBtn.click();
+  await expect(page.getByTestId('settings-section-preferences')).toHaveCount(1);
+  await expect(page.getByTestId('daily-budget-input')).toHaveCount(1);
   await page.getByTestId('daily-budget-input').fill('');
   await Promise.all([
     page.waitForResponse((r) => r.url().includes('/api/v1/budget') && r.request().method() === 'PUT'),
