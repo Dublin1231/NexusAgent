@@ -394,7 +394,7 @@ export interface EvidenceFile {
   name: string;
   size: string;
   dimensions?: string;
-  type: '设计稿' | '代码Diff' | '测试日志' | '运行报告' | '截屏存证' | '客户回复';
+  type: '设计稿' | '代码Diff' | '测试日志' | '运行报告' | '截屏存证' | '客户回复' | '审批记录';
   taskGroup: string;
   taskGroupCompleteness: string;
   taskId: string;

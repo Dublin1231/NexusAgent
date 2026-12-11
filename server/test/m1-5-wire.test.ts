@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { ApiStatusCode } from '../../src/shared/apiContracts';
+import { stopRuntimeServices } from '../app';
+import { openDatabase } from '../db/driver';
+import { runMigrations } from '../db/migrate';
+import { createDomainService } from '../services/domainService';
+import { createDomainRouter } from '../routes/domainRoutes';
+
+async function createRig(hooks: Parameters<typeof createDomainService>[1] = {}) {
+  const db = openDatabase(':memory:', 'auto');
+  runMigrations(db);
+  const app = express();
+  app.use(express.json());
+  app.use(createDomainRouter(db, createDomainService(db, hooks), {} as never));
+  const server: Server = await new Promise((resolve) => {
+    const value = app.listen(0, '127.0.0.1', () => resolve(value));
+  });
+  const { port } = server.address() as AddressInfo;
+  return {
+    db,
+    baseUrl: `http://127.0.0.1:${port}`,
+    async close() {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db.close();
+    },
+    async state(taskId: string) {
+      const response = await fetch(`http://127.0.0.1:${port}/api/v1/tasks/${taskId}`);
+      return { status: response.status, body: await response.json() };
+    },
+    async retry(taskId: string) {
+      const response = await fetch(`http://127.0.0.1:${port}/api/v1/tasks/${taskId}/state`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'retry', expectedVersion: 1 }),
+      });
+      return { status: response.status, body: await response.json() };
+    },
+  };
+}
+
+function seedTask(db: ReturnType<typeof openDatabase>, id: string, status: string) {
+  db.prepare(
+    `INSERT INTO projects
+       (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit,
+        status, version, created_at, updated_at)
+     VALUES (?, ?, ?, 0, 'main', '0000000', '', '', '正常运行', 1, ?, ?)`
+  ).run(
+    `project-${id}`,
+    `Project ${id}`,
+    `H:/tmp/${id}`,
+    '2026-12-11T00:00:00.000Z',
+    '2026-12-11T00:00:00.000Z'
+  );
+  db.prepare(
+    `INSERT INTO tasks (id, project_id, number, title, status, branch, progress, version, created_at, updated_at)
+     VALUES (?, ?, '1.', ?, ?, 'work/m1-5', 0, 1, ?, ?)`
+  ).run(id, `project-${id}`, id, status, '2026-12-11T00:00:00.000Z', '2026-12-11T00:00:00.000Z');
+}
+
+test('M1-5 W：注入 retry 依赖后任务操作真实生效', async () => {
+  let called = 0;
+  const rig = await createRig({
+    redispatchTask: async () => {
+      called += 1;
+    },
+  });
+  try {
+    seedTask(rig.db, 'task-wired', '已阻塞');
+    const result = await rig.retry('task-wired');
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(called, 1);
+    assert.equal((await rig.state('task-wired')).body.data.status, '进行中');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('M1-5 W：未注入依赖时 42230 fail-closed 且不改任务状态', async () => {
+  const rig = await createRig();
+  try {
+    seedTask(rig.db, 'task-fail-closed', '已阻塞');
+    const result = await rig.retry('task-fail-closed');
+    assert.equal(result.status, 422);
+    assert.equal(result.body.code, ApiStatusCode.CAPABILITY_GATE_FAILED);
+    assert.match(result.body.message, /redispatchTask/);
+    assert.equal((await rig.state('task-fail-closed')).body.data.status, '已阻塞');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('M1-5 W：原有接口锚点仍在，关闭时 inbox 先停且 db 最后 close', async () => {
+  const calls: string[] = [];
+  stopRuntimeServices({
+    inboxRouter: { stop: () => calls.push('inbox') },
+    evidenceAutoRegistrar: { stop: () => calls.push('evidence') },
+    conversationCards: { stop: () => calls.push('cards') },
+    db: { close: () => calls.push('db') },
+  });
+  assert.deepEqual(calls, ['inbox', 'evidence', 'cards', 'db']);
+
+  const rig = await createRig();
+  try {
+    const contracts = await fetch(`${rig.baseUrl}/api/v1/contracts`);
+    assert.equal(contracts.status, 404);
+    const anchor = await fetch(`${rig.baseUrl}/api/v1/tasks/task-missing`);
+    assert.equal(anchor.status, 404);
+    assert.equal((await anchor.json()).code, ApiStatusCode.NOT_FOUND);
+  } finally {
+    await rig.close();
+  }
+});

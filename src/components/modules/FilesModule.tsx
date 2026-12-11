@@ -63,6 +63,8 @@ export const FilesModule: React.FC = () => {
     evidenceFiles,
     activeEvidenceId,
     setActiveEvidenceId,
+    refreshEvidenceList,
+    refreshArchivedEvidence,
     verifyEvidence,
     addEvidenceFile,
     deleteEvidenceFile,
@@ -70,12 +72,20 @@ export const FilesModule: React.FC = () => {
     evidenceFiles: s.evidenceFiles,
     activeEvidenceId: s.activeEvidenceId,
     setActiveEvidenceId: s.setActiveEvidenceId,
+    refreshEvidenceList: s.refreshEvidenceList,
+    refreshArchivedEvidence: s.refreshArchivedEvidence,
     verifyEvidence: s.verifyEvidence,
     addEvidenceFile: s.addEvidenceFile,
     deleteEvidenceFile: s.deleteEvidenceFile,
   }));
   const conversations = useGoalsStore((s) => s.conversations);
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+
+  useEffect(() => {
+    if (!isRealDataMode) return;
+    void refreshEvidenceList();
+    void refreshArchivedEvidence();
+  }, [isRealDataMode, refreshEvidenceList, refreshArchivedEvidence]);
   const {
     navigateToEntity,
     navigationFocus,

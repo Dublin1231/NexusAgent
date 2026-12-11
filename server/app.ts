@@ -25,7 +25,8 @@ import { createGatewayRouter } from './routes/gatewayRoutes';
 import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
 import { createGeminiRouter, createUnavailableGeminiRouter } from './routes/geminiRoutes';
 import { createDomainRouter } from './routes/domainRoutes';
-import { createDomainService } from './services/domainService';
+import { createDomainService, type DomainHooks } from './services/domainService';
+import { DomainError } from './errors';
 import { createMergeService, type MergeService } from './services/mergeService';
 import {
   createEvidenceAutoRegistrar,
@@ -186,10 +187,12 @@ export function createApp(ctx: AppContext): CreatedApp {
   const usage = createUsageService(db);
   let merges!: MergeService;
   let inboxRouter: InboxRouter | null = null;
-  const domain = createDomainService(db, {
-    assertBudget: (a) => budget.assertNotPaused(a),
-    triggerMerge: (approvalId, actor) => merges.executeApprovedMerge(approvalId, actor),
-  });
+  const domainHooks: DomainHooks = {
+    assertBudget: (a: Parameters<typeof budget.assertNotPaused>[0]) => budget.assertNotPaused(a),
+    triggerMerge: (approvalId: string, actor: Parameters<typeof merges.executeApprovedMerge>[1]) =>
+      merges.executeApprovedMerge(approvalId, actor),
+  };
+  const domain = createDomainService(db, domainHooks);
   const evidence = createEvidenceService(db);
   const evidenceAutoRegistrar = createEvidenceAutoRegistrar({ db, hub, evidence });
   const catalog = createCatalogService(db, createSecretStore(config.dataMode === 'real' ? config.dataDir : null));
@@ -230,6 +233,22 @@ export function createApp(ctx: AppContext): CreatedApp {
   });
   const conversationCards = createConversationCards({ db, hub });
   if (config.dataMode === 'real') {
+    Object.assign(domainHooks, {
+      redispatchTask: async (taskId: string, actor: Parameters<Dispatcher['dispatchGoal']>[1]) => {
+        const task = db
+          .prepare('SELECT goal_id FROM tasks WHERE id = ?')
+          .get<{ goal_id: string | null }>(taskId);
+        if (!task?.goal_id) {
+          throw new DomainError(ApiStatusCode.NOT_FOUND, `任务未绑定目标，无法重新派发：${taskId}`);
+        }
+        await dispatcher.dispatchGoal(task.goal_id, actor, { taskId });
+      },
+      terminateActiveRun: (runId: string, actor: Parameters<RunService['terminate']>[1]) => {
+        runs.terminate(runId, actor);
+      },
+      cancelQueuedRun: (runId: string, actor: Parameters<Dispatcher['cancelQueued']>[1]) =>
+        dispatcher.cancelQueued(runId, actor),
+    });
     projects = createSqliteProjectService(db, config.allowedRoots);
     app.get('/api/v1/bootstrap', (_req, res) => {
       // real 模式只返回已落库数据；未接入的领域为空数组，绝不回落到演示数据
