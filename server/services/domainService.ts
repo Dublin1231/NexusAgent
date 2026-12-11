@@ -53,6 +53,8 @@ export type ApprovalDto = ApprovalItem & {
   decisionComment: string | null;
   decidedBy: string | null;
   decidedAt: string | null;
+  actionKind: string | null;
+  commandText: string | null;
 };
 
 export interface Page<T> {
@@ -167,6 +169,8 @@ interface ApprovalRow {
   validity_note: string;
   commit_hash: string;
   revision: number;
+  action_kind: string | null;
+  command_text: string | null;
   decision_comment: string | null;
   decided_by: string | null;
   decided_at: string | null;
@@ -198,6 +202,8 @@ function approvalRowToDto(r: ApprovalRow): ApprovalDto {
     decisionComment: r.decision_comment,
     decidedBy: r.decided_by,
     decidedAt: r.decided_at,
+    actionKind: r.action_kind ?? null,
+    commandText: r.command_text ?? null,
   };
 }
 
@@ -235,6 +241,9 @@ export interface CreateApprovalInput {
   validityNote?: string;
   impacts?: ApprovalItem['impacts'];
   evidenceSummary?: ApprovalItem['evidenceSummary'];
+  /** merge / publish / delete / network_write / command / credential */
+  actionKind?: string;
+  commandText?: string;
 }
 
 export type ResubmitApprovalInput = Partial<
@@ -258,6 +267,8 @@ function paginate<T>(db: SqlDatabase, baseSql: string, params: unknown[], q: Pag
 export interface DomainHooks {
   /** 预算拦截点（DOMAIN_MODEL 7.2）；paused 时抛 40904 */
   assertBudget?: (action: string) => void;
+  /** 合并审批批准后的执行入口；由 server/app.ts 注入 MergeService */
+  triggerMerge?: (approvalId: string, actor: Actor) => Promise<unknown>;
 }
 
 export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
@@ -415,6 +426,45 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
     if (a.goal_id) return a.goal_id;
     if (!a.task_id) return null;
     return db.prepare('SELECT goal_id FROM tasks WHERE id = ?').get<{ goal_id: string | null }>(a.task_id)?.goal_id ?? null;
+  }
+
+  function decideApprovalImpl(
+    id: string,
+    input: { decision: ApprovalDecision; comment?: string; commitHash?: string; expectedVersion: number },
+    actor: Actor
+  ): ApprovalDto {
+    if (actor.type !== 'USER') throw forbidden('只有用户可以审批');
+    return db.transaction(() => {
+      const a = getApprovalRow(id);
+      if (a.task_id) {
+        const owner = getTaskRow(a.task_id).owner_id;
+        if (owner && owner === actor.id) throw forbidden('任务执行者不能审批自己的任务');
+      }
+      const next = nextApprovalStatus(a.status, input.decision, { runBound: Boolean(a.run_id) });
+      if (!next) throw invalidTransition('审批单', a.status, input.decision);
+      if (Number(a.version) !== input.expectedVersion) throw versionConflict('审批单', input.expectedVersion, Number(a.version));
+      if (input.commitHash && input.commitHash !== a.commit_hash) {
+        throw new DomainError(ApiStatusCode.COMMIT_SHA_MISMATCH, `审批绑定的提交是 ${a.commit_hash}，与 ${input.commitHash} 不一致`);
+      }
+      const now = nowIso();
+      const res = db
+        .prepare(
+          `UPDATE approvals SET status = ?, decision_comment = ?, decided_by = ?, decided_at = ?, version = version + 1, updated_at = ?
+           WHERE id = ? AND version = ?`
+        )
+        .run(next, input.comment ?? null, actor.id, now, now, id, input.expectedVersion);
+      if (res.changes !== 1) throw versionConflict('审批单', input.expectedVersion, Number(getApprovalRow(id).version));
+      appendStateEvent(db, 'approval_state_events', {
+        aggregateId: id,
+        eventType: 'approval.decided',
+        actorType: actor.type,
+        actorId: actor.id,
+        payload: { from: a.status, to: next, decision: input.decision, comment: input.comment ?? null, revision: Number(a.revision) },
+      });
+      const goalId = approvalGoalId(a);
+      if (goalId) projectGoal(db, goalId);
+      return approvalRowToDto(getApprovalRow(id));
+    });
   }
 
   return {
@@ -685,8 +735,9 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
         const now = nowIso();
         db.prepare(
           `INSERT INTO approvals (id, goal_id, task_id, title, type, requester_actor_type, requester_id, requester_name, project_name, status,
-             action_summary, impacts_json, evidence_summary_json, reason, validity_note, commit_hash, revision, version, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '待审批', ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`
+             action_summary, impacts_json, evidence_summary_json, reason, validity_note, commit_hash, action_kind, command_text,
+             revision, version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '待审批', ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`
         ).run(
           id,
           goalId,
@@ -703,6 +754,8 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           input.reason ?? '',
           input.validityNote ?? '',
           input.commitHash,
+          input.actionKind ?? null,
+          input.commandText ?? null,
           now,
           now
         );
@@ -724,38 +777,25 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
       input: { decision: ApprovalDecision; comment?: string; commitHash?: string; expectedVersion: number },
       actor: Actor
     ): ApprovalDto {
-      if (actor.type !== 'USER') throw forbidden('只有用户可以审批');
-      return db.transaction(() => {
-        const a = getApprovalRow(id);
-        if (a.task_id) {
-          const owner = getTaskRow(a.task_id).owner_id;
-          if (owner && owner === actor.id) throw forbidden('任务执行者不能审批自己的任务');
-        }
-        const next = nextApprovalStatus(a.status, input.decision, { runBound: Boolean(a.run_id) });
-        if (!next) throw invalidTransition('审批单', a.status, input.decision);
-        if (Number(a.version) !== input.expectedVersion) throw versionConflict('审批单', input.expectedVersion, Number(a.version));
-        if (input.commitHash && input.commitHash !== a.commit_hash) {
-          throw new DomainError(ApiStatusCode.COMMIT_SHA_MISMATCH, `审批绑定的提交是 ${a.commit_hash}，与 ${input.commitHash} 不一致`);
-        }
-        const now = nowIso();
-        const res = db
-          .prepare(
-            `UPDATE approvals SET status = ?, decision_comment = ?, decided_by = ?, decided_at = ?, version = version + 1, updated_at = ?
-             WHERE id = ? AND version = ?`
-          )
-          .run(next, input.comment ?? null, actor.id, now, now, id, input.expectedVersion);
-        if (res.changes !== 1) throw versionConflict('审批单', input.expectedVersion, Number(getApprovalRow(id).version));
-        appendStateEvent(db, 'approval_state_events', {
-          aggregateId: id,
-          eventType: 'approval.decided',
-          actorType: actor.type,
-          actorId: actor.id,
-          payload: { from: a.status, to: next, decision: input.decision, comment: input.comment ?? null, revision: Number(a.revision) },
-        });
-        const goalId = approvalGoalId(a);
-        if (goalId) projectGoal(db, goalId);
-        return approvalRowToDto(getApprovalRow(id));
-      });
+      return decideApprovalImpl(id, input, actor);
+    },
+
+    /**
+     * 审批落库后触发合并。审批本身先提交；如果合并预检失败，接口返回 409，但审批仍是已批准（审计事实不回滚）。
+     */
+    async decideApprovalWithSideEffects(
+      id: string,
+      input: { decision: ApprovalDecision; comment?: string; commitHash?: string; expectedVersion: number },
+      actor: Actor
+    ): Promise<ApprovalDto & { merge?: unknown }> {
+      const target = getApprovalRow(id);
+      if (target.action_kind === 'merge' && input.decision === '已批准' && !hooks.triggerMerge) {
+        throw new DomainError(ApiStatusCode.INVALID_STATE_TRANSITION, 'MergeService 尚未接线，不能批准合并审批');
+      }
+      const approval = decideApprovalImpl(id, input, actor);
+      if (target.action_kind !== 'merge' || input.decision !== '已批准') return approval;
+      const merge = await hooks.triggerMerge!(id, actor);
+      return { ...approval, merge };
     },
 
     resubmitApproval(id: string, input: ResubmitApprovalInput & { expectedVersion: number }, actor: Actor): ApprovalDto {

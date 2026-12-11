@@ -1,11 +1,13 @@
 import express from 'express';
 import type { ApprovalItem, GoalDivisionMode } from '../../src/types/platform';
+import { ApiStatusCode, failResponse } from '../../src/shared/apiContracts';
 import type { SqlDatabase } from '../db/driver';
 import type { DomainService } from '../services/domainService';
 import type { Dispatcher } from '../orchestrator/dispatcher';
 import { LOCAL_USER } from '../services/actor';
 import { runIdempotent } from '../services/idempotency';
 import { TASK_STATUSES } from '../services/stateMachines';
+import { DomainError } from '../errors';
 import { Checker, body, queryStr, readExpectedVersion, readPageQuery } from '../validation';
 import { handle, handleAsync } from './handler';
 
@@ -20,6 +22,20 @@ const APPROVAL_DECISIONS = ['已批准', '已拒绝', '驳回'] as const;
 
 const isImpact = (x: any) => x && typeof x.category === 'string' && typeof x.detail === 'string';
 const isEvidenceSummary = (x: any) => x && typeof x.label === 'string' && typeof x.passed === 'boolean';
+
+function sendMergeFailure(res: express.Response, err: unknown): boolean {
+  if (
+    err instanceof DomainError &&
+    (err.code === ApiStatusCode.MERGE_CONFLICT || err.code === ApiStatusCode.MERGE_PRECHECK_FAILED)
+  ) {
+    res.status(409).json({
+      ...failResponse(err.code, err.message, err.errors),
+      ...(err.extra ?? {}),
+    });
+    return true;
+  }
+  return false;
+}
 
 /** 目标 / 任务 / 审批接口（v3.0 契约 7、9、11）。校验只在这里做一次；业务判断全部在 service。 */
 export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatcher: Dispatcher): express.Router {
@@ -187,14 +203,23 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
 
   r.post(
     '/api/v1/approvals/:approvalId/decision',
-    handle((req) => {
-      const c = new Checker(body(req));
-      const decision = c.oneOf('decision', APPROVAL_DECISIONS, { required: true })!;
-      const comment = c.str('comment', { max: 2000 });
-      const commitHash = c.str('commitHash', { pattern: SHA_PATTERN });
-      if (decision === '驳回' && !comment) c.errors.push({ field: 'comment', rule: 'required', message: '驳回必须填写退回意见' });
-      c.done();
-      return svc.decideApproval(req.params.approvalId, { decision, comment, commitHash, expectedVersion: readExpectedVersion(req) }, LOCAL_USER);
+    handleAsync(async (req, res) => {
+      try {
+        const c = new Checker(body(req));
+        const decision = c.oneOf('decision', APPROVAL_DECISIONS, { required: true })!;
+        const comment = c.str('comment', { max: 2000 });
+        const commitHash = c.str('commitHash', { pattern: SHA_PATTERN });
+        if (decision === '驳回' && !comment) c.errors.push({ field: 'comment', rule: 'required', message: '驳回必须填写退回意见' });
+        c.done();
+        return await svc.decideApprovalWithSideEffects(
+          req.params.approvalId,
+          { decision, comment, commitHash, expectedVersion: readExpectedVersion(req) },
+          LOCAL_USER
+        );
+      } catch (err) {
+        if (sendMergeFailure(res, err)) return undefined;
+        throw err;
+      }
     })
   );
 

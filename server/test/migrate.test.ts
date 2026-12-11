@@ -939,6 +939,97 @@ for (const driver of drivers) {
       await removeTempDirWithRetry(dir, 'migrate.test');
     }
   });
+
+  test(`[${driver}] 015 → 最新升级：merges 增加预检 HEAD、回退引用与冲突处理列`, async () => {
+    const dir = makeTempDir('nexus-mig-016-');
+    try {
+      const file = path.join(dir, 'upgrade-016.db');
+      const db = openDatabase(file, driver);
+      const allMigrations = loadMigrations();
+      const upTo15 = allMigrations.filter((m) => m.version <= 15);
+      assert.deepEqual(runMigrations(db, upTo15).applied, upTo15.map((m) => m.version));
+
+      const now = '2026-12-10T10:00:00.000Z';
+      db.prepare(
+        `INSERT INTO projects (id, name, directory_path, is_git, branch, commit_ref, candidate_branch, candidate_commit, created_at, updated_at)
+         VALUES ('p1', 'demo', '/repo', 1, 'main', 'abc123', 'main', 'abc123', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO tasks (id, project_id, number, title, status, branch, created_at, updated_at)
+         VALUES ('t1', 'p1', '1.', '任务1', '待审批', 'nexus/t1', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO merges (id, task_id, target_branch, strategy, status, created_at)
+         VALUES ('m-old', 't1', 'main', 'merge', 'pending', ?)`
+      ).run(now);
+      db.close();
+
+      const dbUp = openDatabase(file, driver);
+      try {
+        const upgraded = runMigrations(dbUp);
+        assert.deepEqual(upgraded.skipped, upTo15.map((m) => m.version));
+        assert.deepEqual(upgraded.applied, ALL_VERSIONS.filter((v) => v > 15));
+
+        const cols = dbUp
+          .prepare('PRAGMA table_info(merges)')
+          .all<{ name: string; notnull: number }>();
+        for (const name of [
+          'source_branch',
+          'expected_target_head',
+          'expected_source_head',
+          'pre_merge_ref',
+          'reason',
+          'resolved_option',
+          'resolved_at',
+        ]) {
+          const col = cols.find((c) => c.name === name);
+          assert.ok(col, `merges 缺少 ${name}`);
+          assert.equal(Number(col.notnull), 0);
+        }
+
+        const old = dbUp
+          .prepare(
+            `SELECT source_branch, expected_target_head, expected_source_head, pre_merge_ref,
+                    reason, resolved_option, resolved_at FROM merges WHERE id = 'm-old'`
+          )
+          .get<any>();
+        assert.deepEqual({ ...old }, {
+          source_branch: null,
+          expected_target_head: null,
+          expected_source_head: null,
+          pre_merge_ref: null,
+          reason: null,
+          resolved_option: null,
+          resolved_at: null,
+        });
+
+        dbUp
+          .prepare(
+            `INSERT INTO merges
+              (id, task_id, target_branch, source_branch, strategy, status, expected_target_head,
+               expected_source_head, pre_merge_ref, reason, resolved_option, resolved_at, created_at)
+             VALUES ('m-new', 't1', 'main', 'nexus/t1', 'squash', 'conflict', ?, ?, ?, 'target-advanced',
+                     'manual', ?, ?)`
+          )
+          .run('a'.repeat(40), 'b'.repeat(40), 'refs/nexus/pre-merge/t1', now, now);
+        const newRow = dbUp.prepare("SELECT * FROM merges WHERE id = 'm-new'").get<any>();
+        assert.equal(newRow.expected_target_head, 'a'.repeat(40));
+        assert.equal(newRow.expected_source_head, 'b'.repeat(40));
+        assert.equal(newRow.pre_merge_ref, 'refs/nexus/pre-merge/t1');
+        assert.equal(newRow.resolved_option, 'manual');
+        assert.ok(
+          dbUp.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'index' AND name = 'ix_merges_approval'").get()
+        );
+        assert.throws(() =>
+          dbUp.prepare("UPDATE merges SET resolved_option = 'bogus' WHERE id = 'm-new'").run()
+        );
+      } finally {
+        dbUp.close();
+      }
+    } finally {
+      await removeTempDirWithRetry(dir, 'migrate.test');
+    }
+  });
 }
 
 test('迁移文件按序号命名且校验和忽略换行差异', () => {
