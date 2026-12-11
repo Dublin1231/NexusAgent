@@ -127,6 +127,7 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
         { goalId, willExecuteCommand, commit, priority },
         () => dispatcher.startPrechecked(precheck, LOCAL_USER, { willExecuteCommand, commit, priority })
       );
+      svc.updateDispatchCard(goalId, data);
       return { data, replayed };
     })
   );

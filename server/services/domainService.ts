@@ -304,6 +304,21 @@ export interface CreateGoalInput {
   autoDispatch: boolean;
 }
 
+export interface MessageCardMeta {
+  kind?: string;
+  refType?: string | null;
+  refId?: string | null;
+  payload?: Record<string, unknown>;
+}
+
+export interface DispatchCardResult {
+  taskId: string | null;
+  runId: string | null;
+  branch: string | null;
+  queuePosition: number;
+  queueLength: number;
+}
+
 export interface CreateTaskInput {
   title: string;
   ownerId?: string;
@@ -438,16 +453,24 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
     };
   }
 
-  function appendMessage(goalId: string, msg: ChatMessage) {
+  function appendMessage(goalId: string, msg: ChatMessage, meta: MessageCardMeta = {}) {
     const seq =
       Number(db.prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM goal_messages WHERE goal_id = ?').get<{ s: number }>(goalId)?.s ?? 0) + 1;
-    db.prepare('INSERT INTO goal_messages (id, goal_id, seq, sender_type, message_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+    db.prepare(
+      `INSERT INTO goal_messages
+         (id, goal_id, seq, sender_type, message_json, created_at, kind, ref_type, ref_id, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
       msg.id,
       goalId,
       seq,
       msg.senderType,
       JSON.stringify(msg),
-      nowIso()
+      nowIso(),
+      meta.kind ?? 'text',
+      meta.refType ?? null,
+      meta.refId ?? null,
+      JSON.stringify(meta.payload ?? {})
     );
   }
 
@@ -707,6 +730,11 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
             timestamp: now,
             content: '已按规则生成派发计划并创建任务；尚未接入真实执行者，任务处于待开始。',
             routerDispatch: plan,
+          }, {
+            kind: 'dispatch_card',
+            refType: 'goal_plan',
+            refId: plan.id,
+            payload: { planId: plan.id, plan, dispatched: false },
           });
         } else {
           insertTask({ goalId: id, title: input.prompt.slice(0, 120), ownerId: input.providerId }, actor);
@@ -734,6 +762,16 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
               timestamp: now,
               content: '这个目标看起来包含多个步骤，可以拆分给多个执行者协作完成。',
               splitSuggestion,
+            }, {
+              kind: 'split_card',
+              refType: 'split_suggestion',
+              refId: splitSuggestion.id,
+              payload: {
+                suggestionId: splitSuggestion.id,
+                planId: plan.id,
+                status: splitSuggestion.status,
+                plan,
+              },
             });
           }
         }
@@ -772,6 +810,33 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           assertBudget('接受拆分并创建任务');
           const createdTaskIds = createTasksFromPlan(goalId, suggestion, actor);
           bumpGoal(goalId, { mode: 'router', goal_kind: 'collab' });
+          const dispatchPlan = {
+            ...suggestion.proposedPlan,
+            dispatched: false,
+            steps: suggestion.proposedPlan.steps.map((step) => ({ ...step, status: 'pending' as const })),
+          };
+          appendMessage(
+            goalId,
+            {
+              id: newId('msg'),
+              senderType: 'agent',
+              agentName: '团队协作调度',
+              timestamp: nowIso(),
+              content: `已确认拆分为 ${createdTaskIds.length} 项任务；等待确认派发。`,
+              routerDispatch: dispatchPlan,
+            },
+            {
+              kind: 'dispatch_card',
+              refType: 'split_suggestion',
+              refId: s.id,
+              payload: {
+                suggestionId: s.id,
+                planId: s.plan_id,
+                plan: dispatchPlan,
+                dispatched: false,
+              },
+            }
+          );
           result = { goalId, mode: 'router', goalKind: 'collab', splitSuggestionDismissed: false, createdTaskIds, dispatched: false };
         } else {
           bumpGoal(goalId, { split_suggestion_dismissed: 1 });
@@ -786,6 +851,62 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           payload: { suggestionId: s.id, createdTaskIds: result.createdTaskIds },
         });
         return { ...result, replayed: false };
+      });
+    },
+
+    updateDispatchCard(goalId: string, result: DispatchCardResult): void {
+      db.transaction(() => {
+        const row = db
+          .prepare(
+            `SELECT id, message_json, payload_json
+               FROM goal_messages
+              WHERE goal_id = ? AND kind = 'dispatch_card'
+              ORDER BY seq DESC
+              LIMIT 1`
+          )
+          .get<{ id: string; message_json: string; payload_json: string }>(goalId);
+        if (!row) return;
+
+        const message = JSON.parse(row.message_json) as ChatMessage;
+        const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+        if (!message.routerDispatch) return;
+
+        const baseIntentSummary = message.routerDispatch.intentSummary.replace(
+          / · 排队中 · 第 \d+ 位$/,
+          ''
+        );
+        const plan = {
+          ...message.routerDispatch,
+          dispatched: true,
+          intentSummary:
+            result.queuePosition > 0
+              ? `${baseIntentSummary} · 排队中 · 第 ${result.queuePosition} 位`
+              : baseIntentSummary,
+          steps: message.routerDispatch.steps.map((step, index) => ({
+            ...step,
+            status: index === 0 ? 'completed' as const : index === 1 ? 'running' as const : 'pending' as const,
+          })),
+        };
+        const nextMessage: ChatMessage = {
+          ...message,
+          routerDispatch: plan,
+          statusText: result.queuePosition > 0 ? `排队中 · 第 ${result.queuePosition} 位` : '已派发',
+        };
+        const nextPayload = {
+          ...payload,
+          dispatched: true,
+          taskId: result.taskId,
+          runId: result.runId,
+          branch: result.branch,
+          queuePosition: result.queuePosition,
+          queueLength: result.queueLength,
+          plan,
+        };
+        db.prepare('UPDATE goal_messages SET message_json = ?, payload_json = ? WHERE id = ?').run(
+          JSON.stringify(nextMessage),
+          JSON.stringify(nextPayload),
+          row.id
+        );
       });
     },
 
