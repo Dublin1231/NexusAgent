@@ -71,7 +71,6 @@ test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新�
 
   // 2. 准备审批与存证：任务、Fake 运行（生成存证）、审批单（只能由用户创建）
   const taskId = goal.goalTaskIds[0];
-  await api(request, 'PATCH', `/api/v1/tasks/${taskId}/status`, { status: '进行中', expectedVersion: 1 });
   const run = await api(request, 'POST', '/api/v1/runs', { taskId, commit: SHA });
   await expect.poll(async () => (await api(request, 'GET', `/api/v1/runs/${run.id}`)).status).toBe('已完成');
   const approval = await api(request, 'POST', '/api/v1/approvals', {

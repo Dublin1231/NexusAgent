@@ -282,7 +282,6 @@ test.describe('BE-326：运行触发审批 → 决策回传挂起 hooks', () => 
     await createGoalViaUi(page, prompt);
     const goal = await findGoal(ctx, prompt);
     const taskId = goal.goalTaskIds[0];
-    await api(ctx, 'PATCH', `/api/v1/tasks/${taskId}/status`, { status: '进行中', expectedVersion: 1 });
     const run = await api(ctx, 'POST', '/api/v1/runs', { taskId, commit: SHA });
     await expect.poll(async () => (await api(ctx, 'GET', `/api/v1/runs/${run.id}`)).status, { timeout: 15_000 }).toBe(
       '待人工干预'

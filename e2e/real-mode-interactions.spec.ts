@@ -103,10 +103,6 @@ async function setupRealGoal(
   expect(goal).toBeTruthy();
 
   const taskId = goal.goalTaskIds[0];
-  await api(request, 'PATCH', `/api/v1/tasks/${taskId}/status`, {
-    status: '进行中',
-    expectedVersion: 1,
-  });
   const run = await api(request, 'POST', '/api/v1/runs', { taskId, commit: SHA });
   await expect
     .poll(async () => (await api(request, 'GET', `/api/v1/runs/${run.id}`)).status)
