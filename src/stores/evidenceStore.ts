@@ -1,6 +1,21 @@
 import type { EvidenceFile, ExecutorConfig, ProjectItem, ToastItem } from '../types/platform';
 import { INITIAL_EVIDENCE_FILES } from '../data/initialData';
-import { evidenceApi } from '../services/api/evidenceApi';
+import {
+  evidenceApi,
+  evidenceArchivedAt,
+  formatEvidenceApiError,
+  toEvidenceApiError,
+  type EvidenceApiError,
+  type EvidenceArchiveBatchResponse,
+  type EvidenceContentResponse,
+  type EvidenceFileRecord,
+  type EvidenceListQuery,
+  type EvidencePage,
+  type EvidenceVerifyTarget,
+  type GoalEvidenceChainResponse,
+  type MissingEvidenceResponse,
+} from '../services/api/evidenceApi';
+import { searchEvidenceItems } from '../utils/evidencePanelHelpers';
 import { createStore, type Store } from './createStore';
 
 export interface EvidenceStoreDeps {
@@ -12,10 +27,62 @@ export interface EvidenceStoreDeps {
   realAction: (fn: () => Promise<unknown>, okTitle: string, okDesc?: string) => Promise<boolean>;
 }
 
+export type EvidenceStoreResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: EvidenceApiError };
+
 export interface EvidenceStoreState {
   evidenceFiles: EvidenceFile[];
   activeEvidenceId: string;
+  archivedEvidenceFiles: EvidenceFileRecord[];
+  evidenceListLoading: boolean;
+  evidenceListError: EvidenceApiError | null;
+  archivedEvidenceLoading: boolean;
+  archivedEvidenceError: EvidenceApiError | null;
+  evidenceContentById: Record<string, EvidenceContentResponse>;
+  evidenceContentLoadingById: Record<string, boolean>;
+  evidenceContentErrorById: Record<string, EvidenceApiError>;
+  goalEvidenceChain: GoalEvidenceChainResponse | null;
+  goalEvidenceChainLoading: boolean;
+  goalEvidenceChainError: EvidenceApiError | null;
+  missingEvidence: MissingEvidenceResponse | null;
+  missingEvidenceLoading: boolean;
+  missingEvidenceError: EvidenceApiError | null;
+  lastEvidenceError: EvidenceApiError | null;
   setActiveEvidenceId: (id: string) => void;
+  refreshEvidenceList: (query?: EvidenceListQuery) => Promise<EvidenceStoreResult<EvidencePage>>;
+  searchEvidence: (
+    query: string,
+    filters?: Pick<EvidenceListQuery, 'status' | 'type' | 'taskId' | 'runId'>
+  ) => Promise<EvidenceStoreResult<EvidenceFileRecord[]>>;
+  refreshArchivedEvidence: (
+    query?: EvidenceListQuery
+  ) => Promise<EvidenceStoreResult<EvidencePage>>;
+  loadEvidenceContent: (
+    fileId: string,
+    force?: boolean
+  ) => Promise<EvidenceStoreResult<EvidenceContentResponse>>;
+  loadGoalEvidenceChain: (
+    goalId: string
+  ) => Promise<EvidenceStoreResult<GoalEvidenceChainResponse>>;
+  loadMissingEvidence: (
+    goalId: string
+  ) => Promise<EvidenceStoreResult<MissingEvidenceResponse>>;
+  submitVerification: (
+    fileId: string,
+    status: EvidenceVerifyTarget,
+    note: string,
+    expectedVersion: number
+  ) => Promise<EvidenceStoreResult<EvidenceFileRecord>>;
+  archiveEvidenceFile: (
+    fileId: string,
+    note?: string
+  ) => Promise<EvidenceStoreResult<EvidenceFileRecord>>;
+  archiveEvidenceBatch: (
+    fileIds: string[],
+    note?: string
+  ) => Promise<EvidenceStoreResult<EvidenceArchiveBatchResponse>>;
+  clearEvidenceError: () => void;
   verifyEvidence: (
     fileId: string,
     status: '已核验' | '待归档' | '驳回',
@@ -41,9 +108,297 @@ export function createEvidenceStore(
 ): Store<EvidenceStoreState> {
   const store: Store<EvidenceStoreState> = createStore<EvidenceStoreState>({
     evidenceFiles: isRealMode ? [] : INITIAL_EVIDENCE_FILES,
-    activeEvidenceId: 'ev-5',
+    activeEvidenceId: isRealMode ? '' : 'ev-5',
+    archivedEvidenceFiles: [],
+    evidenceListLoading: false,
+    evidenceListError: null,
+    archivedEvidenceLoading: false,
+    archivedEvidenceError: null,
+    evidenceContentById: {},
+    evidenceContentLoadingById: {},
+    evidenceContentErrorById: {},
+    goalEvidenceChain: null,
+    goalEvidenceChainLoading: false,
+    goalEvidenceChainError: null,
+    missingEvidence: null,
+    missingEvidenceLoading: false,
+    missingEvidenceError: null,
+    lastEvidenceError: null,
 
     setActiveEvidenceId: (id) => store.setState({ activeEvidenceId: id }),
+
+    refreshEvidenceList: async (query = {}) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) {
+        const page: EvidencePage = {
+          items: store.getState().evidenceFiles as EvidenceFileRecord[],
+          total: store.getState().evidenceFiles.length,
+          page: 1,
+          pageSize: store.getState().evidenceFiles.length,
+          hasMore: false,
+        };
+        return { ok: true, data: page };
+      }
+      store.setState({ evidenceListLoading: true, evidenceListError: null });
+      try {
+        const page = await evidenceApi.listEvidence({ pageSize: 100, ...query });
+        const active = page.items.filter((file) => !file.archivedAt);
+        store.setState((prev) => ({
+          ...prev,
+          evidenceFiles: active as unknown as EvidenceFile[],
+          activeEvidenceId:
+            active.some((file) => file.id === prev.activeEvidenceId)
+              ? prev.activeEvidenceId
+              : active[0]?.id ?? '',
+          evidenceListLoading: false,
+          evidenceListError: null,
+          lastEvidenceError: null,
+        }));
+        return { ok: true, data: page };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({
+          evidenceListLoading: false,
+          evidenceListError: error,
+          lastEvidenceError: error,
+        });
+        deps.addToast('读取存证列表失败', formatEvidenceApiError(error), 'danger');
+        return { ok: false, error };
+      }
+    },
+
+    searchEvidence: async (query, filters = {}) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) {
+        return {
+          ok: true,
+          data: searchEvidenceItems(store.getState().evidenceFiles, query) as EvidenceFileRecord[],
+        };
+      }
+      try {
+        const page = await evidenceApi.listEvidence({ ...filters, pageSize: 100 });
+        const matches = searchEvidenceItems(
+          page.items.filter((file) => !file.archivedAt) as unknown as EvidenceFile[],
+          query
+        ) as EvidenceFileRecord[];
+        return { ok: true, data: matches };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({ lastEvidenceError: error });
+        return { ok: false, error };
+      }
+    },
+
+    refreshArchivedEvidence: async (query = {}) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) {
+        const page: EvidencePage = {
+          items: [],
+          total: 0,
+          page: 1,
+          pageSize: 0,
+          hasMore: false,
+        };
+        return { ok: true, data: page };
+      }
+      store.setState({ archivedEvidenceLoading: true, archivedEvidenceError: null });
+      try {
+        const page = await evidenceApi.listArchivedEvidence({ pageSize: 100, ...query });
+        store.setState({
+          archivedEvidenceFiles: page.items,
+          archivedEvidenceLoading: false,
+          archivedEvidenceError: null,
+        });
+        return { ok: true, data: page };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({
+          archivedEvidenceLoading: false,
+          archivedEvidenceError: error,
+          lastEvidenceError: error,
+        });
+        return { ok: false, error };
+      }
+    },
+
+    loadEvidenceContent: async (fileId, force = false) => {
+      const deps = getDeps();
+      const cached = store.getState().evidenceContentById[fileId];
+      if (!force && cached) return { ok: true, data: cached };
+      if (!deps.isRealMode) {
+        const file = store.getState().evidenceFiles.find((item) => item.id === fileId);
+        if (!file) {
+          const error: EvidenceApiError = { message: `存证不存在：${fileId}` };
+          return { ok: false, error };
+        }
+        return {
+          ok: true,
+          data: {
+            evidence: file as EvidenceFileRecord,
+            content: file.previewContent ?? '',
+            hashMatches: true,
+          },
+        };
+      }
+      store.setState((prev) => ({
+        ...prev,
+        evidenceContentLoadingById: { ...prev.evidenceContentLoadingById, [fileId]: true },
+        evidenceContentErrorById: omitError(prev.evidenceContentErrorById, fileId),
+      }));
+      try {
+        const content = await evidenceApi.getEvidenceContent(fileId);
+        store.setState((prev) => ({
+          ...prev,
+          evidenceContentById: { ...prev.evidenceContentById, [fileId]: content },
+          evidenceContentLoadingById: { ...prev.evidenceContentLoadingById, [fileId]: false },
+          evidenceContentErrorById: omitError(prev.evidenceContentErrorById, fileId),
+        }));
+        return { ok: true, data: content };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState((prev) => ({
+          ...prev,
+          evidenceContentLoadingById: { ...prev.evidenceContentLoadingById, [fileId]: false },
+          evidenceContentErrorById: { ...prev.evidenceContentErrorById, [fileId]: error },
+          lastEvidenceError: error,
+        }));
+        return { ok: false, error };
+      }
+    },
+
+    loadGoalEvidenceChain: async (goalId) => {
+      const deps = getDeps();
+      store.setState({ goalEvidenceChainLoading: true, goalEvidenceChainError: null });
+      if (!deps.isRealMode) {
+        const error: EvidenceApiError = { message: '演示模式不读取目标证据链接口' };
+        store.setState({ goalEvidenceChainLoading: false });
+        return { ok: false, error };
+      }
+      try {
+        const chain = await evidenceApi.getGoalEvidenceChain(goalId);
+        store.setState({
+          goalEvidenceChain: chain,
+          goalEvidenceChainLoading: false,
+          goalEvidenceChainError: null,
+        });
+        return { ok: true, data: chain };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({
+          goalEvidenceChainLoading: false,
+          goalEvidenceChainError: error,
+          lastEvidenceError: error,
+        });
+        return { ok: false, error };
+      }
+    },
+
+    loadMissingEvidence: async (goalId) => {
+      const deps = getDeps();
+      store.setState({ missingEvidenceLoading: true, missingEvidenceError: null });
+      if (!deps.isRealMode) {
+        const error: EvidenceApiError = { message: '演示模式不读取存证缺失接口' };
+        store.setState({ missingEvidenceLoading: false });
+        return { ok: false, error };
+      }
+      try {
+        const missing = await evidenceApi.getGoalEvidenceMissing(goalId);
+        store.setState({
+          missingEvidence: missing,
+          missingEvidenceLoading: false,
+          missingEvidenceError: null,
+        });
+        return { ok: true, data: missing };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({
+          missingEvidenceLoading: false,
+          missingEvidenceError: error,
+          lastEvidenceError: error,
+        });
+        return { ok: false, error };
+      }
+    },
+
+    submitVerification: async (fileId, status, note, expectedVersion) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) {
+        const file = store.getState().evidenceFiles.find((item) => item.id === fileId);
+        if (!file) {
+          const error: EvidenceApiError = { message: `存证不存在：${fileId}` };
+          return { ok: false, error };
+        }
+        store.getState().verifyEvidence(fileId, status, note, true);
+        return { ok: true, data: file as EvidenceFileRecord };
+      }
+      try {
+        const updated = await evidenceApi.verifyEvidence(fileId, {
+          status,
+          note,
+          expectedVersion,
+        });
+        store.setState((prev) => ({
+          ...prev,
+          evidenceFiles: prev.evidenceFiles.map((file) =>
+            file.id === fileId ? ({ ...file, ...updated } as EvidenceFile) : file
+          ),
+          lastEvidenceError: null,
+        }));
+        deps.addToast(
+          status === '已核验' ? '存证已核验固化' : status === '驳回' ? '存证已驳回' : '存证状态已更新',
+          updated.name
+        );
+        await store.getState().refreshEvidenceList(undefined);
+        return { ok: true, data: updated };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({ lastEvidenceError: error });
+        deps.addToast('操作未成功', formatEvidenceApiError(error), 'danger');
+        return { ok: false, error };
+      }
+    },
+
+    archiveEvidenceFile: async (fileId, note) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) {
+        const error: EvidenceApiError = { message: '当前数据模式不支持归档接口' };
+        return { ok: false, error };
+      }
+      try {
+        const archived = await evidenceApi.archiveEvidence(fileId, note);
+        deps.addToast('存证已归档', archived.name);
+        await store.getState().refreshEvidenceList();
+        await store.getState().refreshArchivedEvidence();
+        return { ok: true, data: archived };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({ lastEvidenceError: error });
+        deps.addToast('归档未成功', formatEvidenceApiError(error), 'danger');
+        return { ok: false, error };
+      }
+    },
+
+    archiveEvidenceBatch: async (fileIds, note) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) {
+        const error: EvidenceApiError = { message: '当前数据模式不支持批量归档接口' };
+        return { ok: false, error };
+      }
+      try {
+        const result = await evidenceApi.archiveEvidenceBatch(fileIds, note);
+        deps.addToast('批量归档完成', `${result.archivedIds.length} 项已归档，${result.replayedIds.length} 项原已归档`);
+        await store.getState().refreshEvidenceList();
+        await store.getState().refreshArchivedEvidence();
+        return { ok: true, data: result };
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({ lastEvidenceError: error });
+        deps.addToast('批量归档未成功', formatEvidenceApiError(error), 'danger');
+        return { ok: false, error };
+      }
+    },
+
+    clearEvidenceError: () => store.setState({ lastEvidenceError: null }),
 
     verifyEvidence: (fileId, status, note, silentToast) => {
       const deps = getDeps();
@@ -221,9 +576,24 @@ export function createEvidenceStore(
     },
 
     applyEvidenceSnapshot: (files) => {
-      store.setState({ evidenceFiles: files });
+      store.setState({
+        evidenceFiles: files.filter((file) => !evidenceArchivedAt(file)),
+        activeEvidenceId:
+          files.some((file) => file.id === store.getState().activeEvidenceId && !evidenceArchivedAt(file))
+            ? store.getState().activeEvidenceId
+            : files.find((file) => !evidenceArchivedAt(file))?.id ?? '',
+      });
     },
   });
 
   return store;
+}
+
+function omitError(
+  errors: Record<string, EvidenceApiError>,
+  key: string
+): Record<string, EvidenceApiError> {
+  const next = { ...errors };
+  delete next[key];
+  return next;
 }
