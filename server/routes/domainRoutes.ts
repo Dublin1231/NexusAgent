@@ -2,12 +2,12 @@ import express from 'express';
 import type { ApprovalItem, GoalDivisionMode } from '../../src/types/platform';
 import { ApiStatusCode, failResponse } from '../../src/shared/apiContracts';
 import type { SqlDatabase } from '../db/driver';
-import type { DomainService } from '../services/domainService';
+import { TASK_USER_ACTIONS, type DomainService } from '../services/domainService';
 import type { Dispatcher } from '../orchestrator/dispatcher';
 import { LOCAL_USER } from '../services/actor';
 import { runIdempotent } from '../services/idempotency';
 import { TASK_STATUSES } from '../services/stateMachines';
-import { DomainError } from '../errors';
+import { DomainError, validationFailed } from '../errors';
 import { Checker, body, queryStr, readExpectedVersion, readPageQuery } from '../validation';
 import { handle, handleAsync } from './handler';
 
@@ -35,6 +35,19 @@ function sendMergeFailure(res: express.Response, err: unknown): boolean {
     return true;
   }
   return false;
+}
+
+function readIntegerQuery(req: express.Request, field: string, min: number, max: number, fallback: number): number {
+  const raw = (req.query as Record<string, unknown>)[field];
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    throw validationFailed([{ field, rule: `int:${min}..${max}`, message: `${field} 必须是 ${min}..${max} 的整数` }]);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw validationFailed([{ field, rule: `int:${min}..${max}`, message: `${field} 必须是 ${min}..${max} 的整数` }]);
+  }
+  return value;
 }
 
 /** 目标 / 任务 / 审批接口（v3.0 契约 7、9、11）。校验只在这里做一次；业务判断全部在 service。 */
@@ -124,13 +137,27 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
     handle((req) => {
       const c = new Checker(req.query as Record<string, unknown>);
       const status = c.oneOf('status', TASK_STATUSES);
+      const q = c.str('q', { max: 200 });
+      const ownerId = c.str('ownerId', { max: 80 });
+      const executorId = c.str('executorId', { max: 80 });
+      if (ownerId && executorId && ownerId !== executorId) {
+        c.errors.push({ field: 'executorId', rule: 'match', message: 'ownerId 与 executorId 不能同时传入不同值' });
+      }
       c.done();
-      const q = readPageQuery(req, { startedAt: 'started_at', createdAt: 'created_at', progress: 'progress', updatedAt: 'updated_at' }, 'createdAt');
-      return svc.listTasks({ status, ownerId: queryStr(req, 'ownerId'), goalId: queryStr(req, 'goalId') }, q);
+      const page = readPageQuery(req, { startedAt: 'started_at', createdAt: 'created_at', progress: 'progress', updatedAt: 'updated_at' }, 'createdAt');
+      return svc.listTasks(
+        { status, ownerId: ownerId ?? executorId, goalId: queryStr(req, 'goalId'), q },
+        page
+      );
     })
   );
 
   r.get('/api/v1/tasks/:id', handle((req) => svc.getTask(req.params.id)));
+  r.get(
+    '/api/v1/tasks/:id/commits',
+    handleAsync(async (req) => svc.taskCommits(req.params.id, readIntegerQuery(req, 'limit', 1, 200, 50)))
+  );
+  r.get('/api/v1/tasks/:id/deliverables', handle((req) => svc.taskDeliverables(req.params.id)));
 
   r.post(
     '/api/v1/tasks',
@@ -161,6 +188,20 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
       const commitHash = c.str('commitHash', { pattern: SHA_PATTERN });
       c.done();
       return svc.changeTaskStatus(req.params.id, { status, note, commitHash, expectedVersion: readExpectedVersion(req) }, LOCAL_USER);
+    })
+  );
+  r.patch(
+    '/api/v1/tasks/:id/state',
+    handle((req) => {
+      const c = new Checker(body(req));
+      const action = c.oneOf('action', TASK_USER_ACTIONS, { required: true })!;
+      const note = c.str('note', { max: 2000 });
+      c.done();
+      return svc.applyTaskAction(
+        req.params.id,
+        { action, note, expectedVersion: readExpectedVersion(req) },
+        LOCAL_USER
+      );
     })
   );
 
