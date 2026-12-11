@@ -944,41 +944,6 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
       });
     },
 
-    changeTaskStatus(
-      id: string,
-      input: { status: TaskStatus; note?: string; commitHash?: string; expectedVersion: number },
-      actor: Actor
-    ): TaskDto & { replayed?: boolean } {
-      return db.transaction(() => {
-        const t = getTaskRow(id);
-        if (input.commitHash && t.latest_commit_hash && input.commitHash !== t.latest_commit_hash) {
-          throw new DomainError(ApiStatusCode.COMMIT_SHA_MISMATCH, `提交 ${input.commitHash} 与任务当前提交 ${t.latest_commit_hash} 不一致`);
-        }
-        if (t.status === input.status) return { ...taskRowToDto(t), replayed: true };
-        if (!canTransitionTask(t.status, input.status)) throw invalidTransition('任务', t.status, input.status);
-        if (Number(t.version) !== input.expectedVersion) throw versionConflict('任务', input.expectedVersion, Number(t.version));
-
-        const progress = input.status === '已完成' ? 100 : input.status === '待开始' ? 0 : t.progress;
-        const res = db
-          .prepare(
-            `UPDATE tasks SET status = ?, progress = ?, notes = COALESCE(?, notes), latest_commit_hash = COALESCE(?, latest_commit_hash),
-               started_at = COALESCE(started_at, CASE WHEN ? = '进行中' THEN ? END), version = version + 1, updated_at = ?
-             WHERE id = ? AND version = ?`
-          )
-          .run(input.status, progress, input.note ?? null, input.commitHash ?? null, input.status, nowIso(), nowIso(), id, input.expectedVersion);
-        if (res.changes !== 1) throw versionConflict('任务', input.expectedVersion, Number(getTaskRow(id).version));
-        appendStateEvent(db, 'task_state_events', {
-          aggregateId: id,
-          eventType: 'task.status_changed',
-          actorType: actor.type,
-          actorId: actor.id,
-          payload: { from: t.status, to: input.status, note: input.note ?? null, commitHash: input.commitHash ?? null },
-        });
-        if (t.goal_id) projectGoal(db, t.goal_id);
-        return getTaskWithWorktree(id);
-      });
-    },
-
     async applyTaskAction(
       id: string,
       input: { action: TaskUserAction; note?: string; expectedVersion: number },

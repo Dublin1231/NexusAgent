@@ -7,6 +7,7 @@ import path from 'path';
 import {
   makeTempDir,
   removeTempDirWithRetry,
+  setTaskStatusForTest,
   startTestServer,
   type TestServer,
 } from './helpers';
@@ -156,6 +157,22 @@ test('BE-506 任务列表：编号/标题/分支搜索、执行者别名、状�
   });
 });
 
+test('BE-506 旧的 PATCH /tasks/:id/status 已关闭：返回 404 且 status/version 不变', async () => {
+  await withRealGit(async ({ srv, projectId }) => {
+    const task = await createTask(srv, { title: '旧状态路由关闭', projectId });
+    const closed = await srv.api(`/api/v1/tasks/${task.id}/status`, {
+      method: 'PATCH',
+      json: { status: '进行中', expectedVersion: 1 },
+    });
+    assert.equal(closed.status, 404, JSON.stringify(closed.body));
+    assert.equal(closed.body.code, 40400);
+
+    const unchanged = (await srv.api(`/api/v1/tasks/${task.id}`)).body.data;
+    assert.equal(unchanged.status, '待开始');
+    assert.equal(unchanged.version, 1);
+  });
+});
+
 test('BE-506 worktree 字段：无记录/ready/removed 三态均返回真实值', async () => {
   await withRealGit(async ({ srv, repo, projectId }) => {
     const none = await createTask(srv, { title: '无 worktree', projectId });
@@ -253,14 +270,7 @@ test('BE-506 用户任务操作：仅 cancel/retry/accept，其他 action 与非
     assert.equal(unboundState.body.data.version, 2);
 
     const acceptance = await createTask(srv, { title: '待验收任务', projectId });
-    await srv.api(`/api/v1/tasks/${acceptance.id}/status`, {
-      method: 'PATCH',
-      json: { status: '进行中', expectedVersion: 1 },
-    });
-    await srv.api(`/api/v1/tasks/${acceptance.id}/status`, {
-      method: 'PATCH',
-      json: { status: '待审批', expectedVersion: 2 },
-    });
+    setTaskStatusForTest(srv, acceptance.id, '待审批', 3);
     const accept = await srv.api(`/api/v1/tasks/${acceptance.id}/state`, {
       method: 'PATCH',
       json: { action: 'accept', note: '验收通过', expectedVersion: 3 },
@@ -277,10 +287,7 @@ test('BE-506 用户任务操作：仅 cancel/retry/accept，其他 action 与非
     assert.equal(unsupported.body.code, 40002);
 
     const running = await createTask(srv, { title: '进行中可取消任务', projectId });
-    await srv.api(`/api/v1/tasks/${running.id}/status`, {
-      method: 'PATCH',
-      json: { status: '进行中', expectedVersion: 1 },
-    });
+    setTaskStatusForTest(srv, running.id, '进行中', 2);
     const runningCancel = await srv.api(`/api/v1/tasks/${running.id}/state`, {
       method: 'PATCH',
       json: { action: 'cancel', note: '新契约允许进行中取消', expectedVersion: 2 },

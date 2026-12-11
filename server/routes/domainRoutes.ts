@@ -193,17 +193,6 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
   );
 
   r.patch(
-    '/api/v1/tasks/:id/status',
-    handle((req) => {
-      const c = new Checker(body(req));
-      const status = c.oneOf('status', TASK_STATUSES, { required: true })!;
-      const note = c.str('note', { max: 2000 });
-      const commitHash = c.str('commitHash', { pattern: SHA_PATTERN });
-      c.done();
-      return svc.changeTaskStatus(req.params.id, { status, note, commitHash, expectedVersion: readExpectedVersion(req) }, LOCAL_USER);
-    })
-  );
-  r.patch(
     '/api/v1/tasks/:id/state',
     handleAsync(async (req) => {
       const c = new Checker(body(req));

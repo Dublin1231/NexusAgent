@@ -9,20 +9,12 @@ import { runMigrations } from '../db/migrate';
 import { createDomainService } from '../services/domainService';
 import { LOCAL_USER, type Actor } from '../services/actor';
 import { DomainError } from '../errors';
-import { nextApprovalStatus } from '../services/stateMachines';
+import { canTransitionTask, nextApprovalStatus } from '../services/stateMachines';
 
 const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
 const SHA = 'a1b2c3d';
 
 type TaskStatusName = '待开始' | '进行中' | '待审批' | '已阻塞' | '已完成';
-
-const TASK_PATH: Record<TaskStatusName, TaskStatusName[]> = {
-  待开始: [],
-  进行中: ['进行中'],
-  待审批: ['进行中', '待审批'],
-  已阻塞: ['已阻塞'],
-  已完成: ['进行中', '已完成'],
-};
 
 const LEGAL_TASK_EDGES: [TaskStatusName, TaskStatusName][] = [
   ['待开始', '进行中'],
@@ -49,38 +41,13 @@ async function withReal(fn: (srv: TestServer) => Promise<void>) {
   }
 }
 
-async function createTaskAt(srv: TestServer, status: TaskStatusName) {
-  const t = (await srv.api('/api/v1/tasks', { method: 'POST', json: { title: `状态机任务 ${status}` } })).body.data;
-  let version = t.version as number;
-  for (const next of TASK_PATH[status]) {
-    const r = await srv.api(`/api/v1/tasks/${t.id}/status`, {
-      method: 'PATCH',
-      json: { status: next, expectedVersion: version },
-    });
-    assert.equal(r.status, 200, `准备 ${status}: ${JSON.stringify(r.body)}`);
-    version = r.body.data.version;
+test('tasks：canTransitionTask 允许全部 9 条合法边', () => {
+  for (const [from, to] of LEGAL_TASK_EDGES) {
+    assert.equal(canTransitionTask(from, to), true, `${from} → ${to}`);
   }
-  const detail = (await srv.api(`/api/v1/tasks/${t.id}`)).body.data;
-  assert.equal(detail.status, status);
-  return { id: t.id as string, version };
-}
-
-test('tasks：全部合法转换（9 条边）均成功且版本递增', async () => {
-  await withReal(async (srv) => {
-    for (const [from, to] of LEGAL_TASK_EDGES) {
-      const t = await createTaskAt(srv, from);
-      const r = await srv.api(`/api/v1/tasks/${t.id}/status`, {
-        method: 'PATCH',
-        json: { status: to, expectedVersion: t.version },
-      });
-      assert.equal(r.status, 200, `${from} → ${to}: ${JSON.stringify(r.body)}`);
-      assert.equal(r.body.data.status, to);
-      assert.equal(r.body.data.version, t.version + 1);
-    }
-  });
 });
 
-test('tasks：所有非法转换返回 409 + 40003', async () => {
+test('tasks：canTransitionTask 拒绝全部 11 条非法边', () => {
   const statuses: TaskStatusName[] = ['待开始', '进行中', '待审批', '已阻塞', '已完成'];
   const legal = new Set(LEGAL_TASK_EDGES.map(([from, to]) => `${from}→${to}`));
   const illegal = statuses.flatMap((from) =>
@@ -89,18 +56,9 @@ test('tasks：所有非法转换返回 409 + 40003', async () => {
       .map((to) => [from, to] as [TaskStatusName, TaskStatusName])
   );
   assert.equal(illegal.length, 11);
-
-  await withReal(async (srv) => {
-    for (const [from, to] of illegal) {
-      const t = await createTaskAt(srv, from);
-      const r = await srv.api(`/api/v1/tasks/${t.id}/status`, {
-        method: 'PATCH',
-        json: { status: to, expectedVersion: t.version },
-      });
-      assert.equal(r.status, 409, `${from} → ${to}: ${JSON.stringify(r.body)}`);
-      assert.equal(r.body.code, 40003, `${from} → ${to}`);
-    }
-  });
+  for (const [from, to] of illegal) {
+    assert.equal(canTransitionTask(from, to), false, `${from} → ${to}`);
+  }
 });
 
 test('approvals：待审批 → 已拒绝；已拒绝终态再决策 / 再提交返回 40003', async () => {
