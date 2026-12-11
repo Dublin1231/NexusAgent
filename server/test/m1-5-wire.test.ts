@@ -82,7 +82,7 @@ test('M1-5 W：app 层无 goal_id 的 retry 返回 404、不派发且任务不�
     buildRealDomainHooks({
       db,
       dispatcher: {
-        dispatchGoal: async (goalId, _actor, options) => {
+        dispatchGoal: async (goalId, _actor, options = {}) => {
           dispatched.push({ goalId, taskId: options.taskId });
           return { goalId } as DispatchResult;
         },
@@ -115,7 +115,7 @@ test('M1-5 W：app 层有 goal_id 的 retry 派发一次并传入目标任务', 
     buildRealDomainHooks({
       db,
       dispatcher: {
-        dispatchGoal: async (goalId, _actor, options) => {
+        dispatchGoal: async (goalId, _actor, options = {}) => {
           dispatched.push({ goalId, taskId: options.taskId });
           return { goalId } as DispatchResult;
         },
