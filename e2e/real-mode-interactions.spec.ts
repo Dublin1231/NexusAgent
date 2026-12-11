@@ -235,8 +235,8 @@ async function checkSettingsAndOnboarding(page: Page, real: boolean) {
   const detectLogin = page.getByRole('button', { name: /检测本机登录态/ });
   if (real) {
     await expect(providerStatus).toHaveText('未检测');
-    await expect(detectLogin).toBeDisabled();
-    await expect(detectLogin).toHaveAttribute('aria-label', '检测本机登录态（未接入）');
+    await expect(detectLogin).toBeEnabled();
+    await expect(detectLogin).toHaveAccessibleName('检测本机登录态');
   } else {
     await expect(providerStatus).not.toContainText('未检测');
     await expect(providerStatus).not.toContainText('未接入');
