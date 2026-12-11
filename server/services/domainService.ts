@@ -144,9 +144,15 @@ interface TaskWorktreeRow {
   task_id: string;
   path: string;
   branch: string;
+  base_commit: string;
   head_commit: string | null;
   status: TaskWorktreeDto['status'];
   dirty: number;
+}
+
+interface TaskLiveRunRow {
+  id: string;
+  status: '等待中' | '运行中' | '待人工干预';
 }
 
 interface TaskDeliverableRow {
@@ -318,7 +324,7 @@ const TASK_ACTION_TARGET: Record<TaskUserAction, TaskStatus> = {
 };
 
 const TASK_ACTION_ALLOWED_FROM: Record<TaskUserAction, readonly TaskStatus[]> = {
-  cancel: ['待开始'],
+  cancel: ['待开始', '进行中'],
   retry: ['已阻塞', '已完成'],
   accept: ['待审批'],
 };
@@ -368,11 +374,27 @@ export interface DomainHooks {
   triggerMerge?: (approvalId: string, actor: Actor) => Promise<unknown>;
   /** Git 提交读取；未注入时使用只读 GitService，避免 BE-506 改动 app.ts */
   git?: Pick<GitService, 'log'>;
+  /** 用户 retry 的重新派发入口；由 W 注入 Dispatcher，未注入时 42230 fail-closed */
+  redispatchTask?: (taskId: string, actor: Actor) => Promise<unknown>;
+  /** 终止正在执行/待人工干预的运行；由 W 注入 RunService，未注入时 42230 fail-closed */
+  terminateActiveRun?: (runId: string, actor: Actor) => unknown;
+  /** 取消排队中的运行；由 W 注入 Dispatcher，未注入时 42230 fail-closed */
+  cancelQueuedRun?: (runId: string, actor: Actor) => Promise<unknown>;
 }
 
 export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
   const assertBudget = hooks.assertBudget ?? (() => {});
   const git = hooks.git ?? new GitService();
+
+  function dependencyNotWired(hook: keyof DomainHooks): DomainError {
+    return new DomainError(
+      ApiStatusCode.CAPABILITY_GATE_FAILED,
+      `任务操作依赖未接入：${hook}（42230）`,
+      undefined,
+      { reason: 'domain-hook-not-wired', hook }
+    );
+  }
+
   // ---------------- 目标 ----------------
   function getGoalRow(id: string): GoalRow {
     const row = db.prepare('SELECT * FROM goals WHERE id = ? AND archived_at IS NULL').get<GoalRow>(id);
@@ -452,7 +474,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
     const placeholders = items.map(() => '?').join(', ');
     const rows = db
       .prepare(
-        `SELECT id, task_id, path, branch, head_commit, status, dirty
+        `SELECT id, task_id, path, branch, base_commit, head_commit, status, dirty
            FROM worktrees
           WHERE task_id IN (${placeholders})`
       )
@@ -469,11 +491,22 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
   function getTaskWorktreeRow(taskId: string): TaskWorktreeRow | undefined {
     return db
       .prepare(
-        `SELECT id, task_id, path, branch, head_commit, status, dirty
+        `SELECT id, task_id, path, branch, base_commit, head_commit, status, dirty
            FROM worktrees
           WHERE task_id = ?`
       )
       .get<TaskWorktreeRow>(taskId);
+  }
+
+  function getTaskLiveRuns(taskId: string): TaskLiveRunRow[] {
+    return db
+      .prepare(
+        `SELECT id, status
+           FROM runs
+          WHERE task_id = ? AND status IN ('等待中', '运行中', '待人工干预')
+          ORDER BY queued_at, id`
+      )
+      .all<TaskLiveRunRow>(taskId);
   }
 
   function insertTask(
@@ -825,46 +858,63 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
       });
     },
 
-    applyTaskAction(
+    async applyTaskAction(
       id: string,
       input: { action: TaskUserAction; note?: string; expectedVersion: number },
       actor: Actor
-    ): TaskDto {
-      return db.transaction(() => {
-        const task = getTaskRow(id);
-        if (!TASK_ACTION_ALLOWED_FROM[input.action].includes(task.status)) {
-          throw invalidTransition('任务', task.status, input.action);
-        }
-        if (Number(task.version) !== input.expectedVersion) {
-          throw versionConflict('任务', input.expectedVersion, Number(task.version));
-        }
+    ): Promise<TaskDto> {
+      const task = getTaskRow(id);
+      if (!TASK_ACTION_ALLOWED_FROM[input.action].includes(task.status)) {
+        throw invalidTransition('任务', task.status, input.action);
+      }
+      if (Number(task.version) !== input.expectedVersion) {
+        throw versionConflict('任务', input.expectedVersion, Number(task.version));
+      }
 
-        const target = TASK_ACTION_TARGET[input.action];
-        if (!canTransitionTask(task.status, target)) {
-          throw invalidTransition('任务', task.status, target);
-        }
+      const target = TASK_ACTION_TARGET[input.action];
+      if (!canTransitionTask(task.status, target)) {
+        throw invalidTransition('任务', task.status, target);
+      }
+
+      if (input.action === 'retry') {
+        if (!hooks.redispatchTask) throw dependencyNotWired('redispatchTask');
+        await hooks.redispatchTask(id, actor);
+      } else if (input.action === 'cancel') {
+        const liveRuns = getTaskLiveRuns(id);
+        const queued = liveRuns.filter((run) => run.status === '等待中');
+        const active = liveRuns.filter((run) => run.status !== '等待中');
+        if (queued.length > 0 && !hooks.cancelQueuedRun) throw dependencyNotWired('cancelQueuedRun');
+        if (active.length > 0 && !hooks.terminateActiveRun) throw dependencyNotWired('terminateActiveRun');
+        for (const run of queued) await hooks.cancelQueuedRun!(run.id, actor);
+        for (const run of active) await hooks.terminateActiveRun!(run.id, actor);
+      }
+
+      return db.transaction(() => {
         const now = nowIso();
         if (input.action === 'cancel') {
-          db.prepare(
+          const res = db.prepare(
             `UPDATE tasks
                 SET status = ?, block_kind = 'other', block_detail = ?, notes = COALESCE(?, notes),
                     version = version + 1, updated_at = ?
               WHERE id = ? AND version = ?`
           ).run(target, input.note ?? '用户取消', input.note ?? null, now, id, input.expectedVersion);
+          if (res.changes !== 1) throw versionConflict('任务', input.expectedVersion, Number(getTaskRow(id).version));
         } else if (input.action === 'retry') {
-          db.prepare(
+          const res = db.prepare(
             `UPDATE tasks
                 SET status = ?, progress = 0, block_kind = NULL, block_detail = NULL,
                     started_at = ?, notes = COALESCE(?, notes), version = version + 1, updated_at = ?
               WHERE id = ? AND version = ?`
           ).run(target, now, input.note ?? null, now, id, input.expectedVersion);
+          if (res.changes !== 1) throw versionConflict('任务', input.expectedVersion, Number(getTaskRow(id).version));
         } else {
-          db.prepare(
+          const res = db.prepare(
             `UPDATE tasks
                 SET status = ?, progress = 100, notes = COALESCE(?, notes),
                     version = version + 1, updated_at = ?
               WHERE id = ? AND version = ?`
           ).run(target, input.note ?? null, now, id, input.expectedVersion);
+          if (res.changes !== 1) throw versionConflict('任务', input.expectedVersion, Number(getTaskRow(id).version));
         }
 
         appendStateEvent(db, 'task_state_events', {
@@ -879,18 +929,16 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
       });
     },
 
-    taskDeliverables(id: string): { items: TaskDeliverableDto[]; total: number } {
+    taskDeliverables(id: string, q: PageQuery): Page<TaskDeliverableDto> {
       getTaskRow(id);
-      const rows = db
-        .prepare(
-          `SELECT id, name, type, status, branch, commit_ref, run_id, size_bytes, sha256, updated_at, archived_at
-             FROM evidence
-            WHERE task_id = ?
-            ORDER BY updated_at DESC, id DESC`
-        )
-        .all<TaskDeliverableRow>(id);
-      return {
-        items: rows.map((row) => ({
+      return paginate(
+        db,
+        `SELECT id, name, type, status, branch, commit_ref, run_id, size_bytes, sha256, updated_at, archived_at
+           FROM evidence
+          WHERE task_id = ?`,
+        [id],
+        q,
+        (row: TaskDeliverableRow) => ({
           id: row.id,
           name: row.name,
           type: row.type,
@@ -902,23 +950,48 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           sha256: row.sha256,
           updatedAt: row.updated_at,
           archivedAt: row.archived_at,
-        })),
-        total: rows.length,
-      };
+        })
+      );
     },
 
     async taskCommits(
       id: string,
       limit: number
-    ): Promise<{ items: TaskCommitDto[]; worktree: TaskWorktreeDto | null }> {
+    ): Promise<{
+      items: TaskCommitDto[];
+      worktree: TaskWorktreeDto | null;
+      baseCommit?: string | null;
+      headCommit?: string | null;
+      historyBounded?: boolean;
+      boundaryReason?: 'base_commit_missing' | 'head_commit_missing' | 'worktree_unavailable';
+    }> {
       getTaskRow(id);
       const row = getTaskWorktreeRow(id);
       if (!row) return { items: [], worktree: null };
       const worktree = taskWorktreeRowToDto(row);
+      const baseCommit = row.base_commit.trim() || null;
+      const headCommit = row.head_commit?.trim() || null;
       if (row.status === 'removed' || !fs.existsSync(row.path)) {
-        return { items: [], worktree };
+        return {
+          items: [],
+          worktree,
+          baseCommit,
+          headCommit,
+          historyBounded: false,
+          boundaryReason: 'worktree_unavailable',
+        };
       }
-      const entries: GitLogEntry[] = await git.log(row.path, { ref: row.branch, limit });
+      if (!baseCommit || !headCommit) {
+        return {
+          items: [],
+          worktree,
+          baseCommit,
+          headCommit,
+          historyBounded: false,
+          boundaryReason: baseCommit ? 'head_commit_missing' : 'base_commit_missing',
+        };
+      }
+      const entries: GitLogEntry[] = await git.log(row.path, { ref: headCommit, base: baseCommit, limit });
       return {
         items: entries.map((entry) => ({
           hash: entry.hash,
@@ -930,6 +1003,9 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           body: entry.body,
         })),
         worktree,
+        baseCommit,
+        headCommit,
+        historyBounded: true,
       };
     },
 
