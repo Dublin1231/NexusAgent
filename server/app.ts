@@ -26,7 +26,6 @@ import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
 import { createGeminiRouter, createUnavailableGeminiRouter } from './routes/geminiRoutes';
 import { createDomainRouter } from './routes/domainRoutes';
 import { createDomainService, type DomainHooks } from './services/domainService';
-import { DomainError } from './errors';
 import { createMergeService, type MergeService } from './services/mergeService';
 import {
   createEvidenceAutoRegistrar,
@@ -238,10 +237,9 @@ export function createApp(ctx: AppContext): CreatedApp {
         const task = db
           .prepare('SELECT goal_id FROM tasks WHERE id = ?')
           .get<{ goal_id: string | null }>(taskId);
-        if (!task?.goal_id) {
-          throw new DomainError(ApiStatusCode.NOT_FOUND, `任务未绑定目标，无法重新派发：${taskId}`);
+        if (task?.goal_id) {
+          await dispatcher.dispatchGoal(task.goal_id, actor, { taskId });
         }
-        await dispatcher.dispatchGoal(task.goal_id, actor, { taskId });
       },
       terminateActiveRun: (runId: string, actor: Parameters<RunService['terminate']>[1]) => {
         runs.terminate(runId, actor);
