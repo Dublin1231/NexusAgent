@@ -3,12 +3,22 @@ import type { SqlDatabase } from '../db/driver';
 import { DomainError, notFound, validationFailed, versionConflict } from '../errors';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { newId, nowIso } from '../ids';
+import {
+  getDefaultMagpieAdminClient,
+  type MagpieProviderInput,
+  type MagpieVendorSync,
+} from '../gateway/magpieAdmin';
 import type { SecretStore } from './secretStore';
 
 /** OQ-11：首批只接 Codex CLI + Claude Code；自定义模型走网关（网关本阶段未实现） */
 export const DISPATCHABLE_PROVIDERS = new Set(['codex', 'claude-code', 'custom-api']);
 
 export type ExecutorDto = ExecutorConfig & { version: number; createdAt: string; updatedAt: string };
+
+export interface CatalogServiceOptions {
+  /** 测试可注入；缺省使用后端单例客户端（由 app 注册网关地址与 Admin Key） */
+  magpie?: MagpieVendorSync;
+}
 
 interface VendorRow {
   id: string;
@@ -36,7 +46,26 @@ function vendorToDto(r: VendorRow, hasKey: boolean): CustomModelVendor {
   };
 }
 
-export function createCatalogService(db: SqlDatabase, secrets: SecretStore) {
+export function createCatalogService(db: SqlDatabase, secrets: SecretStore, options: CatalogServiceOptions = {}) {
+  const magpie = options.magpie ?? getDefaultMagpieAdminClient();
+  const readSecret = (vendorId: string): string | null => {
+    const r = db.prepare('SELECT ciphertext FROM provider_secrets WHERE vendor_id = ?').get<{ ciphertext: string }>(vendorId);
+    return r ? secrets.decrypt(r.ciphertext) : null;
+  };
+  const scheduleMagpieSync = (task: () => Promise<unknown>) => {
+    db.afterCommit(() => {
+      void task().catch(() => undefined);
+    });
+  };
+  const vendorSyncInput = (row: VendorRow, apiKey: string | null, create: boolean): MagpieProviderInput => ({
+    id: row.id,
+    name: row.name,
+    protocol: row.protocol,
+    baseUrl: row.base_url,
+    models: JSON.parse(row.models_json) as string[],
+    key: apiKey,
+    create,
+  });
   const execRow = (id: string) => {
     const r = db.prepare('SELECT * FROM executors WHERE id = ? AND archived_at IS NULL').get<any>(id);
     if (!r) throw notFound('执行者', id);
@@ -141,14 +170,56 @@ export function createCatalogService(db: SqlDatabase, secrets: SecretStore) {
         const id = newId('vendor');
         const now = nowIso();
         const last4 = input.apiKey ? input.apiKey.slice(-4) : null;
+        const models = [...new Set(input.models)];
         db.prepare(
           'INSERT INTO model_vendors (id, name, protocol, base_url, models_json, requires_key, api_key_last4, preset, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
-        ).run(id, input.name, input.protocol, input.baseUrl, JSON.stringify([...new Set(input.models)]), input.requiresKey ? 1 : 0, last4, now, now);
+        ).run(id, input.name, input.protocol, input.baseUrl, JSON.stringify(models), input.requiresKey ? 1 : 0, last4, now, now);
         if (input.apiKey) {
           db.prepare('INSERT INTO provider_secrets (vendor_id, ciphertext, created_at) VALUES (?, ?, ?)').run(id, secrets.encrypt(input.apiKey), now);
         }
         const row = db.prepare('SELECT * FROM model_vendors WHERE id = ?').get<VendorRow>(id)!;
+        scheduleMagpieSync(() => magpie.saveProvider(vendorSyncInput(row, input.apiKey ?? null, true)));
         return vendorToDto(row, Boolean(input.apiKey));
+      });
+    },
+    updateVendor(id: string, patch: {
+      name?: string;
+      protocol?: CustomModelVendor['protocol'];
+      baseUrl?: string;
+      models?: string[];
+      requiresKey?: boolean;
+      /** undefined=保持原密钥；null/空串=清除；字符串=替换 */
+      apiKey?: string | null;
+    }): CustomModelVendor {
+      return db.transaction(() => {
+        const row = db.prepare('SELECT * FROM model_vendors WHERE id = ? AND deleted_at IS NULL').get<VendorRow>(id);
+        if (!row) throw notFound('模型厂商', id);
+        const hasApiKeyPatch = Object.prototype.hasOwnProperty.call(patch, 'apiKey');
+        const currentKey = readSecret(id);
+        const nextKey = hasApiKeyPatch ? (patch.apiKey ? patch.apiKey : null) : currentKey;
+        const models = patch.models ? [...new Set(patch.models)] : (JSON.parse(row.models_json) as string[]);
+        const now = nowIso();
+        db.prepare(
+          'UPDATE model_vendors SET name = ?, protocol = ?, base_url = ?, models_json = ?, requires_key = ?, api_key_last4 = ?, updated_at = ? WHERE id = ?'
+        ).run(
+          patch.name ?? row.name,
+          patch.protocol ?? row.protocol,
+          patch.baseUrl ?? row.base_url,
+          JSON.stringify(models),
+          (patch.requiresKey ?? (row.requires_key === 1)) ? 1 : 0,
+          hasApiKeyPatch ? (nextKey ? nextKey.slice(-4) : null) : row.api_key_last4,
+          now,
+          id
+        );
+        if (hasApiKeyPatch) {
+          db.prepare('DELETE FROM provider_secrets WHERE vendor_id = ?').run(id);
+          if (nextKey) {
+            db.prepare('INSERT INTO provider_secrets (vendor_id, ciphertext, created_at) VALUES (?, ?, ?)').run(id, secrets.encrypt(nextKey), now);
+          }
+        }
+        const updated = db.prepare('SELECT * FROM model_vendors WHERE id = ?').get<VendorRow>(id)!;
+        scheduleMagpieSync(() => magpie.saveProvider(vendorSyncInput(updated, nextKey, false)));
+        return vendorToDto(updated, Boolean(nextKey));
       });
     },
     deleteVendor(id: string): { id: string; deleted: true } {
@@ -159,14 +230,12 @@ export function createCatalogService(db: SqlDatabase, secrets: SecretStore) {
           db.prepare('UPDATE model_vendors SET deleted_at = ?, updated_at = ? WHERE id = ?').run(nowIso(), nowIso(), id);
           db.prepare('DELETE FROM provider_secrets WHERE vendor_id = ?').run(id); // 删除厂商时同时销毁密钥
         }
+        scheduleMagpieSync(() => magpie.deleteProvider(id));
         return { id, deleted: true };
       });
     },
     /** 仅后端内部使用（以后网关注入子进程环境变量）；不暴露给任何路由 */
-    readSecretForInternalUse(vendorId: string): string | null {
-      const r = db.prepare('SELECT ciphertext FROM provider_secrets WHERE vendor_id = ?').get<{ ciphertext: string }>(vendorId);
-      return r ? secrets.decrypt(r.ciphertext) : null;
-    },
+    readSecretForInternalUse: readSecret,
   };
 }
 
