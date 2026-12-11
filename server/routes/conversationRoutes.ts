@@ -1,12 +1,18 @@
 import express from 'express';
 import type { ValidationFieldError } from '../../src/shared/apiContracts';
 import { validationFailed } from '../errors';
-import type { ConversationService, PatchGoalInput } from '../services/conversationService';
+import {
+  GOAL_SEARCH_KINDS,
+  type ConversationService,
+  type GoalSearchKind,
+  type PatchGoalInput,
+} from '../services/conversationService';
 import { body, readExpectedVersion } from '../validation';
 import { handle, handleAsync } from './handler';
 
 const PATCH_GOAL_FIELDS = new Set(['title', 'pinned', 'archivedAt', 'archived_at', 'expectedVersion']);
 const THREAD_STATUSES = new Set(['idle', 'running', 'pending_approval', 'done']);
+const GOAL_SEARCH_KIND_SET = new Set<string>(GOAL_SEARCH_KINDS);
 
 function readQueryBool(req: express.Request, field: string): boolean | undefined {
   const raw = (req.query as Record<string, unknown>)[field];
@@ -51,6 +57,25 @@ function readArchivedAt(src: Record<string, unknown>): string | null | undefined
     throw validationFailed([{ field: 'archivedAt', rule: 'datetime', message: 'archivedAt 必须是合法的 ISO 时间字符串' }]);
   }
   return new Date(time).toISOString();
+}
+
+function readSearchKinds(req: express.Request): GoalSearchKind[] {
+  const raw = (req.query as Record<string, unknown>).kinds;
+  if (raw === undefined) return [...GOAL_SEARCH_KINDS];
+  if (typeof raw !== 'string') {
+    throw validationFailed([{ field: 'kinds', rule: 'type:string', message: 'kinds 必须是逗号分隔的字符串' }]);
+  }
+  const parts = raw.split(',').map((part) => part.trim());
+  if (parts.length === 0 || parts.some((part) => part === '' || !GOAL_SEARCH_KIND_SET.has(part))) {
+    throw validationFailed([
+      {
+        field: 'kinds',
+        rule: 'enum:output|file|task',
+        message: 'kinds 只能是 output / file / task 的逗号分隔组合',
+      },
+    ]);
+  }
+  return [...new Set(parts)] as GoalSearchKind[];
 }
 
 /** 会话列表 / 消息 / 目标元数据接口；校验只在路由入口做一次 */
@@ -131,6 +156,36 @@ export function createConversationRouter(service: ConversationService): express.
         runId = b.runId.trim();
       }
       return service.sendUserMessage(req.params.id, content.trim(), { runId });
+    })
+  );
+
+  r.get(
+    '/api/v1/goals/:id/context',
+    handle((req) => service.getGoalContext(req.params.id))
+  );
+
+  r.get(
+    '/api/v1/goals/:id/subagents',
+    handle((req) => service.listGoalSubAgents(req.params.id))
+  );
+
+  r.get(
+    '/api/v1/goals/:id/search',
+    handle((req) => {
+      const rawQ = (req.query as Record<string, unknown>).q;
+      if (typeof rawQ !== 'string' || rawQ.trim() === '') {
+        throw validationFailed([{ field: 'q', rule: 'required', message: 'q 不能为空' }]);
+      }
+      const q = rawQ.trim();
+      if (q.length > 200) {
+        throw validationFailed([{ field: 'q', rule: 'max:200', message: 'q 最多 200 个字符' }]);
+      }
+      return service.searchGoal(req.params.id, {
+        q,
+        kinds: readSearchKinds(req),
+        page: readPositiveInt(req, 'page', 1, 1_000_000),
+        pageSize: readPositiveInt(req, 'pageSize', 20, 100),
+      });
     })
   );
 
