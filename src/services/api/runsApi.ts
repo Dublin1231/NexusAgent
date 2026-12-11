@@ -97,6 +97,21 @@ export interface RunCapabilityStatusDto {
   note?: string;
 }
 
+export interface SaveRunEvidenceRequest {
+  name: string;
+  type: '测试日志' | '运行报告';
+  content: string;
+}
+
+export interface SaveRunEvidenceResult {
+  id: string;
+  name: string;
+  type: '测试日志' | '运行报告';
+  status: string;
+  sha256: string;
+  replayed?: boolean;
+}
+
 export interface RunCapabilitiesDto {
   adapterId: string;
   capabilities?: {
@@ -210,6 +225,14 @@ export const runsApi = {
     return apiCall<RunCapabilitiesDto>(
       'GET',
       `/api/v1/agents/${enc(adapterId)}/capabilities`
+    );
+  },
+
+  saveEvidence(runId: string, input: SaveRunEvidenceRequest) {
+    return apiCall<SaveRunEvidenceResult>(
+      'POST',
+      `/api/v1/runs/${enc(runId)}/save-evidence`,
+      input
     );
   },
 };

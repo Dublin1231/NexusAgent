@@ -1151,9 +1151,12 @@ export const RunsModule: React.FC = () => {
                                               <span>复制</span>
                                             </button>
                                             <button
-                                              onClick={() =>
-                                                saveRunStepAsEvidence(selectedRun.id, step.id)
-                                              }
+                                              onClick={() => {
+                                                void saveRunStepAsEvidence(
+                                                  selectedRun.id,
+                                                  step.id
+                                                );
+                                              }}
                                               className="px-2.5 py-1 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text)] flex items-center gap-1 cursor-pointer"
                                             >
                                               <FileText className="w-3 h-3" />

@@ -141,6 +141,13 @@ test('real 模式：分页列表、步骤游标、事件、日志与能力门禁
           adapterId,
           capabilityStatus: { steer: { status: 'verified', note: 'ok' } },
         }),
+        saveEvidence: async (_runId, input) => ({
+          id: 'ev-1',
+          name: input.name,
+          type: input.type,
+          status: '待归档',
+          sha256: 'a'.repeat(64),
+        }),
       },
     }
   );
@@ -186,6 +193,7 @@ test('real 模式：分页列表、步骤游标、事件、日志与能力门禁
   await store.getState().promoteQueuedRun('run-1');
   assert.ok(toasts.some((toast) => toast.title === '已取消排队'));
   assert.ok(toasts.some((toast) => toast.title === '已提到队首'));
+
 });
 
 test('real 模式：没有 steer 接口时不下发指令并明确提示未接入', async () => {
@@ -219,6 +227,9 @@ test('real 模式：没有 steer 接口时不下发指令并明确提示未接�
           adapterId,
           capabilityStatus: { steer: { status: 'verified' } },
         }),
+        saveEvidence: async () => {
+          throw new Error('运行不存在');
+        },
       },
     }
   );
@@ -230,6 +241,72 @@ test('real 模式：没有 steer 接口时不下发指令并明确提示未接�
       (toast) =>
         toast.title === '运行时干预未接入' &&
         store.getState().runs[0].steps.length === 0
+    )
+  );
+});
+
+test('real 模式：步骤存证失败保留服务端错误并提示 danger', async () => {
+  const { deps, toasts } = makeDeps();
+  const store = createRunsStore(
+    () => deps,
+    {
+      isRealMode: true,
+      api: {
+        listRuns: async () => ({
+          items: [runItem('run-1')],
+          total: 1,
+          page: 1,
+          pageSize: 30,
+          hasMore: false,
+        }),
+        getRun: async () => runItem('run-1'),
+        getRunSteps: async () => ({
+          items: [
+            {
+              seq: 1,
+              kind: 'command',
+              title: '执行测试',
+              status: 'completed',
+              detail: {},
+              itemId: null,
+              sourceSequence: 1,
+              command: 'npm test',
+              startedAt: '2026-12-10T01:00:00.000Z',
+              endedAt: '2026-12-10T01:00:01.000Z',
+              durationMs: 1000,
+            },
+          ],
+          total: 1,
+          nextAfterSeq: 1,
+          hasMore: false,
+        }),
+        getRunLogs: async () => [],
+        getRunEvent: async (runId, sequence) => ({
+          runId,
+          sequence,
+          type: 'item.completed',
+          payload: {},
+          receivedAt: 'now',
+        }),
+        terminateRun: async () => runItem('run-1'),
+        cancelQueuedRun: async () => ({}),
+        promoteQueuedRun: async () => ({}),
+        getRunCapabilities: async (adapterId) => ({ adapterId }),
+        saveEvidence: async () => {
+          throw new Error('运行不存在');
+        },
+      },
+    }
+  );
+  await store.getState().loadRuns();
+  await store.getState().loadRunSteps('run-1');
+  await store.getState().saveRunStepAsEvidence('run-1', 'step-1');
+  assert.ok(
+    toasts.some(
+      (toast) =>
+        toast.title === '步骤存证保存失败' &&
+        toast.desc === '运行不存在' &&
+        toast.type === 'danger'
     )
   );
 });
@@ -269,6 +346,13 @@ test('real 模式：连续搜索时只应用最后一次步骤游标请求', asy
         cancelQueuedRun: async () => ({}),
         promoteQueuedRun: async () => ({}),
         getRunCapabilities: async (adapterId) => ({ adapterId }),
+        saveEvidence: async (runId, input) => ({
+          id: 'ev-1',
+          name: input.name,
+          type: input.type,
+          status: '待归档',
+          sha256: 'a'.repeat(64),
+        }),
       },
     }
   );
