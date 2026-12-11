@@ -53,6 +53,12 @@ import { AgentIcon } from '../common/AgentIcon';
 import { BrandLogo } from '../common/BrandLogo';
 import { safeCopyText } from '../../utils/clipboard';
 import { RouterDispatchCard } from './RouterDispatchCard';
+import {
+  approvalCommandText,
+  isCredentialApproval,
+  isHighRiskApproval,
+  type ApprovalDetail,
+} from '../../services/api/approvalsApi';
 
 interface DirectWorkLogGroupProps {
   tools: ToolCallStep[];
@@ -1537,9 +1543,12 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
     resolveBlockerTask: s.resolveBlockerTask,
     confirmRouterDispatch: s.confirmRouterDispatch,
   }));
-  const { approvals, handleApprovalAction } = useInboxStore((s) => ({
+  const { approvals, handleApprovalAction, inboxItems, refreshInbox, unblockTask } = useInboxStore((s) => ({
     approvals: s.approvals,
     handleApprovalAction: s.handleApprovalAction,
+    inboxItems: s.inboxItems,
+    refreshInbox: s.refreshInbox,
+    unblockTask: s.unblockTask,
   }));
   const navigateToEntity = useUiStore((s) => s.navigateToEntity);
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
@@ -1549,6 +1558,12 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
   }));
 
   const [changesPreviewOpen, setChangesPreviewOpen] = useState(false);
+  const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isRealDataMode) return;
+    void refreshInbox();
+  }, [isRealDataMode, refreshInbox, approvals, tasks]);
 
   const linkedTasks = (goal.goalTaskIds || [])
     .map((tid) => tasks.find((t) => t.id === tid))
@@ -1730,65 +1745,150 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
             </div>
           ) : (
             <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)] overflow-hidden">
-              {pendingDecisionApprovals.map((app) => (
-                <div
-                  key={app.id}
-                  className="px-4 py-3 flex items-center justify-between gap-4 hover:bg-[var(--color-surface-hover)]/50 transition-colors"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-medium text-[var(--color-text)] truncate">
-                        {app.title}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--color-warning-bg)] text-[var(--color-warning)] text-[11px] font-medium shrink-0">
-                        {app.type}
-                      </span>
-                    </div>
-                    <div className="text-[12px] text-[var(--color-text-secondary)] truncate mt-0.5">
-                      {app.actionSummary} · 发起执行者：{app.requester}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleApprovalAction(app.id, '已拒绝')}
-                      className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-danger)] cursor-pointer"
-                    >
-                      拒绝
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleApprovalAction(app.id, '已批准')}
-                      className="h-7 px-3 rounded-[7px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[12px] font-medium cursor-pointer"
-                    >
-                      批准
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {blockedGoalTasks.map((t) => (
-                <div
-                  key={t.id}
-                  className="px-4 py-3 flex items-center justify-between gap-4 hover:bg-[var(--color-surface-hover)]/50 transition-colors"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-medium text-[var(--color-text)] truncate">
-                      {t.number} {t.title}
-                    </div>
-                    <div className="text-[12px] text-[var(--color-text-secondary)] truncate mt-0.5">
-                      已阻塞 · 执行者：{t.ownerName} · {t.notes || t.description}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => resolveBlockerTask(t.id)}
-                    className="h-7 px-3 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] cursor-pointer shrink-0"
+              {pendingDecisionApprovals.map((app) => {
+                const detail = app as ApprovalDetail;
+                const highRisk = isHighRiskApproval(detail);
+                const credential = isCredentialApproval(detail);
+                const commandText = approvalCommandText(detail);
+                const needsReview = isRealDataMode && highRisk;
+                const expanded = expandedApprovalId === app.id;
+                return (
+                  <div
+                    key={app.id}
+                    className="px-4 py-3 space-y-2 hover:bg-[var(--color-surface-hover)]/50 transition-colors"
                   >
-                    解除阻塞
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[13px] font-medium text-[var(--color-text)] truncate">
+                            {app.title}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--color-warning-bg)] text-[var(--color-warning)] text-[11px] font-medium shrink-0">
+                            {credential ? '凭据审批' : app.type}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-[var(--color-text-secondary)] truncate mt-0.5">
+                          {app.actionSummary} · 发起执行者：{app.requester}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {needsReview && (
+                          <button
+                            type="button"
+                            data-testid={`goal-approval-command-toggle-${app.id}`}
+                            onClick={() =>
+                              setExpandedApprovalId((current) =>
+                                current === app.id ? null : app.id
+                              )
+                            }
+                            className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text-secondary)] cursor-pointer"
+                          >
+                            {expanded ? '收起原文' : '展开命令原文'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`goal-approval-reject-${app.id}`}
+                          onClick={() => handleApprovalAction(app.id, '已拒绝')}
+                          className="h-7 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-danger)] cursor-pointer"
+                        >
+                          拒绝
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`goal-approval-approve-${app.id}`}
+                          onClick={() => handleApprovalAction(app.id, '已批准')}
+                          disabled={needsReview && !expanded}
+                          title={needsReview && !expanded ? '请先展开并核对命令原文' : undefined}
+                          className={`h-7 px-3 rounded-[7px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12px] font-medium ${
+                            needsReview && !expanded
+                              ? 'opacity-45 cursor-not-allowed'
+                              : 'hover:opacity-90 cursor-pointer'
+                          }`}
+                        >
+                          批准
+                        </button>
+                      </div>
+                    </div>
+                    {needsReview && expanded && (
+                      <pre
+                        data-testid={`goal-approval-command-${app.id}`}
+                        className="p-2.5 rounded-[8px] bg-[var(--color-bg)] border border-[var(--color-border)] text-[12px] leading-relaxed text-[var(--color-text)] whitespace-pre-wrap break-all font-mono"
+                      >
+                        {commandText}
+                      </pre>
+                    )}
+                    {credential && (
+                      <div
+                        data-testid={`goal-approval-credential-note-${app.id}`}
+                        className="px-3 py-2 rounded-[8px] bg-[var(--color-warning-bg)] text-[12px] text-[var(--color-warning)] leading-relaxed"
+                      >
+                        凭据类审批：批准后本次任务可读取所需凭据。请确认凭据用途与最小权限范围，凭据原文不会在本页展示。
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {blockedGoalTasks.map((t) => {
+                const inboxItem = isRealDataMode
+                  ? inboxItems.find(
+                      (item) => item.kind === 'blocked_task' && item.id === t.id
+                    )
+                  : undefined;
+                const canQuickUnblock = !isRealDataMode || inboxItem?.canUnblock === true;
+                return (
+                  <div
+                    key={t.id}
+                    className="px-4 py-3 space-y-2 hover:bg-[var(--color-surface-hover)]/50 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-[var(--color-text)] truncate">
+                          {t.number} {t.title}
+                        </div>
+                        <div className="text-[12px] text-[var(--color-text-secondary)] truncate mt-0.5">
+                          已阻塞 · 执行者：{t.ownerName} · {t.notes || t.description}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`goal-task-unblock-${t.id}`}
+                        onClick={() => {
+                          if (isRealDataMode) {
+                            void unblockTask(t.id, '主理人于目标视图申请解除阻塞');
+                            return;
+                          }
+                          resolveBlockerTask(t.id);
+                        }}
+                        className="h-7 px-3 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] cursor-pointer shrink-0"
+                      >
+                        {!isRealDataMode
+                          ? '解除阻塞'
+                          : canQuickUnblock
+                          ? '解除阻塞'
+                          : '申请解除（需审批）'}
+                      </button>
+                    </div>
+                    {inboxItem?.blockKind === 'credential' && (
+                      <div
+                        data-testid={`goal-credential-block-note-${t.id}`}
+                        className="px-3 py-2 rounded-[8px] bg-[var(--color-warning-bg)] text-[12px] text-[var(--color-warning)] leading-relaxed"
+                      >
+                        凭据类阻塞不能一键解除：提交后会生成独立凭据审批单，批准后才恢复任务。
+                      </div>
+                    )}
+                    {inboxItem?.gateMessage && (
+                      <div
+                        data-testid={`goal-gate-message-${t.id}`}
+                        className="px-3 py-2 rounded-[8px] bg-[var(--color-warning-bg)] text-[12px] text-[var(--color-warning)] leading-relaxed"
+                      >
+                        {inboxItem.gateMessage}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

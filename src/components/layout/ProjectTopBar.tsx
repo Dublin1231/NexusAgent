@@ -30,6 +30,10 @@ import { buildInboxSummary, selectPendingDecisionItems } from '../../utils/soloC
 import { getBudgetState } from '../../utils/workbenchHelpers';
 import { budgetApi, type BudgetStatusDto } from '../../services/api/budgetApi';
 import type { RealApiError } from '../../services/api/http';
+import {
+  isHighRiskApproval,
+  type ApprovalDetail,
+} from '../../services/api/approvalsApi';
 import { sseClient } from '../../services/sseClient';
 
 const MODULE_TITLES: Record<ModuleId, string> = {
@@ -54,6 +58,21 @@ export interface ProjectTopBarProps {
   onToggleRightPanel?: () => void;
 }
 
+interface TopDecisionRow {
+  key: string;
+  categoryKey: string;
+  categoryLabel: string;
+  title: string;
+  subtitle: string;
+  requesterOrOwner: string;
+  badgeText: string;
+  approval?: ApprovalDetail;
+  canQuickDecide: boolean;
+  highRisk: boolean;
+  targetModule: ModuleId;
+  targetId: string;
+}
+
 export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
   title,
   leftSlot,
@@ -65,16 +84,24 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
 }) => {
   const {
     approvals,
+    setActiveApprovalId,
     handleApprovalAction,
     notifications,
     markAllNotificationsRead,
     handleNotificationClick,
+    inboxItems,
+    refreshInbox,
+    refreshNotifications,
   } = useInboxStore((s) => ({
     approvals: s.approvals,
+    setActiveApprovalId: s.setActiveApprovalId,
     handleApprovalAction: s.handleApprovalAction,
     notifications: s.notifications,
     markAllNotificationsRead: s.markAllNotificationsRead,
     handleNotificationClick: s.handleNotificationClick,
+    inboxItems: s.inboxItems,
+    refreshInbox: s.refreshInbox,
+    refreshNotifications: s.refreshNotifications,
   }));
   const { runs, workflows } = useRunsStore((s) => ({
     runs: s.runs,
@@ -153,6 +180,17 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
     return () => window.clearInterval(timer);
   }, [isRealDataMode]);
 
+  useEffect(() => {
+    if (!isRealDataMode) return;
+    void refreshInbox();
+    void refreshNotifications();
+  }, [isRealDataMode, refreshInbox, refreshNotifications]);
+
+  useEffect(() => {
+    if (!isRealDataMode) return;
+    void refreshInbox();
+  }, [isRealDataMode, refreshInbox, approvals, runs, tasks, workflows, evidenceFiles]);
+
   const inboxSummary = buildInboxSummary({
     approvals,
     runs,
@@ -160,7 +198,61 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
     workflows,
     evidenceFiles,
   });
-  const pendingDecisions = inboxSummary.totalActionableCount;
+  const pendingDecisions = isRealDataMode ? inboxItems.length : inboxSummary.totalActionableCount;
+  const decisionRows: TopDecisionRow[] = isRealDataMode
+    ? inboxItems.map((item) => {
+        const approval = item.approvalId
+          ? (approvals.find((a) => a.id === item.approvalId) as ApprovalDetail | undefined)
+          : undefined;
+        const highRisk =
+          item.riskLevel === 'high' || (approval ? isHighRiskApproval(approval) : false);
+        return {
+          key: item.key,
+          categoryKey: item.category,
+          categoryLabel:
+            item.kind === 'approval'
+              ? highRisk
+                ? '高风险审批'
+                : '待审批'
+              : item.kind === 'run_intervention'
+              ? '待人工干预'
+              : item.kind === 'run_resume'
+              ? '被中断的运行'
+              : item.kind === 'blocked_task'
+              ? item.blockKind === 'dependency'
+                ? '依赖阻塞'
+                : '阻塞需审批'
+              : '存证待归档',
+          title: item.title,
+          subtitle: item.gateMessage || item.subtitle,
+          requesterOrOwner: item.requester,
+          badgeText:
+            item.kind === 'approval' ? (highRisk ? '高风险' : '普通') : item.blockKind ?? item.status,
+          approval,
+          canQuickDecide:
+            item.kind === 'approval' &&
+            item.canQuickDecide &&
+            !highRisk &&
+            Boolean(approval),
+          highRisk,
+          targetModule: item.targetModule,
+          targetId: item.targetId,
+        };
+      })
+    : selectPendingDecisionItems(inboxSummary).map((item) => ({
+        key: item.key,
+        categoryKey: item.category,
+        categoryLabel: item.categoryLabel,
+        title: item.title,
+        subtitle: item.subtitle,
+        requesterOrOwner: item.requesterOrOwner,
+        badgeText: item.badgeText,
+        approval: item.approval as ApprovalDetail | undefined,
+        canQuickDecide: Boolean(item.approval),
+        highRisk: false,
+        targetModule: item.targetModule,
+        targetId: item.targetId,
+      }));
   const unreadNotifs = notifications.filter((n) => n.unread).length;
   const budgetState = getBudgetState(dailyUsedRmb, dailyBudgetRmb);
   const effectiveBudgetLevel = budgetDetails?.level ?? budgetLevel;
@@ -432,7 +524,11 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
           <div className="relative" ref={decisionRef}>
             <button
               type="button"
-              onClick={() => setDecisionPopoverOpen((o) => !o)}
+              onClick={() => {
+                const next = !decisionPopoverOpen;
+                setDecisionPopoverOpen(next);
+                if (next && isRealDataMode) void refreshInbox();
+              }}
               data-testid="topbar-decisions-btn"
               className={`h-7 px-2.5 rounded-[7px] text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                 pendingDecisions > 0
@@ -445,127 +541,148 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
               <span className="font-mono font-semibold">{pendingDecisions}</span>
             </button>
 
-            {decisionPopoverOpen && (() => {
-              const decisionItems = selectPendingDecisionItems(inboxSummary);
-              return (
-                <div
-                  data-testid="decisions-popover"
-                  className="absolute right-0 top-full mt-1.5 w-[356px] max-w-[90vw] rounded-[12px] bg-[var(--color-surface-elevated)] border border-[var(--color-border)] shadow-xl z-50 overflow-hidden whitespace-normal"
-                >
-                  <div className="px-3.5 py-2.5 border-b border-[var(--color-border)] flex items-center justify-between">
-                    <span
-                      data-testid="decisions-popover-title"
-                      className="text-[12.5px] font-semibold text-[var(--color-text)]"
-                    >
-                      待我决策事项 ({decisionItems.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDecisionPopoverOpen(false);
-                        setActiveModule('inbox');
-                      }}
-                      className="text-[11.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] flex items-center gap-0.5 cursor-pointer"
-                    >
-                      <span>打开全部收件箱</span>
-                      <ArrowUpRight className="w-3 h-3" />
-                    </button>
-                  </div>
-
-                  <div className="max-h-[480px] overflow-y-auto divide-y divide-[var(--color-border)]">
-                    {decisionItems.map((item) => {
-                      if (item.category === 'approval' && item.approval) {
-                        const app = item.approval;
-                        return (
-                          <div
-                            key={item.key}
-                            data-testid="decisions-popover-item"
-                            data-decision-category={item.category}
-                            className="p-3 space-y-2 hover:bg-[var(--color-surface-hover)]/60"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="text-[12.5px] font-medium text-[var(--color-text)] truncate">
-                                  {item.title}
-                                </div>
-                                <div className="text-[11.5px] text-[var(--color-text-secondary)] line-clamp-1 mt-0.5">
-                                  {item.subtitle}
-                                </div>
-                              </div>
-                              <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--color-warning-bg)] text-[var(--color-warning)] shrink-0 whitespace-nowrap">
-                                {item.badgeText}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleApprovalAction(app.id, '已拒绝')}
-                                className="h-6 px-2 rounded-[5px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[11px] text-[var(--color-danger)] flex items-center gap-1 cursor-pointer"
-                              >
-                                <X className="w-3 h-3" />
-                                <span>拒绝</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleApprovalAction(app.id, '已批准')}
-                                className="h-6 px-2.5 rounded-[5px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
-                              >
-                                <Check className="w-3 h-3" />
-                                <span>批准</span>
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          data-testid="decisions-popover-item"
-                          data-decision-category={item.category}
-                          onClick={() => {
-                            setDecisionPopoverOpen(false);
-                            navigateToEntity(item.targetModule, item.targetId);
-                          }}
-                          className="w-full p-3 text-left hover:bg-[var(--color-surface-hover)] flex items-center justify-between gap-2 cursor-pointer"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] shrink-0 whitespace-nowrap">
-                                {item.categoryLabel}
-                              </span>
-                              <span className="text-[12.5px] font-medium text-[var(--color-text)] truncate">
-                                {item.title}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-[var(--color-text-secondary)] truncate mt-0.5">
-                              {item.requesterOrOwner} · {item.subtitle}
-                            </div>
-                          </div>
-                          <ChevronRight className="w-3.5 h-3.5 text-[var(--color-text-muted)] shrink-0" />
-                        </button>
-                      );
-                    })}
-
-                    {decisionItems.length === 0 && (
-                      <div className="p-6 text-center text-[12px] text-[var(--color-text-secondary)]">
-                        当前没有待处理审批或阻塞项
-                      </div>
-                    )}
-                  </div>
+            {decisionPopoverOpen && (
+              <div
+                data-testid="decisions-popover"
+                className="absolute right-0 top-full mt-1.5 w-[356px] max-w-[90vw] rounded-[12px] bg-[var(--color-surface-elevated)] border border-[var(--color-border)] shadow-xl z-50 overflow-hidden whitespace-normal"
+              >
+                <div className="px-3.5 py-2.5 border-b border-[var(--color-border)] flex items-center justify-between">
+                  <span
+                    data-testid="decisions-popover-title"
+                    className="text-[12.5px] font-semibold text-[var(--color-text)]"
+                  >
+                    待我决策事项 ({decisionRows.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDecisionPopoverOpen(false);
+                      setActiveModule('inbox');
+                    }}
+                    className="text-[11.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <span>打开全部收件箱</span>
+                    <ArrowUpRight className="w-3 h-3" />
+                  </button>
                 </div>
-              );
-            })()}
+
+                <div className="max-h-[480px] overflow-y-auto divide-y divide-[var(--color-border)]">
+                  {decisionRows.map((row) => {
+                    if (row.approval) {
+                      return (
+                        <div
+                          key={row.key}
+                          data-testid="decisions-popover-item"
+                          data-decision-category={row.categoryKey}
+                          className="p-3 space-y-2 hover:bg-[var(--color-surface-hover)]/60"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-medium text-[var(--color-text)] truncate">
+                                {row.title}
+                              </div>
+                              <div className="text-[11.5px] text-[var(--color-text-secondary)] line-clamp-1 mt-0.5">
+                                {row.subtitle}
+                              </div>
+                            </div>
+                            <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--color-warning-bg)] text-[var(--color-warning)] shrink-0 whitespace-nowrap">
+                              {row.badgeText}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-end gap-1.5">
+                            {row.canQuickDecide ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApprovalAction(row.approval!.id, '已拒绝')}
+                                  className="h-6 px-2 rounded-[5px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[11px] text-[var(--color-danger)] flex items-center gap-1 cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                  <span>拒绝</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApprovalAction(row.approval!.id, '已批准')}
+                                  className="h-6 px-2.5 rounded-[5px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>批准</span>
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveApprovalId(row.approval!.id);
+                                  setDecisionPopoverOpen(false);
+                                  setActiveModule('inbox');
+                                }}
+                                className="h-6 px-2.5 rounded-[5px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[11px] font-medium text-[var(--color-text)] flex items-center gap-1 cursor-pointer"
+                              >
+                                <span>查看详情</span>
+                                <ChevronRight className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <button
+                        key={row.key}
+                        type="button"
+                        data-testid="decisions-popover-item"
+                        data-decision-category={row.categoryKey}
+                        onClick={() => {
+                          setDecisionPopoverOpen(false);
+                          if (row.targetModule === 'inbox') {
+                            setActiveApprovalId(row.targetId);
+                          }
+                          navigateToEntity(row.targetModule, row.targetId);
+                        }}
+                        className="w-full p-3 text-left hover:bg-[var(--color-surface-hover)] flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)] shrink-0 whitespace-nowrap">
+                              {row.categoryLabel}
+                            </span>
+                            <span className="text-[12.5px] font-medium text-[var(--color-text)] truncate">
+                              {row.title}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[var(--color-text-secondary)] truncate mt-0.5">
+                            {row.requesterOrOwner} · {row.subtitle}
+                          </div>
+                        </div>
+                        <ChevronRight className="w-3.5 h-3.5 text-[var(--color-text-muted)] shrink-0" />
+                      </button>
+                    );
+                  })}
+
+                  {decisionRows.length === 0 && (
+                    <div className="p-6 text-center text-[12px] text-[var(--color-text-secondary)]">
+                      当前没有待处理审批或阻塞项
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Notification Bell Popover */}
           <div className="relative" ref={notifRef}>
             <button
               type="button"
-              onClick={() => setNotifPopoverOpen((o) => !o)}
+              onClick={() => {
+                const next = !notifPopoverOpen;
+                setNotifPopoverOpen(next);
+                if (next && isRealDataMode) void refreshNotifications();
+              }}
               title="通知"
               aria-label="通知"
+              data-testid="topbar-notifications-btn"
               className="relative h-8 w-8 rounded-[8px] hover:bg-[var(--color-surface-hover)] flex items-center justify-center text-[var(--color-text-secondary)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
             >
               <Bell className="w-4 h-4" />
@@ -575,12 +692,16 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
             </button>
 
             {notifPopoverOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-[310px] max-w-[90vw] rounded-[12px] bg-[var(--color-surface-elevated)] border border-[var(--color-border)] shadow-xl z-50 overflow-hidden whitespace-normal">
+              <div
+                data-testid="notifications-popover"
+                className="absolute right-0 top-full mt-1.5 w-[310px] max-w-[90vw] rounded-[12px] bg-[var(--color-surface-elevated)] border border-[var(--color-border)] shadow-xl z-50 overflow-hidden whitespace-normal"
+              >
                 <div className="px-3.5 py-2.5 border-b border-[var(--color-border)] flex items-center justify-between">
                   <span className="text-[12.5px] font-semibold text-[var(--color-text)]">通知中心</span>
                   <button
                     type="button"
-                    onClick={markAllNotificationsRead}
+                    data-testid="notifications-read-all"
+                    onClick={() => markAllNotificationsRead()}
                     className="text-[11px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer"
                   >
                     全部已读
@@ -591,6 +712,7 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
                     <button
                       key={n.id}
                       type="button"
+                      data-testid="notification-item"
                       onClick={() => {
                         setNotifPopoverOpen(false);
                         handleNotificationClick(n);
@@ -610,6 +732,11 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
                       </div>
                     </button>
                   ))}
+                  {notifications.length === 0 && (
+                    <div className="p-6 text-center text-[12px] text-[var(--color-text-secondary)]">
+                      暂无通知
+                    </div>
+                  )}
                 </div>
               </div>
             )}

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Inbox,
   ShieldAlert,
@@ -21,11 +21,19 @@ import {
   useGoalsStore,
   useInboxStore,
   useRunsStore,
+  useSettingsStore,
   useUiStore,
 } from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { buildInboxSummary, selectPendingDecisionItems } from '../../utils/soloCompanyHelpers';
 import type { ApprovalItem } from '../../types/platform';
+import {
+  approvalCommandText,
+  isCredentialApproval,
+  isHighRiskApproval,
+  type ApprovalDetail,
+} from '../../services/api/approvalsApi';
+import type { InboxItem } from '../../services/api/inboxApi';
 
 type InboxFilterTab = 'all' | 'approval' | 'run' | 'task' | 'draft';
 
@@ -44,13 +52,31 @@ interface UnifiedDecisionItem {
   requesterOrOwner: string;
   timestamp: string;
   badgeText: string;
+  riskLevel?: 'high' | 'normal';
+  canUnblock?: boolean;
+  gateCode?: number | null;
+  gateMessage?: string | null;
+  blockKind?: InboxItem['blockKind'];
+  sourceKind?: InboxItem['kind'];
 }
 
 export const InboxModule: React.FC = () => {
-  const { approvals, handleApprovalAction, resubmitApproval } = useInboxStore((s) => ({
+  const {
+    approvals,
+    activeApprovalId,
+    handleApprovalAction,
+    resubmitApproval,
+    inboxItems,
+    refreshInbox,
+    unblockTask,
+  } = useInboxStore((s) => ({
     approvals: s.approvals,
+    activeApprovalId: s.activeApprovalId,
     handleApprovalAction: s.handleApprovalAction,
     resubmitApproval: s.resubmitApproval,
+    inboxItems: s.inboxItems,
+    refreshInbox: s.refreshInbox,
+    unblockTask: s.unblockTask,
   }));
   const { runs, togglePauseRun, sendRunInstruction, terminateRun, workflows, publishWorkflow } =
     useRunsStore((s) => ({
@@ -79,10 +105,12 @@ export const InboxModule: React.FC = () => {
     setActiveModule: s.setActiveModule,
     currentUser: s.currentUser,
   }));
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
 
   const [filterTab, setFilterTab] = useState<InboxFilterTab>('all');
   const [selectedUid, setSelectedUid] = useState<string>('');
   const [steerInput, setSteerInput] = useState<string>('切换备用 API 密钥并跳过非核心E2E回归，优先完成主链路交付');
+  const [expandedCommandApprovalId, setExpandedCommandApprovalId] = useState<string | null>(null);
 
   const summary = useMemo(
     () =>
@@ -96,7 +124,7 @@ export const InboxModule: React.FC = () => {
     [approvals, runs, tasks, workflows, evidenceFiles]
   );
 
-  const allItems: UnifiedDecisionItem[] = useMemo(() => {
+  const demoItems: UnifiedDecisionItem[] = useMemo(() => {
     return selectPendingDecisionItems(summary).map((item) => ({
       uid:
         item.category === 'workflow'
@@ -121,6 +149,69 @@ export const InboxModule: React.FC = () => {
     }));
   }, [summary]);
 
+  const realItems: UnifiedDecisionItem[] = useMemo(
+    () =>
+      inboxItems.map((item) => ({
+        uid: item.key,
+        rawId: item.id,
+        category:
+          item.category === 'evidence'
+            ? ('draft_evidence' as const)
+            : item.category === 'run'
+            ? ('run' as const)
+            : item.category === 'task'
+            ? ('task' as const)
+            : ('approval' as const),
+        categoryLabel:
+          item.kind === 'approval'
+            ? item.riskLevel === 'high'
+              ? '高风险审批'
+              : '待审批'
+            : item.kind === 'run_intervention'
+            ? '待人工干预运行'
+            : item.kind === 'run_resume'
+            ? '被中断的运行'
+            : item.kind === 'blocked_task'
+            ? item.blockKind === 'dependency'
+              ? '依赖阻塞'
+              : '阻塞需审批'
+            : '存证待归档',
+        urgency: item.urgent || item.riskLevel === 'high' ? ('high' as const) : ('medium' as const),
+        title: item.title,
+        subtitle: item.subtitle,
+        requesterOrOwner: item.requester,
+        timestamp: item.waitText,
+        badgeText:
+          item.kind === 'approval'
+            ? item.riskLevel === 'high'
+              ? '高风险'
+              : '普通'
+            : item.blockKind ?? item.status,
+        riskLevel: item.riskLevel,
+        canUnblock: item.canUnblock,
+        gateCode: item.gateCode,
+        gateMessage: item.gateMessage,
+        blockKind: item.blockKind,
+        sourceKind: item.kind,
+      })),
+    [inboxItems]
+  );
+
+  const allItems = isRealDataMode ? realItems : demoItems;
+
+  useEffect(() => {
+    if (!isRealDataMode) return;
+    void refreshInbox();
+  }, [isRealDataMode, refreshInbox, approvals, runs, tasks, workflows, evidenceFiles]);
+
+  useEffect(() => {
+    if (!isRealDataMode || !activeApprovalId) return;
+    const match = allItems.find(
+      (item) => item.category === 'approval' && item.rawId === activeApprovalId
+    );
+    if (match) setSelectedUid(match.uid);
+  }, [activeApprovalId, allItems, isRealDataMode]);
+
   const returnedApprovals = useMemo(
     () => approvals.filter((a) => a.status === '已驳回' && !isRunBoundApproval(a)),
     [approvals]
@@ -143,6 +234,24 @@ export const InboxModule: React.FC = () => {
     activeItem?.category === 'approval'
       ? approvals.find((a) => a.id === activeItem.rawId)
       : undefined;
+  const selectedApprovalDetail = selectedApproval as ApprovalDetail | undefined;
+  const selectedApprovalIsHighRisk = selectedApprovalDetail
+    ? isHighRiskApproval(selectedApprovalDetail)
+    : false;
+  const selectedApprovalIsCredential = selectedApprovalDetail
+    ? isCredentialApproval(selectedApprovalDetail)
+    : false;
+  const selectedCommandText = selectedApprovalDetail
+    ? approvalCommandText(selectedApprovalDetail)
+    : '';
+  const commandReviewRequired = isRealDataMode && selectedApprovalIsHighRisk;
+  const commandExpanded =
+    Boolean(selectedApproval) && expandedCommandApprovalId === selectedApproval?.id;
+
+  useEffect(() => {
+    setExpandedCommandApprovalId(null);
+  }, [selectedApproval?.id]);
+
   // runId 由 fix/approval-resubmit-guard 引入；演示数据与后端合并前均可能没有该字段
   const selectedIsRunBoundApproval = isRunBoundApproval(selectedApproval);
   const selectedRun =
@@ -161,6 +270,36 @@ export const InboxModule: React.FC = () => {
     activeItem?.category === 'draft_evidence'
       ? evidenceFiles.find((e) => e.id === activeItem.rawId)
       : undefined;
+
+  const selectedTaskInboxItem =
+    isRealDataMode && selectedTask
+      ? inboxItems.find((item) => item.kind === 'blocked_task' && item.id === selectedTask.id)
+      : undefined;
+  const selectedRunInboxItem =
+    isRealDataMode && selectedRun
+      ? inboxItems.find(
+          (item) =>
+            (item.kind === 'run_intervention' || item.kind === 'run_resume') &&
+            item.id === selectedRun.id
+        )
+      : undefined;
+  const taskQuickUnblock = !isRealDataMode || selectedTaskInboxItem?.canUnblock === true;
+
+  const approvalCount = isRealDataMode
+    ? allItems.filter((item) => item.category === 'approval').length
+    : summary.pendingApprovals.length;
+  const runCount = isRealDataMode
+    ? allItems.filter((item) => item.category === 'run').length
+    : summary.interventionRuns.length;
+  const blockedCount = isRealDataMode
+    ? allItems.filter((item) => item.category === 'task').length
+    : summary.blockedTasks.length;
+  const draftCount = isRealDataMode
+    ? allItems.filter(
+        (item) => item.category === 'draft_workflow' || item.category === 'draft_evidence'
+      ).length
+    : summary.draftWorkflows.length + summary.pendingEvidence.length;
+  const totalActionableCount = isRealDataMode ? inboxItems.length : summary.totalActionableCount;
 
   return (
     <PageShell
@@ -189,7 +328,7 @@ export const InboxModule: React.FC = () => {
                   今天需要我决策什么
                 </h2>
                 <span className="px-2 py-0.5 rounded-full bg-[var(--color-warning-bg)] text-[var(--color-warning)] text-[11.5px] font-semibold tabular-nums">
-                  {summary.totalActionableCount} 项待拍板
+                  {totalActionableCount} 项待拍板
                 </span>
                 {currentUser.teamTemplateName && (
                   <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] bg-[var(--color-panel)] text-[11.5px] text-[var(--color-text-secondary)] border border-[var(--color-border)]">
@@ -209,7 +348,7 @@ export const InboxModule: React.FC = () => {
                 <ShieldAlert className="w-3.5 h-3.5 text-[var(--color-warning)]" />
                 <span className="text-[var(--color-text-secondary)]">审批</span>
                 <span className="font-semibold text-[var(--color-text)] tabular-nums">
-                  {summary.pendingApprovals.length}
+                  {approvalCount}
                 </span>
               </div>
               <span className="text-[var(--color-border-strong)]">|</span>
@@ -217,7 +356,7 @@ export const InboxModule: React.FC = () => {
                 <PlayCircle className="w-3.5 h-3.5 text-amber-500" />
                 <span className="text-[var(--color-text-secondary)]">干预</span>
                 <span className="font-semibold text-[var(--color-text)] tabular-nums">
-                  {summary.interventionRuns.length}
+                  {runCount}
                 </span>
               </div>
               <span className="text-[var(--color-border-strong)]">|</span>
@@ -225,7 +364,7 @@ export const InboxModule: React.FC = () => {
                 <AlertTriangle className="w-3.5 h-3.5 text-[var(--color-danger)]" />
                 <span className="text-[var(--color-text-secondary)]">阻塞</span>
                 <span className="font-semibold text-[var(--color-text)] tabular-nums">
-                  {summary.blockedTasks.length}
+                  {blockedCount}
                 </span>
               </div>
               <span className="text-[var(--color-border-strong)]">|</span>
@@ -252,22 +391,22 @@ export const InboxModule: React.FC = () => {
                     {
                       id: 'approval' as const,
                       label: '审批',
-                      count: summary.pendingApprovals.length,
+                      count: approvalCount,
                     },
                     {
                       id: 'run' as const,
                       label: '干预',
-                      count: summary.interventionRuns.length,
+                      count: runCount,
                     },
                     {
                       id: 'task' as const,
                       label: '阻塞',
-                      count: summary.blockedTasks.length,
+                      count: blockedCount,
                     },
                     {
                       id: 'draft' as const,
                       label: '草稿',
-                      count: summary.draftWorkflows.length + summary.pendingEvidence.length,
+                      count: draftCount,
                     },
                   ].map((tab) => {
                     const active = filterTab === tab.id;
@@ -416,7 +555,8 @@ export const InboxModule: React.FC = () => {
                     <div>
                       <div className="flex items-center gap-2 mb-2">
                         <span className="px-2.5 py-0.5 rounded-[6px] bg-[var(--color-warning-bg)] text-[var(--color-warning)] text-[12px] font-semibold">
-                          高危操作待审批 · {selectedApproval.type}
+                          {selectedApprovalIsCredential ? '凭据访问审批' : '高危操作待审批'} ·{' '}
+                          {selectedApproval.type}
                         </span>
                         <span className="text-[12px] text-[var(--color-text-secondary)] font-mono">
                           发起执行者：{selectedApproval.requester}
@@ -461,13 +601,77 @@ export const InboxModule: React.FC = () => {
                         type="button"
                         data-testid="approval-approve-btn"
                         onClick={() => handleApprovalAction(selectedApproval.id, '已批准')}
-                        className="h-9 px-5 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
+                        disabled={commandReviewRequired && !commandExpanded}
+                        title={
+                          commandReviewRequired && !commandExpanded
+                            ? '请先展开并核对命令原文'
+                            : undefined
+                        }
+                        className={`h-9 px-5 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[13px] font-medium flex items-center gap-1.5 ${
+                          commandReviewRequired && !commandExpanded
+                            ? 'opacity-45 cursor-not-allowed'
+                            : 'hover:opacity-90 cursor-pointer'
+                        }`}
                       >
                         <CheckCircle2 className="w-4 h-4" />
                         <span>批准放行</span>
                       </button>
                     </div>
                   </div>
+
+                  {isRealDataMode && selectedApprovalIsHighRisk && (
+                    <div
+                      data-testid="approval-command-section"
+                      className="p-4 rounded-[12px] bg-[var(--color-panel)] shadow-[inset_0_0_0_1px_var(--color-border)] space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <div className="text-[13px] font-semibold text-[var(--color-text)]">
+                            命令原文与操作摘要
+                          </div>
+                          <div className="text-[12px] text-[var(--color-text-secondary)] mt-0.5">
+                            高风险审批需先展开原文核对，批准按钮随后才可用
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="approval-command-toggle"
+                          onClick={() =>
+                            setExpandedCommandApprovalId((current) =>
+                              current === selectedApproval.id ? null : selectedApproval.id
+                            )
+                          }
+                          className="h-7 px-2.5 shrink-0 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] cursor-pointer"
+                        >
+                          {commandExpanded ? '收起原文' : '展开命令原文'}
+                        </button>
+                      </div>
+                      {commandExpanded && (
+                        <pre
+                          data-testid="approval-command-text"
+                          className="p-3 rounded-[8px] bg-[var(--color-bg)] border border-[var(--color-border)] text-[12px] leading-relaxed text-[var(--color-text)] whitespace-pre-wrap break-all font-mono"
+                        >
+                          {selectedCommandText}
+                        </pre>
+                      )}
+                      {commandReviewRequired && !commandExpanded && (
+                        <div
+                          data-testid="approval-command-gate"
+                          className="text-[12px] text-[var(--color-warning)]"
+                        >
+                          请先展开命令原文并核对后再批准
+                        </div>
+                      )}
+                      {selectedApprovalIsCredential && (
+                        <div
+                          data-testid="approval-credential-note"
+                          className="px-3 py-2 rounded-[8px] bg-[var(--color-warning-bg)] text-[12px] text-[var(--color-warning)] leading-relaxed"
+                        >
+                          凭据类审批：批准后本次任务可读取所需凭据。请确认凭据用途与最小权限范围，凭据原文不会在本页展示。
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="p-4 rounded-[12px] bg-[var(--color-panel)] shadow-[inset_0_0_0_1px_var(--color-border)] space-y-2.5">
@@ -518,7 +722,10 @@ export const InboxModule: React.FC = () => {
                     <div>
                       <div className="flex items-center gap-2 mb-2">
                         <span className="px-2.5 py-0.5 rounded-[6px] bg-[var(--color-warning-bg)] text-[var(--color-warning)] text-[12px] font-semibold">
-                          运行等待人工干预 · {selectedRun.status}
+                          {selectedRunInboxItem?.kind === 'run_resume'
+                            ? '被中断的运行'
+                            : '运行等待人工干预'}{' '}
+                          · {selectedRun.status}
                         </span>
                         <span className="text-[12px] text-[var(--color-text-secondary)]">
                           执行者：{selectedRun.agentName} · 模型 {selectedRun.model}
@@ -533,23 +740,55 @@ export const InboxModule: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => terminateRun(selectedRun.id, '主理人在收件箱主动终止')}
-                        className="h-9 px-3.5 rounded-[8px] shadow-[inset_0_0_0_1px_var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-danger)] text-[13px] font-medium cursor-pointer"
-                      >
-                        终止运行
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => togglePauseRun(selectedRun.id)}
-                        className="h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <PlayCircle className="w-4 h-4" />
-                        <span>授权继续运行</span>
-                      </button>
+                      {selectedRunInboxItem?.kind === 'run_resume' ? (
+                        <button
+                          type="button"
+                          disabled
+                          data-testid="run-resume-btn"
+                          title="原生续接接口尚未接入（BE-508b）"
+                          className="h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] opacity-45 cursor-not-allowed text-[13px] font-medium flex items-center gap-1.5"
+                        >
+                          <PlayCircle className="w-4 h-4" />
+                          <span>继续运行（待接入）</span>
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => terminateRun(selectedRun.id, '主理人在收件箱主动终止')}
+                            className="h-9 px-3.5 rounded-[8px] shadow-[inset_0_0_0_1px_var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-danger)] text-[13px] font-medium cursor-pointer"
+                          >
+                            终止运行
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => togglePauseRun(selectedRun.id)}
+                            className="h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <PlayCircle className="w-4 h-4" />
+                            <span>授权继续运行</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
+
+                  {isRealDataMode && selectedRunInboxItem?.gateMessage && (
+                    <div
+                      data-testid="inbox-gate-message"
+                      className="px-4 py-3 rounded-[10px] bg-[var(--color-warning-bg)] text-[12.5px] text-[var(--color-warning)] leading-relaxed"
+                    >
+                      {selectedRunInboxItem.gateMessage}
+                    </div>
+                  )}
+                  {isRealDataMode && selectedRunInboxItem?.kind === 'run_resume' && (
+                    <div
+                      data-testid="run-resume-unavailable"
+                      className="px-4 py-3 rounded-[10px] bg-[var(--color-panel)] text-[12.5px] text-[var(--color-text-secondary)] leading-relaxed"
+                    >
+                      原生续接接口尚未接入（BE-508b），当前只展示续接条件与门禁原因。
+                    </div>
+                  )}
 
                   {/* Steer Input Box */}
                   <div className="p-4 rounded-[12px] bg-[var(--color-panel)] shadow-[inset_0_0_0_1px_var(--color-border)] space-y-3">
@@ -654,11 +893,27 @@ export const InboxModule: React.FC = () => {
                       {selectedTask.status === '已阻塞' ? (
                         <button
                           type="button"
-                          onClick={() => resolveBlockerTask(selectedTask.id)}
+                          data-testid="inbox-task-unblock-btn"
+                          onClick={() => {
+                            if (isRealDataMode) {
+                              void unblockTask(
+                                selectedTask.id,
+                                '主理人于收件箱申请解除阻塞'
+                              );
+                              return;
+                            }
+                            resolveBlockerTask(selectedTask.id);
+                          }}
                           className="h-9 px-5 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>一键授权解除阻塞</span>
+                          <span>
+                            {!isRealDataMode
+                              ? '一键授权解除阻塞'
+                              : taskQuickUnblock
+                              ? '一键解除阻塞'
+                              : '申请解除（需审批）'}
+                          </span>
                         </button>
                       ) : (
                         <button
@@ -680,6 +935,22 @@ export const InboxModule: React.FC = () => {
                     <p className="text-[13px] text-[var(--color-text-secondary)] leading-relaxed">
                       {selectedTask.notes}
                     </p>
+                    {selectedTaskInboxItem?.blockKind === 'credential' && (
+                      <div
+                        data-testid="inbox-credential-block-note"
+                        className="px-3 py-2 rounded-[8px] bg-[var(--color-warning-bg)] text-[12px] text-[var(--color-warning)] leading-relaxed"
+                      >
+                        凭据类阻塞不能一键解除：提交后会生成独立凭据审批单，批准后才恢复任务。
+                      </div>
+                    )}
+                    {selectedTaskInboxItem?.gateMessage && (
+                      <div
+                        data-testid="inbox-gate-message"
+                        className="px-3 py-2 rounded-[8px] bg-[var(--color-warning-bg)] text-[12px] text-[var(--color-warning)] leading-relaxed"
+                      >
+                        {selectedTaskInboxItem.gateMessage}
+                      </div>
+                    )}
                     <div className="pt-2 flex items-center gap-4 text-[12px] text-[var(--color-text-muted)] font-mono">
                       <span className="flex items-center gap-1">
                         <GitBranch className="w-3.5 h-3.5" />
