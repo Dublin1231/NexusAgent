@@ -1,6 +1,12 @@
 import type { ApprovalItem, ModuleId, NotificationItem, ToastItem } from '../types/platform';
 import { INITIAL_APPROVALS, INITIAL_NOTIFICATIONS } from '../data/initialData';
-import { approvalsApi } from '../services/api/approvalsApi';
+import { approvalsApi, type ApprovalDetail } from '../services/api/approvalsApi';
+import { inboxApi, type InboxItem, type InboxSnapshot } from '../services/api/inboxApi';
+import {
+  notificationsApi,
+  type NotificationCategory,
+} from '../services/api/notificationsApi';
+import type { RealApiError } from '../services/api/http';
 import { createStore, type Store } from './createStore';
 
 export interface InboxStoreDeps {
@@ -17,12 +23,28 @@ export interface InboxStoreState {
   handleApprovalAction: (approvalId: string, decision: '已批准' | '已拒绝' | '驳回') => void;
   resubmitApproval: (approvalId: string) => void;
 
+  inboxItems: InboxItem[];
+  inboxCounts: InboxSnapshot['counts'];
+  inboxGeneratedAt: string | null;
+  refreshInbox: () => Promise<void>;
+  unblockTask: (taskId: string, note?: string) => Promise<boolean>;
+
   notifications: NotificationItem[];
-  markAllNotificationsRead: () => void;
+  refreshNotifications: () => Promise<void>;
+  applyNotificationsSnapshot: (notifications: NotificationItem[]) => void;
+  markAllNotificationsRead: (category?: NotificationCategory) => void;
   handleNotificationClick: (notif: NotificationItem) => void;
 
   applyInboxSnapshot: (approvals: ApprovalItem[]) => void;
 }
+
+const EMPTY_INBOX_COUNTS: InboxSnapshot['counts'] = {
+  approvals: 0,
+  runs: 0,
+  blockedTasks: 0,
+  evidence: 0,
+  resumableRuns: 0,
+};
 
 export function createInboxStore(
   isRealMode: boolean,
@@ -30,8 +52,11 @@ export function createInboxStore(
 ): Store<InboxStoreState> {
   const store = createStore<InboxStoreState>({
     approvals: isRealMode ? [] : INITIAL_APPROVALS,
-    activeApprovalId: 'app-1',
-    notifications: INITIAL_NOTIFICATIONS,
+    activeApprovalId: isRealMode ? '' : 'app-1',
+    notifications: isRealMode ? [] : INITIAL_NOTIFICATIONS,
+    inboxItems: [],
+    inboxCounts: EMPTY_INBOX_COUNTS,
+    inboxGeneratedAt: null,
 
     setActiveApprovalId: (id) => store.setState({ activeApprovalId: id }),
 
@@ -50,17 +75,11 @@ export function createInboxStore(
           return;
         }
       }
-      if (deps.isRealMode) {
-        void deps.realAction(
-          () =>
-            approvalsApi.decideApproval(approvalId, {
-              decision,
-              comment,
-              expectedVersion: target?.version ?? 1,
-            }),
-          decision === '已批准' ? '审批通过' : decision === '已拒绝' ? '审批已拒绝' : '审批已退回修改',
-          target?.title
-        );
+      if (isRealMode) {
+        if (decision === '已拒绝' && !confirmReject(target)) {
+          return;
+        }
+        void decideApprovalInReal(approvalId, decision, comment, target);
         return;
       }
       if (decision === '驳回') {
@@ -92,12 +111,8 @@ export function createInboxStore(
       const deps = getDeps();
       const target = store.getState().approvals.find((a) => a.id === approvalId);
       if (!target || target.status !== '已驳回') return;
-      if (deps.isRealMode) {
-        void deps.realAction(
-          () => approvalsApi.resubmitApproval(approvalId, target.version ?? 1),
-          '已重新提交审批',
-          target.title
-        );
+      if (isRealMode) {
+        void resubmitApprovalInReal(approvalId, target);
         return;
       }
       store.setState((prev) => ({
@@ -117,12 +132,72 @@ export function createInboxStore(
       deps.addToast('已重新提交审批', target.title);
     },
 
-    markAllNotificationsRead: () => {
-      store.setState((prev) => ({
-        ...prev,
-        notifications: prev.notifications.map((n) => ({ ...n, unread: false })),
-      }));
-      getDeps().addToast('已全部标记为已读', '通知面板已清空未读标记');
+    refreshInbox: async () => {
+      if (!isRealMode) return;
+      try {
+        const snapshot = await inboxApi.getInbox();
+        store.setState({
+          inboxItems: snapshot.items,
+          inboxCounts: snapshot.counts,
+          inboxGeneratedAt: snapshot.generatedAt,
+        });
+      } catch (err) {
+        addApiErrorToast(getDeps(), '读取待我决策失败', err);
+      }
+    },
+
+    unblockTask: async (taskId, note) => {
+      if (!isRealMode) return false;
+      const deps = getDeps();
+      try {
+        await inboxApi.unblockTask(taskId, note);
+        deps.addToast('卡点已解除', '依赖阻塞已解除，任务继续执行');
+        await store.getState().refreshInbox();
+        return true;
+      } catch (err) {
+        addApiErrorToast(deps, '操作未成功', err);
+        await store.getState().refreshInbox();
+        return false;
+      }
+    },
+
+    refreshNotifications: async () => {
+      if (!isRealMode) return;
+      try {
+        const result = await notificationsApi.list({ limit: 100 });
+        store.setState({ notifications: result.items });
+      } catch (err) {
+        addApiErrorToast(getDeps(), '读取通知失败', err);
+      }
+    },
+
+    applyNotificationsSnapshot: (notifications) => {
+      store.setState({ notifications });
+    },
+
+    markAllNotificationsRead: (category) => {
+      const deps = getDeps();
+      if (!isRealMode) {
+        store.setState((prev) => ({
+          ...prev,
+          notifications: prev.notifications.map((n) => ({ ...n, unread: false })),
+        }));
+        deps.addToast('已全部标记为已读', '通知面板已清空未读标记');
+        return;
+      }
+      void (async () => {
+        try {
+          await notificationsApi.markAllRead(category);
+          store.setState((prev) => ({
+            ...prev,
+            notifications: prev.notifications.map((n) => ({ ...n, unread: false })),
+          }));
+          deps.addToast('已全部标记为已读', '通知面板已清空未读标记');
+          await store.getState().refreshNotifications();
+        } catch (err) {
+          addApiErrorToast(deps, '操作未成功', err);
+        }
+      })();
     },
 
     handleNotificationClick: (notif) => {
@@ -132,6 +207,9 @@ export function createInboxStore(
           n.id === notif.id ? { ...n, unread: false } : n
         ),
       }));
+      if (isRealMode && notif.targetModule === 'inbox' && notif.targetSubId) {
+        store.getState().setActiveApprovalId(notif.targetSubId);
+      }
       getDeps().navigateToEntity(notif.targetModule, notif.targetSubId);
     },
 
@@ -140,5 +218,67 @@ export function createInboxStore(
     },
   });
 
+  function confirmReject(target?: ApprovalItem): boolean {
+    if (typeof window === 'undefined' || typeof window.confirm !== 'function') return false;
+    const title = target?.title ? `「${target.title}」` : '该审批';
+    return window.confirm(`确认拒绝${title}？拒绝后不可恢复。`);
+  }
+
+  function applyApprovalDto(approval: ApprovalDetail): void {
+    store.setState((prev) => {
+      const exists = prev.approvals.some((a) => a.id === approval.id);
+      return {
+        ...prev,
+        approvals: exists
+          ? prev.approvals.map((a) => (a.id === approval.id ? { ...a, ...approval } : a))
+          : [approval, ...prev.approvals],
+      };
+    });
+  }
+
+  async function decideApprovalInReal(
+    approvalId: string,
+    decision: '已批准' | '已拒绝' | '驳回',
+    comment: string | undefined,
+    target: ApprovalItem | undefined
+  ): Promise<void> {
+    const deps = getDeps();
+    try {
+      const updated = await approvalsApi.decideApproval(approvalId, {
+        decision,
+        comment,
+        expectedVersion: target?.version ?? 1,
+      });
+      applyApprovalDto(updated);
+      deps.addToast(
+        decision === '已批准' ? '审批通过' : decision === '已拒绝' ? '审批已拒绝' : '审批已退回修改',
+        target?.title
+      );
+    } catch (err) {
+      addApiErrorToast(deps, '操作未成功', err);
+    }
+    await store.getState().refreshInbox();
+  }
+
+  async function resubmitApprovalInReal(
+    approvalId: string,
+    target: ApprovalItem
+  ): Promise<void> {
+    const deps = getDeps();
+    try {
+      const updated = await approvalsApi.resubmitApproval(approvalId, target.version ?? 1);
+      applyApprovalDto(updated);
+      deps.addToast('已重新提交审批', target.title);
+    } catch (err) {
+      addApiErrorToast(deps, '操作未成功', err);
+    }
+    await store.getState().refreshInbox();
+  }
+
   return store;
+}
+
+function addApiErrorToast(deps: InboxStoreDeps, title: string, err: unknown): void {
+  const apiError = err as RealApiError;
+  deps.addToast(title, apiError.message || '请求失败', 'danger');
 }
