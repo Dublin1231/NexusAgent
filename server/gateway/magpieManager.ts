@@ -14,7 +14,9 @@ import {
   type TightenMagpieAclOptions,
 } from './magpieAcl';
 import {
+  MagpieVerifyError,
   verifyMagpieResources,
+  type MagpieVerifyIssueCode,
   type MagpieVerifyResult,
 } from './magpieVerify';
 
@@ -55,6 +57,15 @@ export interface GatewayState {
   processStartedAt: string | null;
   restartCount: number;
   lastError: string | null;
+}
+
+export type GatewayInstallationState = 'verified' | 'missing' | 'invalid' | 'unknown';
+
+export interface GatewayInstallationInspection {
+  state: GatewayInstallationState;
+  code: MagpieVerifyIssueCode | 'RESOURCE_VERIFY_FAILED' | null;
+  message: string | null;
+  issueCount: number;
 }
 
 export type GatewayManagedProcess = Pick<
@@ -139,6 +150,13 @@ class GatewayAbortedError extends Error {
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+const MISSING_VERIFY_CODES = new Set<MagpieVerifyIssueCode>([
+  'RESOURCE_DIR_MISSING',
+  'MANIFEST_MISSING',
+  'MANIFEST_EMPTY',
+  'FILE_MISSING',
+]);
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(new GatewayAbortedError());
@@ -415,6 +433,33 @@ export class GatewayManager {
       actualPort: this.state.actualPort,
       ...(this.state.lastError ? { error: this.state.lastError } : {}),
     };
+  }
+
+  /**
+   * 只读检查 Magpie 资源是否可安装：不启动进程、不分配端口。
+   * GET /gateway 用它区分「未安装」与「已停止」，避免把未校验资源报成可运行。
+   */
+  async inspectInstallation(): Promise<GatewayInstallationInspection> {
+    try {
+      await this.verifyFn(this.resourceDir);
+      return { state: 'verified', code: null, message: null, issueCount: 0 };
+    } catch (error) {
+      if (error instanceof MagpieVerifyError) {
+        const primary = error.issues[0];
+        return {
+          state: MISSING_VERIFY_CODES.has(primary.code) ? 'missing' : 'invalid',
+          code: primary.code,
+          message: primary.detail,
+          issueCount: error.issues.length,
+        };
+      }
+      return {
+        state: 'unknown',
+        code: 'RESOURCE_VERIFY_FAILED',
+        message: errorMessage(error),
+        issueCount: 1,
+      };
+    }
   }
 
   async start(): Promise<GatewayState> {
