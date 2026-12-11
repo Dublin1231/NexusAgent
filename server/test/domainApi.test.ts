@@ -150,6 +150,44 @@ test('goals/split：继续独立 → splitSuggestionDismissed，版本递增', a
   });
 });
 
+test('M1-5 R4：接受拆分后派发卡持久化，刷新后仍未派发', async () => {
+  await withReal(async (srv, projectId) => {
+    const { goal, splitSuggestion } = (await srv.api('/api/v1/goals', { method: 'POST', json: goalBody(projectId) })).body.data;
+    const accept = { decision: 'accept', suggestionId: splitSuggestion.id, planId: splitSuggestion.proposedPlan.id };
+    const accepted = await srv.api(`/api/v1/goals/${goal.id}/split`, { method: 'POST', json: accept });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+
+    const detail = (await srv.api(`/api/v1/goals/${goal.id}`)).body.data;
+    const dispatchMessage = detail.messages.find((message: any) => message.routerDispatch);
+    assert.ok(dispatchMessage, '接受拆分后必须把派发卡写入 goal_messages');
+    assert.equal(dispatchMessage.routerDispatch.dispatched, false);
+    assert.equal(dispatchMessage.routerDispatch.intentSummary, COMPLEX_PROMPT);
+    assert.equal(dispatchMessage.routerDispatch.steps.length, splitSuggestion.proposedPlan.steps.length);
+    assert.ok(dispatchMessage.routerDispatch.steps.every((step: any) => step.status === 'pending'));
+
+    const cardRow = srv.db!
+      .prepare(
+        `SELECT kind, ref_type, ref_id, payload_json
+           FROM goal_messages
+          WHERE goal_id = ? AND kind = 'dispatch_card'`
+      )
+      .get<{ kind: string; ref_type: string | null; ref_id: string | null; payload_json: string }>(goal.id);
+    assert.ok(cardRow, '派发卡必须以 dispatch_card 落库');
+    assert.equal(cardRow.ref_type, 'split_suggestion');
+    assert.equal(cardRow.ref_id, splitSuggestion.id);
+    const cardPayload = JSON.parse(cardRow.payload_json);
+    assert.equal(cardPayload.suggestionId, splitSuggestion.id);
+    assert.equal(cardPayload.planId, splitSuggestion.proposedPlan.id);
+    assert.equal(cardPayload.dispatched, false);
+
+    const bootstrap = (await srv.api('/api/v1/bootstrap')).body.data;
+    const refreshedGoal = bootstrap.conversations.find((conversation: any) => conversation.id === goal.id);
+    const refreshedCard = refreshedGoal.messages.find((message: any) => message.routerDispatch);
+    assert.ok(refreshedCard, 'bootstrap 刷新后仍应返回同一张派发卡');
+    assert.deepEqual(refreshedCard.routerDispatch, dispatchMessage.routerDispatch);
+  });
+});
+
 // ---------------------------------------------------------------- tasks
 test('tasks：创建（默认待开始、未采集字段为 null）+ 合法状态流转 + 事件追加', async () => {
   await withReal(async (srv) => {
