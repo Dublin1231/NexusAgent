@@ -48,6 +48,7 @@ import { createSecretStore } from './services/secretStore';
 import { createRunService, type RunService } from './services/runService';
 import { createDispatcher, type Dispatcher } from './orchestrator/dispatcher';
 import { FakeAgentAdapter, type FakeScript } from './agents/fakeAgentAdapter';
+import type { AgentCapabilities } from './agents/types';
 import { createAdapterFactory } from './agents/adapterFactory';
 import { createAdapterRegistry } from './agents/registry';
 import { createAgentRouter } from './routes/agentRoutes';
@@ -71,7 +72,7 @@ export interface AppContext {
   /** 可选的 Gemini 客户端；未配置时旧接口返回固定兜底文本 */
   ai?: GoogleGenAI | null;
   /** 测试注入：替换 FakeAgentAdapter 的事件脚本与步进延迟 */
-  fakeAdapter?: { script?: FakeScript; stepDelayMs?: number };
+  fakeAdapter?: { script?: FakeScript; stepDelayMs?: number; capabilities?: Partial<AgentCapabilities> };
   /** 测试注入：SSE 窗口与心跳间隔 */
   stream?: EventHubOptions & { heartbeatMs?: number };
   /** 可选自定义 worktree 根目录（测试必须隔离在临时目录） */
