@@ -33,7 +33,7 @@ import {
   isHighRiskApproval,
   type ApprovalDetail,
 } from '../../services/api/approvalsApi';
-import type { InboxItem } from '../../services/api/inboxApi';
+import { canOfferRunResume, type InboxItem } from '../../services/api/inboxApi';
 
 type InboxFilterTab = 'all' | 'approval' | 'run' | 'task' | 'draft';
 
@@ -69,6 +69,8 @@ export const InboxModule: React.FC = () => {
     inboxItems,
     refreshInbox,
     unblockTask,
+    resumePendingRunId,
+    resumeRun,
   } = useInboxStore((s) => ({
     approvals: s.approvals,
     activeApprovalId: s.activeApprovalId,
@@ -77,10 +79,25 @@ export const InboxModule: React.FC = () => {
     inboxItems: s.inboxItems,
     refreshInbox: s.refreshInbox,
     unblockTask: s.unblockTask,
+    resumePendingRunId: s.resumePendingRunId,
+    resumeRun: s.resumeRun,
   }));
-  const { runs, togglePauseRun, sendRunInstruction, terminateRun, workflows, publishWorkflow } =
+  const {
+    runs,
+    runsLoaded,
+    loadRuns,
+    refreshRun,
+    togglePauseRun,
+    sendRunInstruction,
+    terminateRun,
+    workflows,
+    publishWorkflow,
+  } =
     useRunsStore((s) => ({
       runs: s.runs,
+      runsLoaded: s.runsLoaded,
+      loadRuns: s.loadRuns,
+      refreshRun: s.refreshRun,
       togglePauseRun: s.togglePauseRun,
       sendRunInstruction: s.sendRunInstruction,
       terminateRun: s.terminateRun,
@@ -205,6 +222,12 @@ export const InboxModule: React.FC = () => {
   }, [isRealDataMode, refreshInbox, approvals, runs, tasks, workflows, evidenceFiles]);
 
   useEffect(() => {
+    if (!isRealDataMode || runsLoaded) return;
+    if (!inboxItems.some((item) => item.category === 'run')) return;
+    void loadRuns();
+  }, [isRealDataMode, runsLoaded, inboxItems, loadRuns]);
+
+  useEffect(() => {
     if (!isRealDataMode || !activeApprovalId) return;
     const match = allItems.find(
       (item) => item.category === 'approval' && item.rawId === activeApprovalId
@@ -284,6 +307,14 @@ export const InboxModule: React.FC = () => {
         )
       : undefined;
   const taskQuickUnblock = !isRealDataMode || selectedTaskInboxItem?.canUnblock === true;
+  const selectedRunResumable =
+    selectedRunInboxItem !== undefined && canOfferRunResume(selectedRunInboxItem);
+
+  const handleResumeRun = async (runId: string, title: string) => {
+    const resumed = await resumeRun(runId, title);
+    if (!resumed) return;
+    await refreshRun(runId);
+  };
 
   const approvalCount = isRealDataMode
     ? allItems.filter((item) => item.category === 'approval').length
@@ -741,16 +772,26 @@ export const InboxModule: React.FC = () => {
 
                     <div className="flex items-center gap-2 shrink-0">
                       {selectedRunInboxItem?.kind === 'run_resume' ? (
-                        <button
-                          type="button"
-                          disabled
-                          data-testid="run-resume-btn"
-                          title="原生续接接口尚未接入（BE-508b）"
-                          className="h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] opacity-45 cursor-not-allowed text-[13px] font-medium flex items-center gap-1.5"
-                        >
-                          <PlayCircle className="w-4 h-4" />
-                          <span>继续运行（待接入）</span>
-                        </button>
+                        selectedRunResumable && (
+                          <button
+                            type="button"
+                            disabled={resumePendingRunId === selectedRun.id}
+                            data-testid="run-resume-btn"
+                            onClick={() => {
+                              void handleResumeRun(selectedRun.id, selectedRun.title);
+                            }}
+                            className={`h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[13px] font-medium flex items-center gap-1.5 ${
+                              resumePendingRunId === selectedRun.id
+                                ? 'opacity-45 cursor-not-allowed'
+                                : 'hover:opacity-90 cursor-pointer'
+                            }`}
+                          >
+                            <PlayCircle className="w-4 h-4" />
+                            <span>
+                              {resumePendingRunId === selectedRun.id ? '正在继续…' : '继续运行'}
+                            </span>
+                          </button>
+                        )
                       ) : (
                         <>
                           <button
@@ -781,42 +822,35 @@ export const InboxModule: React.FC = () => {
                       {selectedRunInboxItem.gateMessage}
                     </div>
                   )}
-                  {isRealDataMode && selectedRunInboxItem?.kind === 'run_resume' && (
-                    <div
-                      data-testid="run-resume-unavailable"
-                      className="px-4 py-3 rounded-[10px] bg-[var(--color-panel)] text-[12.5px] text-[var(--color-text-secondary)] leading-relaxed"
-                    >
-                      原生续接接口尚未接入（BE-508b），当前只展示续接条件与门禁原因。
+                  {/* Steer Input Box：S-13 中断续接只走原生 resume，不再提供伪 steer 入口 */}
+                  {selectedRunInboxItem?.kind !== 'run_resume' && (
+                    <div className="p-4 rounded-[12px] bg-[var(--color-panel)] shadow-[inset_0_0_0_1px_var(--color-border)] space-y-3">
+                      <div className="text-[13px] font-semibold text-[var(--color-text)] flex items-center gap-2">
+                        <Terminal className="w-4 h-4 text-[var(--color-text-secondary)]" />
+                        <span>向该智能体下发实时干预指令 (Steer & Resume)</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={steerInput}
+                          onChange={(e) => setSteerInput(e.target.value)}
+                          aria-label="干预指令"
+                          className="flex-1 h-9 px-3 rounded-[8px] bg-[var(--color-surface)] shadow-[inset_0_0_0_1px_var(--color-border)] text-[13px] text-[var(--color-text)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sendRunInstruction(selectedRun.id, steerInput);
+                            togglePauseRun(selectedRun.id);
+                          }}
+                          className="h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>注入指令并恢复</span>
+                        </button>
+                      </div>
                     </div>
                   )}
-
-                  {/* Steer Input Box */}
-                  <div className="p-4 rounded-[12px] bg-[var(--color-panel)] shadow-[inset_0_0_0_1px_var(--color-border)] space-y-3">
-                    <div className="text-[13px] font-semibold text-[var(--color-text)] flex items-center gap-2">
-                      <Terminal className="w-4 h-4 text-[var(--color-text-secondary)]" />
-                      <span>向该智能体下发实时干预指令 (Steer & Resume)</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={steerInput}
-                        onChange={(e) => setSteerInput(e.target.value)}
-                        aria-label="干预指令"
-                        className="flex-1 h-9 px-3 rounded-[8px] bg-[var(--color-surface)] shadow-[inset_0_0_0_1px_var(--color-border)] text-[13px] text-[var(--color-text)]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          sendRunInstruction(selectedRun.id, steerInput);
-                          togglePauseRun(selectedRun.id);
-                        }}
-                        className="h-9 px-4 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>注入指令并恢复</span>
-                      </button>
-                    </div>
-                  </div>
 
                   {/* Run Steps Preview */}
                   <div className="space-y-2">
