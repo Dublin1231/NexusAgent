@@ -546,13 +546,12 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
             <button
               type="button"
               role="menuitem"
-              disabled={isRealDataMode}
-              title={isRealDataMode ? '步骤存证未接入' : undefined}
+              disabled={isRealDataMode && !latestStepId}
+              title={isRealDataMode && !latestStepId ? '当前运行暂无可归档的步骤日志' : undefined}
               onClick={() => {
                 setMoreMenuOpen(false);
-                if (isRealDataMode) return;
                 if (latestStepId) {
-                  onSaveAsEvidence(run.id, latestStepId);
+                  void onSaveAsEvidence(run.id, latestStepId);
                 } else {
                   onNotify('无可存证步骤', '当前运行暂无可归档的步骤日志', 'warning');
                 }
@@ -560,7 +559,7 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
               className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] flex items-center gap-2 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <FileText className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
-              <span>{isRealDataMode ? '保存为存证 · 未接入' : '保存为存证'}</span>
+              <span>保存为存证</span>
             </button>
             <div className="my-1 border-t border-[var(--color-border)]" />
             <button

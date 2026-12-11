@@ -123,3 +123,31 @@ test('终止、队列操作与能力查询使用真实路由', async () => {
     stub.restore();
   }
 });
+
+test('saveEvidence 走运行存证真实路由且不发送客户端哈希', async () => {
+  const saved = {
+    id: 'ev-1',
+    name: '执行测试-执行凭证.log',
+    type: '测试日志' as const,
+    status: '待归档',
+    sha256: 'a'.repeat(64),
+  };
+  const stub = stubFetch([saved]);
+  try {
+    const result = await runsApi.saveEvidence('run-1', {
+      name: saved.name,
+      type: '测试日志',
+      content: '执行测试',
+    });
+    assert.deepEqual(result, saved);
+    assert.equal(stub.calls[0].method, 'POST');
+    assert.equal(stub.calls[0].url, '/api/v1/runs/run-1/save-evidence');
+    assert.deepEqual(stub.calls[0].body, {
+      name: saved.name,
+      type: '测试日志',
+      content: '执行测试',
+    });
+  } finally {
+    stub.restore();
+  }
+});

@@ -41,7 +41,7 @@ export interface RunsStoreState {
   togglePauseRun: (runId: string) => void;
   terminateRun: (runId: string, reason?: string) => void;
   sendRunInstruction: (runId: string, instruction: string) => void;
-  saveRunStepAsEvidence: (runId: string, stepId: string) => void;
+  saveRunStepAsEvidence: (runId: string, stepId: string) => Promise<void>;
 
   workflows: WorkflowItem[];
   activeWorkflowId: string;
@@ -74,6 +74,7 @@ interface RunsStoreApi {
   cancelQueuedRun: typeof runsApi.cancelQueuedRun;
   promoteQueuedRun: typeof runsApi.promoteQueuedRun;
   getRunCapabilities: typeof runsApi.getRunCapabilities;
+  saveEvidence: typeof runsApi.saveEvidence;
 }
 
 export interface RunsStoreOptions {
@@ -139,6 +140,7 @@ export function createRunsStore(
 ): Store<RunsStoreState> {
   const isRealMode = options.isRealMode ?? readDataMode() === 'real';
   const api = options.api ?? runsApi;
+  const saveEvidenceApi = api.saveEvidence ?? runsApi.saveEvidence;
   const initialRuns = isRealMode ? [] : INITIAL_RUNS.map(toDemoRunViewModel);
   const stepRequestVersion = new Map<string, number>();
   const store = createStore<RunsStoreState>({
@@ -578,15 +580,43 @@ export function createRunsStore(
       deps.addToast('指令已下发至沙箱', '正在引导智能体调整执行路径 (steer)');
     },
 
-    saveRunStepAsEvidence: (runId, stepId) => {
-      if (isRealMode) {
-        getDeps().addToast('步骤存证未接入', '当前运行接口不返回可直接固化的存证内容', 'warning');
-        return;
-      }
+    saveRunStepAsEvidence: async (runId, stepId) => {
       const run = store.getState().runs.find((r) => r.id === runId);
       const step = run?.steps.find((s) => s.id === stepId);
       if (!run || !step) return;
-      getDeps().addEvidenceFile(`${step.title}-执行凭证.log`, '测试日志', run.taskTitle);
+      const name = `${step.title}-执行凭证.log`;
+      const content = [
+        `运行：${run.title} (${run.id})`,
+        `任务：${run.taskTitle}`,
+        `步骤：${step.title}`,
+        `状态：${step.status}`,
+        step.command ? `命令：${step.command}` : null,
+        step.outputSummary ? `输出摘要：${step.outputSummary}` : null,
+        step.description ? `详情：${step.description}` : null,
+      ]
+        .filter((line): line is string => line !== null)
+        .join('\n');
+      if (isRealMode) {
+        try {
+          const saved = await saveEvidenceApi(runId, {
+            name,
+            type: '测试日志',
+            content,
+          });
+          getDeps().addToast(
+            saved.replayed ? '存证已存在' : '步骤存证已保存',
+            `${saved.name} · ${saved.status}`
+          );
+        } catch (err) {
+          getDeps().addToast(
+            '步骤存证保存失败',
+            (err as { message?: string }).message ?? '请求未成功',
+            'danger'
+          );
+        }
+        return;
+      }
+      getDeps().addEvidenceFile(name, '测试日志', run.taskTitle);
     },
 
     setActiveWorkflowId: (id) => store.setState({ activeWorkflowId: id }),
