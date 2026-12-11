@@ -8,7 +8,7 @@ import type { SqlDatabase } from './db/driver';
 import { createLocalSecurityMiddleware } from './middleware/localSecurity';
 import { createDemoStore } from './services/demoStore';
 import {
-  createMemoryProjectService,
+  createDemoProjectService,
   createSqliteProjectService,
   type ProjectService,
 } from './services/projectService';
@@ -18,19 +18,26 @@ import { createChangeRouter } from './routes/changeRoutes';
 import { createAppStateRouter } from './routes/appStateRoutes';
 import { createWorktreeRouter } from './routes/worktreeRoutes';
 import { createMergeRouter } from './routes/mergeRoutes';
-import { createInboxRouter } from './routes/inboxRoutes';
+import { createInboxRouter, type InboxRouter } from './routes/inboxRoutes';
+import { createConversationRouter } from './routes/conversationRoutes';
 import { createGatewayRouter } from './routes/gatewayRoutes';
 import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
 import { createGeminiRouter, createUnavailableGeminiRouter } from './routes/geminiRoutes';
 import { createDomainRouter } from './routes/domainRoutes';
 import { createDomainService } from './services/domainService';
 import { createMergeService, type MergeService } from './services/mergeService';
+import {
+  createEvidenceAutoRegistrar,
+  type EvidenceAutoRegistrar,
+} from './services/evidenceAutoRegistrar';
+import { createConversationCards, type ConversationCards } from './services/conversationCards';
+import { createConversationService } from './services/conversationService';
 import { createNotificationService } from './services/notificationService';
 import { openDatabase, type SqliteDriverName } from './db/driver';
 import { runMigrations } from './db/migrate';
-import { seedDemoDatabase, upsertDemoProject } from './db/demoSeed';
+import { seedDemoDatabase } from './db/demoSeed';
 import { createM3Router } from './routes/m3Routes';
-import { createSettingsService } from './services/settingsService';
+import { createSettingsService, type SettingsService } from './services/settingsService';
 import { createBudgetService } from './services/budgetService';
 import { createUsageService, seedBuiltinPricing } from './services/usageService';
 import { SlotService } from './services/slotService';
@@ -47,6 +54,7 @@ import { EventHub, startPruneSchedule, type EventHubOptions } from './events/eve
 import { createOutbox, type Outbox } from './events/outbox';
 import { createGitService, GitVersionError, type GitService, type GitServiceOptions } from './git';
 import { createStreamRouter } from './routes/streamRoutes';
+import type { WorktreeBootstrapFields } from './services/worktreeAdminService';
 import {
   WorktreeRemovalScheduler,
   createWorktreeService,
@@ -68,6 +76,10 @@ export interface AppContext {
   worktreesRoot?: string;
   /** 可选注入 worktree 服务参数（测试用） */
   worktreeOptions?: Partial<WorktreeServiceOptions>;
+  /** 由 server.ts 在真实启动时传入；测试默认不启动后台投影，避免改变既有夹具 */
+  startBackgroundProjectors?: boolean;
+  /** server.ts 完成启动清理后回填，供 bootstrap 读取 */
+  worktreeBootstrap?: WorktreeBootstrapFields;
 }
 
 export interface CreatedApp {
@@ -79,9 +91,27 @@ export interface CreatedApp {
   worktrees: WorktreeService;
   dispatcher: Dispatcher;
   removalScheduler: WorktreeRemovalScheduler;
+  settings: Pick<SettingsService, 'get'>;
+  inboxRouter: InboxRouter | null;
+  evidenceAutoRegistrar: EvidenceAutoRegistrar;
+  conversationCards: ConversationCards;
   sqliteDriver: SqliteDriverName;
   stopPruneSchedule: () => void;
   injectLocalTokenIntoHtml: (html: string, req: express.Request, res: express.Response) => string;
+}
+
+export interface RuntimeStopTargets {
+  inboxRouter?: { stop(): void } | null;
+  evidenceAutoRegistrar?: { stop(): void } | null;
+  conversationCards?: { stop(): void } | null;
+  db?: Pick<SqlDatabase, 'close'> | null;
+}
+
+export function stopRuntimeServices(targets: RuntimeStopTargets): void {
+  targets.inboxRouter?.stop();
+  targets.evidenceAutoRegistrar?.stop();
+  targets.conversationCards?.stop();
+  targets.db?.close();
 }
 
 export interface StartupGitCheckResult {
@@ -159,6 +189,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     triggerMerge: (approvalId, actor) => merges.executeApprovedMerge(approvalId, actor),
   });
   const evidence = createEvidenceService(db);
+  const evidenceAutoRegistrar = createEvidenceAutoRegistrar({ db, hub, evidence });
   const catalog = createCatalogService(db, createSecretStore(config.dataMode === 'real' ? config.dataDir : null));
   const slots = new SlotService(() => settings.get().worktreeMaxParallel);
   const worktrees = createWorktreeService({
@@ -166,7 +197,12 @@ export function createApp(ctx: AppContext): CreatedApp {
     rootDir: ctx.worktreesRoot ?? path.join(config.dataDir, 'worktrees'),
     ...ctx.worktreeOptions,
   });
-  merges = createMergeService({ db, worktrees, domain });
+  merges = createMergeService({
+    db,
+    worktrees,
+    domain,
+    onMergeSucceeded: (result) => evidenceAutoRegistrar.onMergeSucceeded(result.mergeId),
+  });
   const adapterFactory = createAdapterFactory({
     mode: config.adapterMode,
     fakeOptions: ctx.fakeAdapter ?? {},
@@ -183,6 +219,11 @@ export function createApp(ctx: AppContext): CreatedApp {
     adapterFactory,
     queueTimeoutMs: () => settings.get().runQueueTimeoutMs,
   });
+  const conversations = createConversationService(db, {
+    steerRun: (runId, text) => runs.steer(runId, text),
+    assertNotPaused: (action) => budget.assertNotPaused(action),
+  });
+  const conversationCards = createConversationCards({ db, hub });
   if (config.dataMode === 'real') {
     projects = createSqliteProjectService(db, config.allowedRoots);
     app.get('/api/v1/bootstrap', (_req, res) => {
@@ -200,6 +241,9 @@ export function createApp(ctx: AppContext): CreatedApp {
           agents: [],
           approvals: snap.approvals,
           notifications: notifications.list().items,
+          worktreeRetentionDays:
+            ctx.worktreeBootstrap?.worktreeRetentionDays ?? settings.get().worktreeRetentionDays,
+          orphanedDiskWorktrees: ctx.worktreeBootstrap?.orphanedDiskWorktrees ?? [],
         })
       );
     });
@@ -208,15 +252,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     demoStoreRef = store;
     runMigrations(db);
     seedDemoDatabase(db, store);
-    const memory = createMemoryProjectService(store.projects, config.fsMode, config.allowedRoots);
-    projects = {
-      list: memory.list,
-      async open(rawPath) {
-        const result = await memory.open(rawPath);
-        upsertDemoProject(db, result.project);
-        return result;
-      },
-    };
+    projects = createDemoProjectService(db, store.projects, config.fsMode, config.allowedRoots);
     app.get('/api/v1/bootstrap', (_req, res) => {
       res.json(okResponse(store));
     });
@@ -259,18 +295,20 @@ export function createApp(ctx: AppContext): CreatedApp {
   app.use(createAppStateRouter({ db }));
   app.use(createWorktreeRouter({ worktrees, settings }));
 
+  let inboxRouter: InboxRouter | null = null;
   if (config.dataMode === 'real') {
     app.use(createMergeRouter({ merges }));
-    app.use(
-      createInboxRouter({
-        db,
-        registry: adapterRegistry,
-        domain,
-        notifications,
-        hub,
-        outbox,
-      })
-    );
+    app.use(createConversationRouter(conversations));
+    const realInboxRouter = createInboxRouter({
+      db,
+      registry: adapterRegistry,
+      domain,
+      notifications,
+      hub,
+      outbox,
+    });
+    inboxRouter = realInboxRouter;
+    app.use(realInboxRouter);
     app.use(createGatewayRouter({ gateway: null, catalog }));
   }
 
@@ -281,6 +319,11 @@ export function createApp(ctx: AppContext): CreatedApp {
         .status(404)
         .json(failResponse(ApiStatusCode.NOT_FOUND, `real 模式尚未实现该接口：${req.method} ${req.baseUrl}${req.path}`));
     });
+  }
+
+  if (config.dataMode === 'real' && ctx.startBackgroundProjectors) {
+    evidenceAutoRegistrar.start();
+    conversationCards.start();
   }
 
   function injectLocalTokenIntoHtml(html: string, req: express.Request, res: express.Response): string {
@@ -312,6 +355,10 @@ export function createApp(ctx: AppContext): CreatedApp {
     worktrees,
     dispatcher,
     removalScheduler,
+    settings,
+    inboxRouter,
+    evidenceAutoRegistrar,
+    conversationCards,
     sqliteDriver: db.driver,
     stopPruneSchedule,
   };

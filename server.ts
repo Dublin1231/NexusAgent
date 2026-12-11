@@ -7,8 +7,10 @@ import { GoogleGenAI } from '@google/genai';
 import { loadServerConfig } from './server/config';
 import { openDatabase, type SqlDatabase } from './server/db/driver';
 import { runMigrations } from './server/db/migrate';
-import { createApp, attachErrorHandler } from './server/app';
+import { createApp, attachErrorHandler, stopRuntimeServices, type AppContext } from './server/app';
 import { prepareServerBeforeListen } from './server/startup';
+import { buildWorktreeBootstrapFields } from './server/services/worktreeAdminService';
+import { runWorktreeStartupCleanup } from './server/worktree/worktreeStartupCleanup';
 
 dotenv.config();
 
@@ -50,8 +52,21 @@ if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_
   });
 }
 
-const { app, injectLocalTokenIntoHtml, runs, outbox, worktrees, removalScheduler, sqliteDriver, stopPruneSchedule } =
-  createApp({ config, db, ai });
+const appContext: AppContext = { config, db, ai, startBackgroundProjectors: true };
+const {
+  app,
+  injectLocalTokenIntoHtml,
+  runs,
+  outbox,
+  worktrees,
+  removalScheduler,
+  settings,
+  inboxRouter,
+  evidenceAutoRegistrar,
+  conversationCards,
+  sqliteDriver,
+  stopPruneSchedule,
+} = createApp(appContext);
 console.log(`[NexusAgent] SQLite 驱动：${sqliteDriver}`);
 
 // 动态提供用户放入 public/assets/agents/（及生产 dist/assets/agents/）的 Agent 图标：
@@ -147,12 +162,24 @@ try {
     runs,
     worktrees,
     removalScheduler,
+    reconcileExtra: {
+      autoCleanOptions: { retentionDays: Number.POSITIVE_INFINITY },
+    },
   });
+  if (config.dataMode === 'real' && db) {
+    const cleanup = await runWorktreeStartupCleanup({ db, worktrees, settings });
+    console.log(
+      `[NexusAgent] worktree 启动清理：scanned=${cleanup.scanned} removed=${cleanup.removed} removing=${cleanup.removing} skipped=${cleanup.skipped}`
+    );
+    appContext.worktreeBootstrap = await buildWorktreeBootstrapFields({ db, settings });
+  }
 } catch (err) {
   console.error('[NexusAgent] 启动前恢复失败，服务退出（不进入端口监听）：', err instanceof Error ? err.message : err);
-  await removalScheduler.stop().catch(() => {});
+  await removalScheduler
+    .stop()
+    .catch((stopError) => console.error('[NexusAgent] 启动失败后停止 worktree 删除调度器失败', stopError));
   stopPruneSchedule();
-  db?.close();
+  stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards, db });
   process.exit(1);
 }
 
@@ -176,7 +203,7 @@ const shutdown = () => {
       .catch((err) => console.error('[NexusAgent] 停止 worktree 删除调度器失败', err))
       .finally(() => {
         stopPruneSchedule();
-        db?.close();
+        stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards, db });
         process.exit(0);
       });
   });
