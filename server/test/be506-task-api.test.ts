@@ -24,6 +24,7 @@ function git(cwd: string, args: string[]): string {
 function makeGitRepo(): string {
   const repo = makeTempDir('nexus-be506-repo-');
   git(repo, ['init', '-b', 'work/be506']);
+  git(repo, ['commit', '--allow-empty', '-m', 'BE506 base']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'first\n', 'utf8');
   git(repo, ['add', 'README.md']);
   git(repo, ['commit', '-m', 'BE506 initial']);
@@ -74,11 +75,13 @@ function insertWorktree(
     repo: string;
     branch: string;
     status: string;
+    baseCommit?: string;
   }
 ) {
   const now = new Date().toISOString();
   const headCommit =
     input.status === 'removed' ? '0'.repeat(40) : git(input.repo, ['rev-parse', 'HEAD']).trim();
+  const baseCommit = input.baseCommit ?? headCommit;
   srv.db!
     .prepare(
       `INSERT INTO worktrees
@@ -92,7 +95,7 @@ function insertWorktree(
       input.projectId,
       input.repo,
       input.branch,
-      headCommit,
+      baseCommit,
       headCommit,
       input.status,
       now,
@@ -244,9 +247,21 @@ test('BE-506 用户任务操作：仅 cancel/retry/accept，其他 action 与非
     assert.equal(unsupported.status, 422);
     assert.equal(unsupported.body.code, 40002);
 
-    const illegalCancel = await srv.api(`/api/v1/tasks/${task.id}/state`, {
+    const running = await createTask(srv, { title: '进行中可取消任务', projectId });
+    await srv.api(`/api/v1/tasks/${running.id}/status`, {
       method: 'PATCH',
-      json: { action: 'cancel', expectedVersion: 3 },
+      json: { status: '进行中', expectedVersion: 1 },
+    });
+    const runningCancel = await srv.api(`/api/v1/tasks/${running.id}/state`, {
+      method: 'PATCH',
+      json: { action: 'cancel', note: '新契约允许进行中取消', expectedVersion: 2 },
+    });
+    assert.equal(runningCancel.status, 200, JSON.stringify(runningCancel.body));
+    assert.equal(runningCancel.body.data.status, '已阻塞');
+
+    const illegalCancel = await srv.api(`/api/v1/tasks/${acceptance.id}/state`, {
+      method: 'PATCH',
+      json: { action: 'cancel', expectedVersion: 4 },
     });
     assert.equal(illegalCancel.status, 409);
     assert.equal(illegalCancel.body.code, 40003);
@@ -270,6 +285,7 @@ test('BE-506 commits 来自 worktree 分支真实 git；无 worktree/removed 返
       repo,
       branch: 'work/be506',
       status: 'ready',
+      baseCommit: git(repo, ['rev-parse', 'HEAD~2']).trim(),
     });
 
     const commits = await srv.api(`/api/v1/tasks/${task.id}/commits?limit=10`);
