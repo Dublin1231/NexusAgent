@@ -55,16 +55,16 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 目标浮层 | `GoalContextData` 本地聚合 | `buildGoalContextData` | `GET /goals/:id/context` | 待实现 |
+| 目标浮层 | `GoalContextData` 本地聚合 | `buildGoalContextData` | `GET /goals/:id/context` | 后端接口已具备（M1-4 `b3efcc3`），前端待接真实 DTO |
 | 输出标签 | 由草稿/存证/附件/Diff 本地拼装 | `buildGoalContextData` | `GoalOutputItem` | 无统一 outputs 接口 |
 | 任务标签 | 按 `goalTaskIds`/标题/前 4 条回退 | `getTasksForGoal` | `GET /tasks?goalId=` | 回退逻辑会把无关任务算进来 |
-| 子智能体标签 | 固定 5 个演示子智能体 | `buildGoalSubAgents` | `GET /goals/:id/subagents` | 不是真实派生 |
-| 子智能体控制 | 本地 `statusOverrides` | `ChatModule` | `POST /goals/:id/subagents/:id/{pause|resume|stop}` | 只改本地状态 |
+| 子智能体标签 | 固定 5 个演示子智能体 | `buildGoalSubAgents` | `GET /goals/:id/subagents` | 后端接口已具备（M1-4 `b3efcc3`），前端待接真实 DTO |
+| 子智能体控制 | 本地 `statusOverrides` | `ChatModule` | `POST /goals/:id/subagents/:id/{pause|resume|stop}` | `GET /goals/:id/subagents` 后端已具备（M1-4 `b3efcc3`）；暂停/恢复/停止控制接口仍未实现，前端待接真实 DTO |
 | 变更标签 | ~~消息 diff + 代码 Diff 存证 + 4 个硬编码文件~~ FE-05（M1-3，`b20845d`）real 改为从 `GET /tasks/:id/changes` 拉取文件列表与单文件 diff；demo 仍用本地数据 | `buildGoalChanges`；`changesApi` | 已实现 | ~~scopes 全部写死~~ real 使用后端 files / scope |
 | 撤销变更 | ~~本地从列表移除~~ FE-05 real 先走应用内确认，再调用 `POST /tasks/:id/changes/revert`；demo 仍本地 | `ChatModule`；`changesApi` | 已实现 | ~~不执行 Git 回滚~~ real 走后端临时索引回滚 |
 | 存证标签 | `INITIAL_EVIDENCE_FILES` + 本地新增 | `PlatformContext` | `GET /evidence` | 待实现 |
 | 终端标签 | 只读演示回放 | `RunsModule`/`RightPanelTabViews` | `GET /runs/:id/logs` | 未连接 PTY |
-| 新标签页搜索 | 本地合并 outputs/evidence/tasks/subagents | `searchNewTabItems` | 无对应后端字段 | **无对应后端字段**；搜索索引待定义 |
+| 新标签页搜索 | 本地合并 outputs/evidence/tasks/subagents | `searchNewTabItems` | `GET /goals/:id/search` | 后端接口已具备（M1-4 `b3efcc3`），不再被后端阻塞；前端待接真实 DTO |
 | 编排模板 | `WorkflowsModule` 自有右侧面板 | `WorkflowsPanelViews` | `GET /workflows` | 待实现 |
 
 ---

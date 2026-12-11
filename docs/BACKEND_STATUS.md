@@ -253,7 +253,6 @@ curl.exe -s -H $H http://127.0.0.1:4393/api/v1/approvals/<APPROVAL_ID>
 - `40002` 仅用于参数校验失败，例如缺 `expectedVersion`、缺驳回意见、非法枚举值。
 - 审批 actor：仅 USER；AGENT/SYSTEM 在 service 层被拒绝，已有测试。
 - Goal 的 `threadStatus`（running / pending_approval / idle）自动转换：未实现。
-- `GET /api/v1/goals/:id/context`：未实现。
 
 ---
 
@@ -517,7 +516,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 5. **预算用量的网关侧采集**：运行事件侧已接入（BE-327，2026-12-01）；网关 token 采集与真实价格表未接入，内置 6 条价格为占位值，需人工核实替换。
 6. **发送消息 / 运行指令拦截**：~~没有 `/api/v1/conversations/:id/messages`（real）~~ 504b（M1-3，`b20845d`）已实现运行中 steer 与下一轮降级；仍无独立 `/runs/:id/steer`，预算只拦截目标/任务/运行创建。
 7. **Goal threadStatus 自动转换**：running / pending_approval / idle 的自动推进未实现。
-8. **Run 暂停/恢复/待人工干预/steer**：~~未实现~~ 504b 已实现通过 `POST /conversations/:id/messages` 进行运行中 steer，507a 已提供待人工干预/可续接筛选；暂停/恢复与真实续接仍归 BE-508b。
+8. **Run 暂停/恢复/待人工干预/steer**：~~未实现~~ 504b 已实现通过 `POST /conversations/:id/messages` 进行运行中 steer，507a 已提供待人工干预/可续接筛选；508b（M1-4，`b3efcc3`）已实现 `POST /runs/:id/resume`、S-13 门禁（real 注入 `assertRunResumeAllowed`，demo 和未注入时 fail-closed）、`42230` 正反测试、先排队取得槽位再建会话、`run_steps` 承载审批请求和结果以及错误步骤；508c 待真实 Codex thread / Claude session 原生续接实测（需要真实 CLI 调用；P2b 预算已用完，需产品负责人重新批预算）；`PATCH /runs/:id/state` 暂停/状态控制仍未实现。
 9. **真实 AI 拆分/派发**：`classifyGoal`（BE-330 起在 `server/orchestrator/splitPlanner.ts`）与 `buildDispatchPlan` 是规则判定，非 AI；状态事件 payload 字段为 `ruleSource: 'rule'`（原 `isDemoRule: true` 已随 BE-330 替换）；预计用量 `usageMultiplier` 在无真实历史估算前恒为 `null`（“暂无法估算”），不再用步骤数冒充倍数。
 10. **独立 Change 表 / change.goal_id**：~~OQ-13 要求 task/run/evidence/change 均带 `goal_id`；当前 tasks/runs/evidence/artifacts 有 `goal_id`，没有独立 `changes` 表，变更仍由前端派生。~~ 501b（M1-1，`408c1a3`）已写入 `changes` 表并落 `goal_id`；502（M1-2，`eb99710`）已补上合并成功后任务完成与 worktree/changes 状态更新。
 11. **真实模型网关/登录态**：~~Magpie 子进程、动态端口、健康检查、登录态检测均未接入~~ 402a（M1-1，`408c1a3`）已实现 GatewayManager 生命周期与数据目录 ACL（fake ProcessManager 验证）；403a/404a（M1-2，`eb99710`）已实现厂商同步客户端、待同步重试与网关/连通测试路由；402b 仍待真实 Magpie 资源（`SHA256SUMS` 为空，返回 `MANIFEST_EMPTY`）、真实 procguard Job 树、生产 ACL、生产接入，以及端口改为 `:0` 加 `gateway.json` 消除选端口竞争窗口；生产动态地址与 Admin Key 注册、生产启停仍归 402b，登录态检测仍未接。资源固定与 SHA256 校验已实现（BE-401，`server/gateway/magpieVerify.ts`），但尚无生产调用方，启动流程未接。
@@ -525,8 +524,8 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 13. **模型来源连接测试**：~~`POST /api/v1/model-providers/:id/test` 未实现；real 前端明确提示未接入。~~ 404a（M1-2，`eb99710`）已实现连接测试路由；FE-08a（M1-3，`b20845d`）已接真实调用，真实网关不可用时按后端状态显示未接入。
 14. **会话后端**：BE-504 已实现 `conversationService.ts`/`conversationRoutes.ts`（列表搜索/置顶/归档、seq 游标分页、白名单元数据更新）；~~路由未在 `server/app.ts` 注册，生产端点仍 404~~ 504b（M1-3，`b20845d`）已注册路由并实现 real 消息 POST/PATCH；token 级流式事件仍未实现，SSE 只推领域状态事件。
 15. **工作流/智能体/通知后端**：工作流与智能体 real bootstrap 仍返回空数组，没有对应 CRUD/查询接口；~~通知无落库/查询后端~~ 507a（M1-2，`eb99710`）已实现通知落库、查询与 read-all。
-16. **目标上下文/子智能体/变更/回滚**：501b（M1-1，`408c1a3`）已实现运行结束快照、`changes` 表写入、`change.updated` 与 `changeRoutes` 注册；~~路由未在 `server/app.ts` 注册，生产端点仍 404~~。`GET /goals/:id/context`、`GET /goals/:id/subagents` 仍未实现；~~BE-502 合并状态更新仍未实现~~ 502（M1-2，`eb99710`）已补上任务完成与 worktree/changes 状态更新；501b 目前只在 `succeeded` 时自动快照，与 ARCHITECTURE「运行结束快照」的写法有差异，记为待决。
-17. **运行日志/暂停恢复接口**：~~`GET /runs/:id/logs`~~ 508a（M1-1，`408c1a3`）已实现 `GET /runs`（分页对象）、`/runs/:id/steps`、`/logs`、`/events/:seq` 与排队位；`POST /runs/:id/resume`（S-13 门禁、VR-208/212 条件、`42230` 正反测试）与 `PATCH /runs/:id/state` 仍未实现，`run_steps` 承载审批请求和错误事件也归 508b。
+16. **目标上下文/子智能体/变更/回滚**：501b（M1-1，`408c1a3`）已实现运行结束快照、`changes` 表写入、`change.updated` 与 `changeRoutes` 注册；~~路由未在 `server/app.ts` 注册，生产端点仍 404~~。505（M1-4，`b3efcc3`）已实现 `GET /goals/:id/context`、`GET /goals/:id/subagents` 与 `GET /goals/:id/search`；~~BE-502 合并状态更新仍未实现~~ 502（M1-2，`eb99710`）已补上任务完成与 worktree/changes 状态更新；501b 目前只在 `succeeded` 时自动快照，与 ARCHITECTURE「运行结束快照」的写法有差异，记为待决。
+17. **运行日志/暂停恢复接口**：~~`GET /runs/:id/logs`~~ 508a（M1-1，`408c1a3`）已实现 `GET /runs`（分页对象）、`/runs/:id/steps`、`/logs`、`/events/:seq` 与排队位；508b（M1-4，`b3efcc3`）已实现 `POST /runs/:id/resume`、S-13 门禁（real 注入 `assertRunResumeAllowed`，demo 和未注入时 fail-closed）、`42230` 正反测试、先排队取得槽位再建会话、`run_steps` 承载审批请求和结果以及错误步骤；508c 待真实 Codex thread / Claude session 原生续接实测（需要真实 CLI 调用；P2b 预算已用完，需产品负责人重新批预算）；`PATCH /runs/:id/state` 仍未实现。
 18. **预授权规则与低危自动放行**：只有审批单和类型枚举；预授权规则仍是前端本地设置。
 19. **SSE 客户端重连策略**：服务端心跳/续传已实现；客户端退避与最大重试次数未定。
 20. **模型来源/执行者分页过滤**：`GET /model-providers` 忽略 `kind/enabled/page/pageSize`；`GET /executors` 不支持 `page/pageSize`。
@@ -662,7 +661,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | 合入方式 | `merge/m1-1` 以 `--ff-only` 合入 main，代码 HEAD `408c1a3`（源分支 `feat/be-402` @ `06e5971`、`feat/be-501b` @ `159623d`、`feat/be-508` @ `5a33405`、`feat/be-509` @ `d56c1e6`）；文档提交随 M1-1 收口单追加 |
 | BE-402 | 402a 已合入：GatewayManager 生命周期与数据目录 ACL，用 fake ProcessManager 验证；402b 待办：真实 Magpie 资源（`SHA256SUMS` 为空，校验返回 `MANIFEST_EMPTY`）、真实 procguard Job 树、生产 ACL、生产接入、端口改为 `:0` 加 `gateway.json` 消除选端口竞争窗口 |
 | BE-501 | 501b 已合入：临时 `GIT_INDEX_FILE` 快照、文件级摘要、预暂存文件保护、`changes` 表写入、`change.updated`、`index.lock` 失败事件、`changeRoutes` 注册；待决：目前只在 `succeeded` 时自动快照，和 ARCHITECTURE「运行结束快照」的写法有差异；501a 两个旧遗留（反斜杠归一化、`revert-incomplete` 未 `syncWorktreeState`）保持不变 |
-| BE-508 | 508a 已合入：运行列表（分页对象）、`steps`、`logs`、单事件、排队位；508b 待办：`POST /runs/:id/resume`、S-13 门禁、VR-208/212 条件、`42230` 正反测试、`run_steps` 承载审批请求和错误事件；`GET /runs` 分页对象需 FE-04 适配 |
+| BE-508 | 508a 已合入：运行列表（分页对象）、`steps`、`logs`、单事件、排队位；508b（M1-4，`b3efcc3`）已完成：`POST /runs/:id/resume`、S-13 门禁、`42230` 正反测试、先排队取得槽位再建会话、`run_steps` 承载审批请求和结果以及错误步骤；508c 待办：真实 Codex thread / Claude session 原生续接实测（需要真实 CLI 调用；P2b 预算已用完，需产品负责人重新批预算）；`GET /runs` 分页对象已由 FE-04a 适配 |
 | BE-509 | 509a 已合入：refresh/archive、按 `last_opened_at` 排序、app-state、执行者软删除、`/worktrees` 和 cleanup、`40920`、`worktreeRetentionDays`；509b 当时待办：bootstrap 扩充、启动自动清理、demo wrapper 转发、`orphanedDiskWorktrees` 前端展示（归 FE-01/FE-08）（2026-12-11 已由 M1-3 完成，见第十七节） |
 | 验证 | 代码树与已全量验证的 `408c1a3` 相同，本单只追加文档；只检查 `git diff --check`、UTF-8 无 BOM 与 LF 换行，不重复跑 npm / 测试 |
 
@@ -670,7 +669,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 
 - 前端 SSE 类型还没有 `change.updated`，BE-501b 的后端事件前端暂不消费。
 - ~~`GET /runs` 已从数组改为分页对象，FE-04 未适配前不能直接切换。~~ FE-04a（M1-2，`eb99710`）已完成分页对象适配。
-- 402b、508b、509b 的待办见上表；501b 快照触发时机待决。
+- 402b、509b 的待办见上表；508b 已由 M1-4 完成，508c 待真实 CLI 原生续接实测；501b 快照触发时机待决。
 - 501a 旧遗留不变：`assertSafeRelativePath` 不做 Windows 反斜杠归一化；`revert-incomplete` 在 `update-ref` 之后抛出前未调用 `syncWorktreeState`。
 - ~~BE-502 合并状态更新仍未做。~~ 502（M1-2，`eb99710`）已补上任务完成与 worktree/changes 状态更新。
 
@@ -682,7 +681,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | :--- | :--- |
 | 合入方式 | `merge/m1-2` 以 `--ff-only` 合入 main，代码接线 HEAD `eb99710`，集成分支 HEAD `2e045f3`；源分支 `feat/be-403` @ `62c3e9c`、`feat/be-507` @ `6c8e642` / `eb1288c`、`feat/be-404` @ `566cc70`、`feat/fe-04` @ `7320324`、`feat/fe-01` @ `34516c4` / `c5786ce`、`feat/be-502` @ `74e31bc` / `92457c0` / `64c37c1`；文档提交号为本次收口提交（本提交） |
 | BE-502 | ✅ 已完成：脏目标、目标前进、merge-tree 冲突预检；三来源 hooks；合并审批；`--no-ff`/squash；冲突三选项与解除后重试；合并前后 HEAD 记录与重读；任务完成及 worktree/changes 状态更新 |
-| BE-507 | 507a 已合入：Inbox 聚合/排序/等待时长、`inbox.updated` 防抖、通知落库/查询/read-all、S-02 分类解除、S-13 条件筛选与 `42230` 门禁、`POST /tasks/:id/unblock`；507b 待办：S-13 的真实续接执行归 BE-508b |
+| BE-507 | 507a 已合入：Inbox 聚合/排序/等待时长、`inbox.updated` 防抖、通知落库/查询/read-all、S-02 分类解除、S-13 条件筛选与 `42230` 门禁、`POST /tasks/:id/unblock`；507b 待办：S-13 的真实续接执行归 BE-508b（M1-4 `b3efcc3` 已完成 508b；508c 待真实 CLI 原生续接实测） |
 | BE-403 | 403a 已合入：厂商新建/修改/删除事务提交后同步 Magpie，密钥随 `provider_secrets` 更新，网关失败记录待同步并可重试，AC-23 脱敏覆盖接口/日志/SSE/数据库/待同步快照；403b 待办：生产动态网关地址与 Admin Key 注册，依赖 BE-402b |
 | BE-404 | 404a 已合入：`GET /gateway`、`POST /gateway/start|stop`、`POST /model-providers/:id/test` 路由与契约测试；404b 待办：生产启停依赖 BE-402b，当前 `server/app.ts` 以 `gateway: null` 注册 |
 | FE-04 | 04a 已合入：real 运行列表/详情/分页、步骤时间线与原始事件、只读日志、用量来源、终止、排队位/取消/提到队首、steer 能力查询与门禁展示；04b 待办：real 下 steer、暂停/继续、发起新运行、保存为存证仍禁用或提示未接入 |
@@ -702,12 +701,12 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | 项 | 结果 |
 | :--- | :--- |
 | 合入方式 | `merge/m1-3` 以 `--ff-only` 合入 main，代码 HEAD `b20845d`，W 接线 `5e884f3`；源分支 `feat/be-503` @ `457f642`、`feat/be-504b` @ `1840214`、`feat/be-405a` @ `5830028`、`feat/be-509b` @ `ca0f3fd`、`feat/fe-05` @ `cf4707a`、`feat/fe-06` @ `dc12cf2`、`feat/fe-08` @ `020ceac` / 文案修正 `fb28602`；文档提交号为本次收口提交（本提交） |
-| BE-503 | ✅ 已完成：运行终态自动登记运行报告，合并成功后登记代码 Diff、运行报告与审批记录；迁移 017 提供来源幂等账本；服务端计算 SHA-256，重复事件、重启与 stop 均有测试 |
+| BE-503 | 503a ✅ 已完成：运行终态自动登记运行报告，合并成功后登记代码 Diff、运行报告与审批记录；迁移 017 提供来源幂等账本；服务端计算 SHA-256，重复事件、重启与 stop 均有测试。503b ✅ 已完成（M1-4，`b3efcc3`；源分支 `feat/be-503b`，提交 `6455f78`）：`POST /runs/:id/save-evidence`（服务端计算哈希，幂等）、单个和批量归档（只写 `archived_at`，不物理删除）、`GET /evidence/archived/list`、`/evidence/:id/content`、`/goals/:id/evidence-chain`、`/goals/:id/evidence-missing`；测试 `server/test/be503b-evidence-extra.test.ts`；路由 `server/routes/evidenceExtraRoutes.ts` 由 W 在 `server/app.ts` real 段注册；待决：默认 `GET /evidence` 是否排除已归档存证，契约未定 |
 | BE-504 | 504b ✅ 已完成：六类卡片幂等投影；`POST /conversations/:id/messages` 实现运行中 steer / 下一轮降级；`PATCH /goals/:id`；`conversationRoutes` 注册；504a 的 `listGoals` N+1 改为批量查询 |
 | BE-405 | 405a ✅ 已完成：envInjector 纯数据生成，Codex/Claude 适配器显式注入、托管 `CODEX_HOME`、配置清理与 fail closed 测试；405b 待办：BE-402b 真实网关资源/地址/Admin Key，以及 envInjector 接入 RunSupervisor/生产运行链路 |
 | BE-509 | 509b ✅ 已完成：bootstrap 的 `orphanedDiskWorktrees`/`worktreeRetentionDays`、启动自动清理、demo wrapper 转发；严格 `40920` 且保留 S-13 可续接项 |
 | FE-05 | ✅ 已完成：真实变更列表/单文件 diff/二进制/截断、撤销确认、合并确认、`40910/40911` 错误保留与冲突三选项均有源码和测试 |
-| FE-06 | 06a ✅ 已完成：审批/退回/拒绝二次确认、Inbox 聚合排序、顶栏高风险只读、通知、S-11 命令原文门禁、S-02 分类审批、credential 文案与 `42230` 提示；06b 待办：S-13 real 续接（BE-508b）与 `AgentsModule` 权限选项和真实策略枚举对齐 |
+| FE-06 | 06a ✅ 已完成：审批/退回/拒绝二次确认、Inbox 聚合排序、顶栏高风险只读、通知、S-11 命令原文门禁、S-02 分类审批、credential 文案与 `42230` 提示；06b 待办：S-13 real 续接（BE-508c：真实 Codex thread / Claude session 原生续接实测）与 `AgentsModule` 权限选项和真实策略枚举对齐 |
 | FE-08 | 08a ✅ 已完成：执行者检测/能力门禁、价格表、超时/合并/关闭策略、worktree 列表/清理/孤儿目录、执行者删除、模型来源与连接测试、网关状态/启停接口接线；08b 待办：BE-402b 真实网关数据，real 页当前显示「未接入」 |
 | 验证 | 两种 SQLite 驱动 `npm test` 均为 673 tests / 666 pass / 0 fail / 7 skipped；e2e 16 passed；本单只追加文档，不重跑 npm / 测试 |
 
@@ -717,3 +716,16 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - `be509-worktrees.test.ts:180` 偶发 `skipped`≠`removed`，失败方向安全，复跑通过。
 - 单测中的 `database connection is not open` 是事件发布层夹具告警，尚未消除。
 - 上述两条偶发与 P4 一起，留到下一次进程类测试专项处理。
+
+---
+
+## 十八、2026-12-11 M1-4：BE-503b / BE-505 / BE-506a / BE-508b
+
+| 项 | 结果 |
+| :--- | :--- |
+| 合入方式 | `merge/m1-4` 以 `--ff-only` 合入 main，代码 HEAD `b3efcc3`，W 接线 `b3efcc3`；源分支 `feat/be-503b` @ `6455f78`、`feat/be-505` @ `f9483d9` / `2b945f5`、`feat/be-506` @ `aabcff5`、`feat/be-508b` @ `0a8187a`；文档提交号为本次收口提交（本提交） |
+| BE-503 | 503b ✅ 已完成：`POST /runs/:id/save-evidence`（服务端计算哈希，幂等）、单个和批量归档（只写 `archived_at`，不物理删除）、`GET /evidence/archived/list`、`/evidence/:id/content`、`/goals/:id/evidence-chain`、`/goals/:id/evidence-missing`；路由 `server/routes/evidenceExtraRoutes.ts` 由 W 在 `server/app.ts` real 段注册；测试 `server/test/be503b-evidence-extra.test.ts`；待决：默认 `GET /evidence` 是否排除已归档存证 |
+| BE-505 | ✅ 已完成：`GET /goals/:id/context`、`GET /goals/:id/subagents`（含用量回退）、`GET /goals/:id/search`（SQL 严格限定 `goal_id`，不读文件系统、凭据和 `file_path`）；前端接入另列 FE-03 / FE-02 |
+| BE-506 | 506a ✅ 已完成：任务列表过滤（`q`、`executorId`/`ownerId`、`goalId`）、`GET /tasks/:id/commits`、`/deliverables`、worktree 字段、受限 `PATCH /tasks/:id/state`；506b 待办：关闭旧的 `PATCH /tasks/:id/status` 用户面、retry 重新派发、工作运行取消要真正终止、commits 按 `base_commit` 截断、deliverables 分页和归档口径 |
+| BE-508 | 508b ✅ 已完成：`POST /runs/:id/resume`、S-13 门禁（real 注入 `assertRunResumeAllowed`，demo 和未注入时 fail-closed）、`42230` 正反测试、先排队取得槽位再建会话、`run_steps` 承载审批请求和结果以及错误步骤；508c 待办：真实 Codex thread / Claude session 原生续接实测（需要真实 CLI 调用；P2b 预算已用完，需产品负责人重新批预算） |
+| 验证 | M1-4 全量验证已通过：`m1-4-merge-verify.log`、`m1-4-merge-verify-nodesqlite.log`、`m1-4-merge-e2e.log`；本单只改文档，只检查 `git diff --check`、UTF-8 无 BOM 与 LF 换行，不重跑 npm / 测试 |
