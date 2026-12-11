@@ -4,7 +4,9 @@ import {
   Check,
   Copy,
   Download,
+  GitBranch,
   Globe,
+  Loader2,
   Mic,
   Monitor,
   Plus,
@@ -19,6 +21,22 @@ import {
 } from 'lucide-react';
 import { ModelProviderConfig, SettingsTabId } from '../../types/platform';
 import { CustomSelect } from '../common/CustomSelect';
+import { useSettingsStore, useUiStore } from '../../stores';
+import type { RealApiError } from '../../services/api/http';
+import {
+  pricingApi,
+  type PricingRow,
+  type UpsertPricingInput,
+} from '../../services/api/pricingApi';
+import {
+  describeWorktreeError,
+  worktreesApi,
+  type AutoCleanItem,
+  type WorktreeCleanupResult,
+  type WorktreeDto,
+  type WorktreeErrorView,
+} from '../../services/api/worktreesApi';
+import { middleTruncatePath } from '../../utils/workbenchHelpers';
 
 const EXT_SETTINGS_STORAGE_KEY = 'nexus_extended_settings_v1';
 
@@ -48,6 +66,12 @@ export interface ExtendedSettingsState {
   worktreeBranchPrefix: string;
   worktreeAutoCleanup: boolean;
   worktreeMaxParallel: number;
+  runTimeoutChatMin: number;
+  runTimeoutCodingMin: number;
+  runTimeoutLongMin: number;
+  runQueueTimeoutMin: number;
+  mergeStrategy: 'merge' | 'squash';
+  closeStrategy: 'graceful' | 'immediate';
 
   // 桌宠
   petEnabled: boolean;
@@ -106,6 +130,12 @@ const DEFAULT_EXT_SETTINGS: ExtendedSettingsState = {
   worktreeBranchPrefix: 'work/',
   worktreeAutoCleanup: true,
   worktreeMaxParallel: 4,
+  runTimeoutChatMin: 5,
+  runTimeoutCodingMin: 30,
+  runTimeoutLongMin: 120,
+  runQueueTimeoutMin: 0,
+  mergeStrategy: 'merge',
+  closeStrategy: 'graceful',
 
   petEnabled: false,
   petStyle: 'minimal',
@@ -501,6 +531,767 @@ export const PreferencesKlausBlocks: React.FC<PreferencesKlausBlocksProps> = ({
   );
 };
 
+const DEMO_PRICING_ROWS: PricingRow[] = [
+  {
+    id: 'demo-price-codex',
+    vendor_id: null,
+    model_pattern: 'gpt-5.3-codex',
+    input_per_mtok_rmb: 2,
+    cached_input_per_mtok_rmb: 0.5,
+    output_per_mtok_rmb: 8,
+    source: 'builtin',
+    updated_at: '2026-10-10 14:35',
+  },
+  {
+    id: 'demo-price-deepseek',
+    vendor_id: 'vendor-deepseek',
+    model_pattern: 'deepseek-*',
+    input_per_mtok_rmb: 1,
+    cached_input_per_mtok_rmb: 0.2,
+    output_per_mtok_rmb: 4,
+    source: 'user',
+    updated_at: '2026-10-12 09:20',
+  },
+];
+
+export const PricingSettingsPanel: React.FC = () => {
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const addToast = useUiStore((s) => s.addToast);
+  const [rows, setRows] = useState<PricingRow[]>(DEMO_PRICING_ROWS);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [modelPattern, setModelPattern] = useState('');
+  const [vendorId, setVendorId] = useState('');
+  const [inputPrice, setInputPrice] = useState('');
+  const [cachedPrice, setCachedPrice] = useState('');
+  const [outputPrice, setOutputPrice] = useState('');
+
+  const loadPricing = async () => {
+    if (!isRealDataMode) {
+      setRows(DEMO_PRICING_ROWS);
+      setError('');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const result = await pricingApi.list();
+      setRows(result.items);
+    } catch (err) {
+      const e = err as RealApiError;
+      setError(`读取价格表失败：${e.message}${e.code ? `（${e.code}）` : ''}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadPricing();
+  }, [isRealDataMode]);
+
+  const resetForm = () => {
+    setModelPattern('');
+    setVendorId('');
+    setInputPrice('');
+    setCachedPrice('');
+    setOutputPrice('');
+  };
+
+  const handleSave = async () => {
+    const pattern = modelPattern.trim();
+    const input = Number(inputPrice);
+    const output = Number(outputPrice);
+    const cached = cachedPrice.trim() ? Number(cachedPrice) : null;
+    if (!pattern) {
+      addToast('请填写模型匹配规则', '例如 deepseek-*', 'warning');
+      return;
+    }
+    if (!Number.isFinite(input) || input <= 0 || !Number.isFinite(output) || output <= 0) {
+      addToast('价格必须为正数', '输入与输出单价需大于 0', 'warning');
+      return;
+    }
+    if (cached !== null && (!Number.isFinite(cached) || cached <= 0)) {
+      addToast('缓存价格必须为正数或留空', undefined, 'warning');
+      return;
+    }
+
+    const payload: UpsertPricingInput = {
+      modelPattern: pattern,
+      vendorId: vendorId.trim() || null,
+      inputPerMtokRmb: input,
+      cachedInputPerMtokRmb: cached,
+      outputPerMtokRmb: output,
+    };
+
+    if (!isRealDataMode) {
+      const now = new Date().toISOString();
+      setRows((prev) => [
+        {
+          id: `demo-price-${Date.now()}`,
+          vendor_id: payload.vendorId ?? null,
+          model_pattern: payload.modelPattern,
+          input_per_mtok_rmb: payload.inputPerMtokRmb,
+          cached_input_per_mtok_rmb: payload.cachedInputPerMtokRmb ?? null,
+          output_per_mtok_rmb: payload.outputPerMtokRmb,
+          source: 'user',
+          updated_at: now,
+        },
+        ...prev.filter(
+          (row) =>
+            !(
+              row.model_pattern === payload.modelPattern &&
+              (row.vendor_id ?? null) === (payload.vendorId ?? null)
+            )
+        ),
+      ]);
+      resetForm();
+      addToast('价格已保存（演示）', payload.modelPattern);
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    try {
+      await pricingApi.upsert(payload);
+      resetForm();
+      await loadPricing();
+      addToast('价格已保存', payload.modelPattern);
+    } catch (err) {
+      const e = err as RealApiError;
+      setError(`保存价格失败：${e.message}${e.code ? `（${e.code}）` : ''}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleEdit = (row: PricingRow) => {
+    setModelPattern(row.model_pattern);
+    setVendorId(row.vendor_id ?? '');
+    setInputPrice(String(row.input_per_mtok_rmb));
+    setCachedPrice(
+      row.cached_input_per_mtok_rmb === null
+        ? ''
+        : String(row.cached_input_per_mtok_rmb)
+    );
+    setOutputPrice(String(row.output_per_mtok_rmb));
+  };
+
+  const inputClass =
+    'w-full h-8 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] text-[12px] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:outline-none focus:border-[var(--color-text)]';
+
+  return (
+    <section className="space-y-2.5" data-testid="settings-pricing-section">
+      <div className="flex items-center justify-between gap-3 px-0.5">
+        <h2 className="text-[13px] font-semibold text-[var(--color-text)]">价格表</h2>
+        <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--color-surface-muted)] text-[10.5px] text-[var(--color-text-secondary)]">
+          {isRealDataMode ? '真实接口' : '演示'}
+        </span>
+      </div>
+      <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] p-5 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <p className="text-[12px] text-[var(--color-text-secondary)]">
+            按「厂商 + 模型匹配规则」覆盖计价；单位：元 / 百万 Token。留空厂商表示通用价格。
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadPricing()}
+            disabled={loading}
+            className="h-8 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text)] inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>刷新</span>
+          </button>
+        </div>
+
+        {error && (
+          <div
+            data-testid="settings-pricing-error"
+            className="rounded-[8px] border border-[var(--color-danger)]/35 bg-[var(--color-danger-bg)] px-3 py-2 text-[12px] text-[var(--color-danger)]"
+          >
+            {error}
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+          <input
+            type="text"
+            value={modelPattern}
+            onChange={(event) => setModelPattern(event.target.value)}
+            placeholder="模型规则 *"
+            aria-label="模型匹配规则"
+            className={inputClass}
+          />
+          <input
+            type="text"
+            value={vendorId}
+            onChange={(event) => setVendorId(event.target.value)}
+            placeholder="厂商 ID（可空）"
+            aria-label="厂商 ID"
+            className={inputClass}
+          />
+          <input
+            type="number"
+            min={0}
+            step={0.01}
+            value={inputPrice}
+            onChange={(event) => setInputPrice(event.target.value)}
+            placeholder="输入 / Mtok"
+            aria-label="输入价格"
+            className={inputClass}
+          />
+          <input
+            type="number"
+            min={0}
+            step={0.01}
+            value={cachedPrice}
+            onChange={(event) => setCachedPrice(event.target.value)}
+            placeholder="缓存 / Mtok"
+            aria-label="缓存输入价格"
+            className={inputClass}
+          />
+          <input
+            type="number"
+            min={0}
+            step={0.01}
+            value={outputPrice}
+            onChange={(event) => setOutputPrice(event.target.value)}
+            placeholder="输出 / Mtok"
+            aria-label="输出价格"
+            className={inputClass}
+          />
+        </div>
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={resetForm}
+            className="h-8 px-3 rounded-[7px] border border-[var(--color-border)] text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            data-testid="settings-pricing-save"
+            onClick={() => void handleSave()}
+            disabled={loading}
+            className="h-8 px-3 rounded-[7px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12px] font-medium disabled:opacity-40 cursor-pointer"
+          >
+            保存价格
+          </button>
+        </div>
+
+        <div className="overflow-x-auto rounded-[9px] border border-[var(--color-border)]">
+          <table className="w-full text-left border-collapse text-[12px]">
+            <thead>
+              <tr className="border-b border-[var(--color-border)] bg-[var(--color-panel)] text-[11.5px] text-[var(--color-text-secondary)]">
+                <th className="py-2 px-3 font-medium">模型规则</th>
+                <th className="py-2 px-3 font-medium">厂商</th>
+                <th className="py-2 px-3 font-medium text-right">输入</th>
+                <th className="py-2 px-3 font-medium text-right">缓存</th>
+                <th className="py-2 px-3 font-medium text-right">输出</th>
+                <th className="py-2 px-3 font-medium">来源</th>
+                <th className="py-2 px-3 font-medium text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--color-border)]">
+              {rows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="py-8 text-center text-[12px] text-[var(--color-text-muted)]"
+                  >
+                    {loading ? '正在读取价格表…' : '暂无价格记录'}
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => (
+                  <tr key={row.id} data-testid={`pricing-row-${row.id}`}>
+                    <td className="py-2 px-3 font-mono text-[var(--color-text)]">
+                      {row.model_pattern}
+                    </td>
+                    <td className="py-2 px-3 text-[var(--color-text-secondary)]">
+                      {row.vendor_id ?? '通用'}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono">
+                      {row.input_per_mtok_rmb}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono">
+                      {row.cached_input_per_mtok_rmb ?? '—'}
+                    </td>
+                    <td className="py-2 px-3 text-right font-mono">
+                      {row.output_per_mtok_rmb}
+                    </td>
+                    <td className="py-2 px-3">
+                      <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--color-surface-muted)] text-[10.5px] text-[var(--color-text-secondary)]">
+                        {row.source === 'user' ? '用户覆盖' : '内置'}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => handleEdit(row)}
+                        className="text-[11.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer"
+                      >
+                        编辑
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+};
+
+interface RuntimePolicyPanelProps {
+  ext: ExtendedSettingsState;
+  updateExt: <K extends keyof ExtendedSettingsState>(
+    key: K,
+    value: ExtendedSettingsState[K]
+  ) => void;
+  isRealDataMode: boolean;
+}
+
+export const RuntimePolicyPanel: React.FC<RuntimePolicyPanelProps> = ({
+  ext,
+  updateExt,
+  isRealDataMode,
+}) => {
+  const notConnected = (
+    <span className="px-2 py-0.5 rounded-[5px] bg-[var(--color-surface-muted)] text-[11px] text-[var(--color-text-secondary)]">
+      未接入
+    </span>
+  );
+  const inputClass =
+    'w-24 h-8 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] text-[12px] font-mono text-[var(--color-text)]';
+
+  return (
+    <section className="space-y-2.5" data-testid="settings-runtime-policy-section">
+      <h2 className="text-[13px] font-semibold text-[var(--color-text)] px-0.5">
+        执行与合并策略
+      </h2>
+      <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
+        <SettingRow
+          title="任务超时（聊天 / 编码 / 长任务）"
+          desc={
+            isRealDataMode
+              ? '后端已有分级超时，但没有设置读写接口；real 模式不展示不可信的本地值。'
+              : '演示配置：到点后先优雅停止，再强杀，运行记录标记为超时。'
+          }
+          control={
+            isRealDataMode ? (
+              notConnected
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  value={ext.runTimeoutChatMin}
+                  onChange={(event) =>
+                    updateExt('runTimeoutChatMin', Number(event.target.value))
+                  }
+                  aria-label="聊天任务超时分钟"
+                  className={inputClass}
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={ext.runTimeoutCodingMin}
+                  onChange={(event) =>
+                    updateExt('runTimeoutCodingMin', Number(event.target.value))
+                  }
+                  aria-label="编码任务超时分钟"
+                  className={inputClass}
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={ext.runTimeoutLongMin}
+                  onChange={(event) =>
+                    updateExt('runTimeoutLongMin', Number(event.target.value))
+                  }
+                  aria-label="长任务超时分钟"
+                  className={inputClass}
+                />
+              </div>
+            )
+          }
+        />
+        <SettingRow
+          title="排队超时"
+          desc="0 表示不限制；仅演示配置，尚未写入后端。"
+          control={
+            isRealDataMode ? (
+              notConnected
+            ) : (
+              <input
+                type="number"
+                min={0}
+                value={ext.runQueueTimeoutMin}
+                onChange={(event) =>
+                  updateExt('runQueueTimeoutMin', Number(event.target.value))
+                }
+                aria-label="排队超时分钟"
+                className={inputClass}
+              />
+            )
+          }
+        />
+        <SettingRow
+          title="合并策略"
+          desc={
+            isRealDataMode
+              ? '后端读取 settings.mergeStrategy，但没有设置读写接口。'
+              : '演示配置：合并提交或 squash 后写入目标分支。'
+          }
+          control={
+            isRealDataMode ? (
+              notConnected
+            ) : (
+              <KlausSegmented
+                value={ext.mergeStrategy}
+                options={[
+                  { id: 'merge', label: '合并提交' },
+                  { id: 'squash', label: 'Squash' },
+                ]}
+                onChange={(value) =>
+                  updateExt('mergeStrategy', value as 'merge' | 'squash')
+                }
+              />
+            )
+          }
+        />
+        <SettingRow
+          title="关闭策略"
+          desc={
+            isRealDataMode
+              ? '后端进程关闭策略没有设置接口；real 模式不提供可编辑假开关。'
+              : '演示配置：关闭应用时先优雅停止，超时后强杀进程树。'
+          }
+          control={
+            isRealDataMode ? (
+              notConnected
+            ) : (
+              <KlausSegmented
+                value={ext.closeStrategy}
+                options={[
+                  { id: 'graceful', label: '优雅停止后强杀' },
+                  { id: 'immediate', label: '立即强杀' },
+                ]}
+                onChange={(value) =>
+                  updateExt('closeStrategy', value as 'graceful' | 'immediate')
+                }
+              />
+            )
+          }
+        />
+      </div>
+      {isRealDataMode && (
+        <div className="text-[11.5px] text-[var(--color-text-muted)] px-0.5">
+          以上策略当前由后端默认值或部署配置决定，页面只展示“未接入”，不会伪造保存成功。
+        </div>
+      )}
+    </section>
+  );
+};
+
+const WORKTREE_STATUS_LABEL: Record<WorktreeDto['status'], string> = {
+  creating: '创建中',
+  ready: '就绪',
+  in_use: '使用中',
+  merged: '已合并',
+  removing: '删除中',
+  removed: '已删除',
+  orphaned: '孤立',
+  failed: '失败',
+};
+
+const WORKTREE_REASON_LABEL: Record<'dirty' | 'unmerged_commits', string> = {
+  dirty: '工作区有未提交改动',
+  unmerged_commits: '存在未合并提交',
+};
+
+type WorktreePanelError = WorktreeErrorView & { title: string };
+
+export const WorktreeSettingsPanel: React.FC = () => {
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const addToast = useUiStore((s) => s.addToast);
+  const [items, setItems] = useState<WorktreeDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState<'cleanup' | 'remove' | null>(null);
+  const [error, setError] = useState<WorktreePanelError | null>(null);
+  const [pending, setPending] = useState<
+    { kind: 'cleanup' } | { kind: 'remove'; item: WorktreeDto } | null
+  >(null);
+  const [cleanupResult, setCleanupResult] = useState<WorktreeCleanupResult | null>(
+    null
+  );
+
+  const loadWorktrees = async () => {
+    if (!isRealDataMode) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await worktreesApi.list();
+      setItems(result.items);
+    } catch (err) {
+      const e = err as RealApiError;
+      setError({ ...describeWorktreeError(e), title: '读取工作树失败' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadWorktrees();
+  }, [isRealDataMode]);
+
+  if (!isRealDataMode) {
+    return (
+      <div
+        data-testid="settings-worktree-demo-note"
+        className="rounded-[10px] border border-dashed border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[12px] text-[var(--color-text-muted)]"
+      >
+        工作树列表与清理在 real 模式读取后端；演示模式不伪造工作树数据。
+      </div>
+    );
+  }
+
+  const handleCleanup = async () => {
+    setPending(null);
+    setBusy('cleanup');
+    setError(null);
+    try {
+      const result = await worktreesApi.cleanup();
+      setCleanupResult(result);
+      addToast(
+        '工作树清理完成',
+        `保留 ${result.retentionDays} 天，共处理 ${result.total} 项`
+      );
+      await loadWorktrees();
+    } catch (err) {
+      const e = err as RealApiError;
+      setError({ ...describeWorktreeError(e), title: '工作树清理失败' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRemove = async (item: WorktreeDto) => {
+    setPending(null);
+    setBusy('remove');
+    setError(null);
+    try {
+      const result = await worktreesApi.remove(item.id);
+      addToast(
+        result.status === 'removed' ? '工作树已删除' : '工作树已进入后台删除',
+        `${item.branch} · 分支保留`
+      );
+      await loadWorktrees();
+    } catch (err) {
+      const e = err as RealApiError;
+      setError({ ...describeWorktreeError(e), title: '删除工作树失败' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const renderCleanupItem = (item: AutoCleanItem) => {
+    const actionLabel =
+      item.action === 'removed'
+        ? '已删除'
+        : item.action === 'removing'
+          ? '后台删除中'
+          : '已跳过';
+    return (
+      <div
+        key={item.worktreeId}
+        className="flex items-start justify-between gap-3 text-[11.5px]"
+      >
+        <span className="font-mono text-[var(--color-text-secondary)] truncate">
+          {middleTruncatePath(item.path, 56)}
+        </span>
+        <span className="shrink-0 text-[var(--color-text-muted)]">
+          {actionLabel} · {item.reason}
+        </span>
+      </div>
+    );
+  };
+
+  return (
+    <section className="space-y-2.5" data-testid="settings-worktree-panel">
+      <div className="flex items-center justify-between gap-3 px-0.5">
+        <div>
+          <h2 className="text-[13px] font-semibold text-[var(--color-text)]">工作树列表</h2>
+          <p className="text-[11.5px] text-[var(--color-text-secondary)] mt-0.5">
+            只读展示后端 worktrees；删除预检失败（40920）会保留后端原文与原因。
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="worktree-refresh-btn"
+            onClick={() => void loadWorktrees()}
+            disabled={loading || busy !== null}
+            className="h-8 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text)] inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>刷新</span>
+          </button>
+          <button
+            type="button"
+            data-testid="worktree-cleanup-btn"
+            onClick={() => setPending({ kind: 'cleanup' })}
+            disabled={loading || busy !== null || items.length === 0}
+            className="h-8 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] text-[var(--color-text)] inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>清理已合并</span>
+          </button>
+        </div>
+      </div>
+
+      {pending && (
+        <div
+          data-testid="worktree-confirm"
+          className="rounded-[9px] border border-[var(--color-warning)]/35 bg-[var(--color-warning-bg)] px-3.5 py-3 text-[12px] text-[var(--color-text)] space-y-2"
+        >
+          <div>
+            {pending.kind === 'cleanup'
+              ? '确认按后端保留天数清理已合并且无未提交改动的工作树？有可续接中断运行的 worktree 会被跳过。'
+              : `确认删除工作树「${pending.item.branch}」？未提交改动或未合并提交会被 40920 拒绝。`}
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPending(null)}
+              className="h-7 px-2.5 rounded-[6px] border border-[var(--color-border)] text-[11.5px] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              data-testid="worktree-confirm-btn"
+              onClick={() => {
+                if (pending.kind === 'cleanup') void handleCleanup();
+                else void handleRemove(pending.item);
+              }}
+              className="h-7 px-2.5 rounded-[6px] bg-[var(--color-text)] text-[var(--color-surface)] text-[11.5px] font-medium cursor-pointer"
+            >
+              确认
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div
+          data-testid="worktree-error"
+          className="rounded-[8px] border border-[var(--color-danger)]/35 bg-[var(--color-danger-bg)] px-3.5 py-2.5 text-[12px] text-[var(--color-danger)] space-y-1"
+        >
+          <div className="font-medium">
+            {error.title}
+            {error.code ? `（${error.code}）` : ''}
+          </div>
+          <div>{error.message}</div>
+          {error.reason && (
+            <div>原因：{WORKTREE_REASON_LABEL[error.reason]}</div>
+          )}
+        </div>
+      )}
+
+      {cleanupResult && (
+        <div
+          data-testid="worktree-cleanup-result"
+          className="rounded-[9px] border border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-3 space-y-1.5"
+        >
+          <div className="text-[12px] font-medium text-[var(--color-text)]">
+            清理结果 · 保留 {cleanupResult.retentionDays} 天 · 共 {cleanupResult.total} 项
+          </div>
+          {cleanupResult.items.length === 0 ? (
+            <div className="text-[11.5px] text-[var(--color-text-muted)]">没有可清理项</div>
+          ) : (
+            cleanupResult.items.map(renderCleanupItem)
+          )}
+        </div>
+      )}
+
+      <div className="rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
+        {loading ? (
+          <div className="py-10 text-center text-[12px] text-[var(--color-text-muted)] inline-flex w-full items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            正在读取工作树…
+          </div>
+        ) : items.length === 0 ? (
+          <div className="py-10 text-center text-[12px] text-[var(--color-text-muted)]">
+            暂无工作树
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--color-border)]">
+            {items.map((item) => (
+              <div
+                key={item.id}
+                data-testid={`worktree-row-${item.id}`}
+                className="px-4 py-3 flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[var(--color-text)]">
+                      <GitBranch className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
+                      {item.branch}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--color-surface-muted)] text-[10.5px] text-[var(--color-text-secondary)]">
+                      {WORKTREE_STATUS_LABEL[item.status]}
+                    </span>
+                    {item.dirty && (
+                      <span className="px-1.5 py-0.5 rounded-[5px] bg-[var(--color-warning-bg)] text-[10.5px] text-[var(--color-warning)]">
+                        有未提交改动
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className="text-[11.5px] font-mono text-[var(--color-text-secondary)] truncate"
+                    title={item.path}
+                  >
+                    {middleTruncatePath(item.path, 72)}
+                  </div>
+                  {item.lastError && (
+                    <div className="text-[11px] text-[var(--color-danger)]">
+                      {item.lastError}
+                    </div>
+                  )}
+                  <div className="text-[10.5px] text-[var(--color-text-muted)]">
+                    更新 {item.updatedAt} · 删除尝试 {item.removalAttempts} 次
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid={`worktree-remove-${item.id}`}
+                  onClick={() => setPending({ kind: 'remove', item })}
+                  disabled={
+                    busy !== null || item.status === 'removing' || item.status === 'removed'
+                  }
+                  className="h-7 px-2.5 rounded-[6px] border border-[var(--color-border)] text-[11.5px] text-[var(--color-danger)] hover:bg-[var(--color-danger-bg)] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                >
+                  删除
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {busy && (
+        <div className="text-[11.5px] text-[var(--color-text-muted)] inline-flex items-center gap-1.5">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          {busy === 'cleanup' ? '正在清理工作树…' : '正在删除工作树…'}
+        </div>
+      )}
+    </section>
+  );
+};
+
 interface ExtendedSettingsTabViewProps {
   tab: SettingsTabId;
   ext: ExtendedSettingsState;
@@ -519,6 +1310,7 @@ export const ExtendedSettingsTabView: React.FC<ExtendedSettingsTabViewProps> = (
   modelProviders,
   addToast,
 }) => {
+  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   // Local interactive states for list-based tabs (friends, archived-chats, hooks)
   const [friends, setFriends] = useState([
     { id: 'f-1', name: '林晨', handle: '@linchen', status: '在线', note: '共享前端架构与评测工作流' },
@@ -724,60 +1516,72 @@ export const ExtendedSettingsTabView: React.FC<ExtendedSettingsTabViewProps> = (
             管理 Git 隔离工作树（git worktree）的存放路径、分支前缀与清理策略
           </p>
         </div>
-        <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
-          <SettingRow
-            title="工作树根目录"
-            desc="相对项目根目录或绝对路径"
-            control={
-              <input
-                type="text"
-                value={ext.worktreeBaseDir}
-                onChange={(e) => updateExt('worktreeBaseDir', e.target.value)}
-                aria-label="工作树根目录"
-                className="w-56 h-8 px-2.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)] font-mono text-[12.5px] text-[var(--color-text)]"
-              />
-            }
-          />
-          <SettingRow
-            title="自动分支前缀"
-            desc="并行执行任务新建隔离分支时的命名前缀"
-            control={
-              <input
-                type="text"
-                value={ext.worktreeBranchPrefix}
-                onChange={(e) => updateExt('worktreeBranchPrefix', e.target.value)}
-                aria-label="自动分支前缀"
-                className="w-40 h-8 px-2.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)] font-mono text-[12.5px] text-[var(--color-text)]"
-              />
-            }
-          />
-          <SettingRow
-            title="最大并行工作树数量"
-            desc="防止同时创建过多工作树占用磁盘空间"
-            control={
-              <KlausSegmented
-                value={String(ext.worktreeMaxParallel)}
-                options={[
-                  { id: '2', label: '2' },
-                  { id: '4', label: '4' },
-                  { id: '8', label: '8' },
-                ]}
-                onChange={(v) => updateExt('worktreeMaxParallel', Number(v))}
-              />
-            }
-          />
-          <SettingRow
-            title="合并后自动清理工作树"
-            desc="任务分支已合入主分支且无未提交更改时自动移除临时目录"
-            control={
-              <KlausSwitch
-                checked={ext.worktreeAutoCleanup}
-                onChange={(v) => updateExt('worktreeAutoCleanup', v)}
-                ariaLabel="合并后自动清理工作树"
-              />
-            }
-          />
-        </div>
+        {isRealDataMode ? (
+          <>
+            <div
+              data-testid="settings-worktree-policy-not-connected"
+              className="rounded-[10px] border border-dashed border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-[12px] text-[var(--color-text-secondary)]"
+            >
+              工作树根目录、分支前缀、并行数量与自动清理策略由后端部署配置决定，当前没有设置读写接口，页面不展示可编辑的本地假值。
+            </div>
+            <WorktreeSettingsPanel />
+          </>
+        ) : (
+          <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
+            <SettingRow
+              title="工作树根目录"
+              desc="相对项目根目录或绝对路径"
+              control={
+                <input
+                  type="text"
+                  value={ext.worktreeBaseDir}
+                  onChange={(e) => updateExt('worktreeBaseDir', e.target.value)}
+                  aria-label="工作树根目录"
+                  className="w-56 h-8 px-2.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)] font-mono text-[12.5px] text-[var(--color-text)]"
+                />
+              }
+            />
+            <SettingRow
+              title="自动分支前缀"
+              desc="并行执行任务新建隔离分支时的命名前缀"
+              control={
+                <input
+                  type="text"
+                  value={ext.worktreeBranchPrefix}
+                  onChange={(e) => updateExt('worktreeBranchPrefix', e.target.value)}
+                  aria-label="自动分支前缀"
+                  className="w-40 h-8 px-2.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)] font-mono text-[12.5px] text-[var(--color-text)]"
+                />
+              }
+            />
+            <SettingRow
+              title="最大并行工作树数量"
+              desc="防止同时创建过多工作树占用磁盘空间"
+              control={
+                <KlausSegmented
+                  value={String(ext.worktreeMaxParallel)}
+                  options={[
+                    { id: '2', label: '2' },
+                    { id: '4', label: '4' },
+                    { id: '8', label: '8' },
+                  ]}
+                  onChange={(v) => updateExt('worktreeMaxParallel', Number(v))}
+                />
+              }
+            />
+            <SettingRow
+              title="合并后自动清理工作树"
+              desc="任务分支已合入主分支且无未提交更改时自动移除临时目录"
+              control={
+                <KlausSwitch
+                  checked={ext.worktreeAutoCleanup}
+                  onChange={(v) => updateExt('worktreeAutoCleanup', v)}
+                  ariaLabel="合并后自动清理工作树"
+                />
+              }
+            />
+          </div>
+        )}
       </div>
     );
   }

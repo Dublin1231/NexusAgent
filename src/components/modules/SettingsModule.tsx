@@ -40,6 +40,7 @@ import {
   X,
 } from 'lucide-react';
 import { useBudgetStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
+import { describeAgentDetection } from '../../stores/settingsStore';
 import {
   ExecutorConfig,
   ExecutorPermission,
@@ -58,7 +59,9 @@ import { LocalFolderModal } from '../modals/LocalFolderModal';
 import {
   ExtendedSettingsTabView,
   KlausSwitch,
+  PricingSettingsPanel,
   PreferencesKlausBlocks,
+  RuntimePolicyPanel,
   useExtendedSettings,
 } from './SettingsExtendedPanels';
 import {
@@ -102,6 +105,9 @@ export const SettingsModule: React.FC = () => {
     setModelOrchestration,
     devSpecsVisible,
     setDevSpecsVisible,
+    agentDetections,
+    detectAgent,
+    detectExecutors,
   } = useSettingsStore((s) => ({
     activeSettingsTab: s.activeSettingsTab,
     setActiveSettingsTab: s.setActiveSettingsTab,
@@ -118,6 +124,9 @@ export const SettingsModule: React.FC = () => {
     setModelOrchestration: s.setModelOrchestration,
     devSpecsVisible: s.devSpecsVisible,
     setDevSpecsVisible: s.setDevSpecsVisible,
+    agentDetections: s.agentDetections,
+    detectAgent: s.detectAgent,
+    detectExecutors: s.detectExecutors,
   }));
   const {
     dailyBudgetRmb,
@@ -583,6 +592,21 @@ export const SettingsModule: React.FC = () => {
     visibleProviderTabs.find((p) => p.id === activeProviderTabId) ||
     visibleProviderTabs[0] ||
     modelProviders[0];
+  const activeProviderDetection = activeProvider
+    ? agentDetections[activeProvider.id]
+    : undefined;
+  const activeProviderDetectionView = describeAgentDetection(activeProviderDetection);
+  const isDetectingExecutors = Object.values(agentDetections).some(
+    (entry) => entry.status === 'detecting'
+  );
+  const detectionToneClass =
+    activeProviderDetectionView.tone === 'success'
+      ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
+      : activeProviderDetectionView.tone === 'danger'
+        ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
+        : activeProviderDetectionView.tone === 'warning'
+          ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
+          : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]';
 
   const unconfiguredProviders = modelProviders.filter((p) => !p.configured || !p.enabled);
 
@@ -661,6 +685,35 @@ export const SettingsModule: React.FC = () => {
     }
     const saved = await setDailyBudgetRmb(parsed);
     if (saved) addToast('每日预算已更新', `已设为 ¥${parsed.toFixed(0)}（达 80% 提示，达 100% 暂停新运行）`);
+  };
+
+  const handleDetectProvider = async () => {
+    if (!activeProvider) return;
+    if (!isRealDataMode) {
+      updateModelProvider(activeProvider.id, (prev) => ({
+        ...prev,
+        loginCheckStatus: prev.loggedIn ? 'detected' : 'not_detected',
+      }));
+      setLoginCheckMsg(
+        `演示检测完成：${activeProvider.name} 当前为「${
+          activeProvider.loggedIn ? '已登录' : '未登录'
+        }」（未真实读取本机凭证）`
+      );
+      return;
+    }
+
+    setLoginCheckMsg(`正在检测 ${activeProvider.name}…`);
+    const entry = await detectAgent(activeProvider.id);
+    if (!entry) {
+      setLoginCheckMsg(`${activeProvider.name} 没有可用的本机执行者检测适配器`);
+      return;
+    }
+    const view = describeAgentDetection(entry);
+    setLoginCheckMsg(
+      `检测完成：${activeProvider.name} · ${view.label}${
+        view.detail ? ` · ${view.detail}` : ''
+      }`
+    );
   };
 
   const handleOpenTierModal = (tier: TierKey) => {
@@ -1344,6 +1397,12 @@ export const SettingsModule: React.FC = () => {
                 addToast={addToast}
               />
 
+              <RuntimePolicyPanel
+                ext={extSettings}
+                updateExt={updateExtSetting}
+                isRealDataMode={isRealDataMode}
+              />
+
               <section className="space-y-2.5">
                 <h2 className="text-[13px] font-semibold text-[var(--color-text)] px-0.5">
                   语言与预算
@@ -1753,13 +1812,15 @@ export const SettingsModule: React.FC = () => {
                         <span
                           data-testid={`provider-status-${activeProvider.id}`}
                           className={`px-2 py-0.5 rounded-[6px] text-[11.5px] font-medium ${
-                            !isRealDataMode && activeProvider.loggedIn
-                              ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
-                              : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]'
+                            isRealDataMode
+                              ? detectionToneClass
+                              : activeProvider.loggedIn
+                                ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
+                                : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]'
                           }`}
                         >
                           {isRealDataMode
-                            ? '未检测'
+                            ? activeProviderDetectionView.label
                             : activeProvider.loggedIn
                             ? '已登录（演示）'
                             : '未登录'}
@@ -1775,7 +1836,11 @@ export const SettingsModule: React.FC = () => {
                           ? `${getAgentCatalogItem(activeProvider.id)?.description}。`
                           : ''}
                         {isRealDataMode
-                          ? ' 登录态与账号信息尚未接入后端，real 模式不会伪造登录状态。'
+                          ? ` 登录态来自本机 CLI 探测，不读取登录文件。${
+                              activeProviderDetectionView.detail
+                                ? ` ${activeProviderDetectionView.detail}`
+                                : ''
+                            }`
                           : activeProvider.integrationStatus === 'unverified'
                           ? ' 本机无界面驱动与登录态检测方式待在目标机器验证（参考 AGENT_ADAPTER_VERIFICATION_REPORT.md）。'
                           : activeProvider.loggedIn
@@ -1803,35 +1868,28 @@ export const SettingsModule: React.FC = () => {
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        disabled={isRealDataMode}
-                        title={isRealDataMode ? '检测本机登录态（未接入）' : undefined}
-                        aria-label={isRealDataMode ? '检测本机登录态（未接入）' : undefined}
+                        data-testid={`provider-detect-${activeProvider.id}`}
                         onClick={() => {
-                          if (isRealDataMode) return;
-                          updateModelProvider(activeProvider.id, (prev) => ({
-                            ...prev,
-                            loginCheckStatus: prev.loggedIn ? 'detected' : 'not_detected',
-                          }));
-                          setLoginCheckMsg(
-                            `演示检测完成：${activeProvider.name} 当前为「${
-                              activeProvider.loggedIn ? '已登录' : '未登录'
-                            }」（未真实读取本机凭证）`
-                          );
+                          void handleDetectProvider();
                         }}
                         className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] text-[var(--color-text)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
-                        <RefreshCw className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
-                        <span>
-                          {isRealDataMode ? '检测本机登录态（未接入）' : '检测本机登录态'}
-                        </span>
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 text-[var(--color-text-secondary)] ${
+                            activeProviderDetection?.status === 'detecting'
+                              ? 'animate-spin'
+                              : ''
+                          }`}
+                        />
+                        <span>检测本机登录态</span>
                       </button>
 
                       {isRealDataMode ? (
                         <span
-                          data-testid={`provider-login-unavailable-${activeProvider.id}`}
+                          data-testid={`provider-login-source-${activeProvider.id}`}
                           className="text-[11.5px] text-[var(--color-text-muted)]"
                         >
-                          登录态未接入
+                          本机 CLI 探测
                         </span>
                       ) : activeProvider.loggedIn ? (
                         <button
@@ -1874,6 +1932,74 @@ export const SettingsModule: React.FC = () => {
                     </div>
                   )}
 
+                  {isRealDataMode && activeProviderDetection?.capability && (
+                    <div
+                      data-testid={`provider-capability-gate-${activeProvider.id}`}
+                      className="rounded-[8px] border border-[var(--color-border)] bg-[var(--color-panel)] px-3.5 py-3 space-y-2"
+                    >
+                      <div className="text-[12px] font-medium text-[var(--color-text)]">
+                        能力门禁
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 text-[11.5px]">
+                        <span
+                          className={`px-2 py-0.5 rounded-[5px] ${
+                            activeProviderDetection.capability.gates.write.allowed
+                              ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
+                              : 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
+                          }`}
+                        >
+                          可写：
+                          {activeProviderDetection.capability.gates.write.allowed
+                            ? '允许'
+                            : '拦截'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-[5px] ${
+                            activeProviderDetection.capability.gates.readCommand.allowed
+                              ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
+                              : 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
+                          }`}
+                        >
+                          只读命令：
+                          {activeProviderDetection.capability.gates.readCommand.allowed
+                            ? '允许'
+                            : '拦截'}
+                        </span>
+                      </div>
+                      {!activeProviderDetection.capability.gates.write.allowed &&
+                        activeProviderDetection.capability.gates.write.reason && (
+                          <div className="text-[11.5px] text-[var(--color-danger)]">
+                            可写拦截：{activeProviderDetection.capability.gates.write.reason}
+                          </div>
+                        )}
+                      {!activeProviderDetection.capability.gates.readCommand.allowed &&
+                        activeProviderDetection.capability.gates.readCommand.reason && (
+                          <div className="text-[11.5px] text-[var(--color-danger)]">
+                            命令拦截：
+                            {activeProviderDetection.capability.gates.readCommand.reason}
+                          </div>
+                        )}
+                      {activeProviderDetection.capability.unverifiedCapabilities.length >
+                        0 && (
+                        <div className="text-[11.5px] text-[var(--color-text-muted)]">
+                          未验证能力：
+                          {activeProviderDetection.capability.unverifiedCapabilities.join(
+                            '、'
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {isRealDataMode && activeProviderDetection?.capabilityError && (
+                    <div
+                      data-testid={`provider-capability-error-${activeProvider.id}`}
+                      className="rounded-[8px] border border-[var(--color-danger)]/35 bg-[var(--color-danger-bg)] px-3.5 py-2 text-[11.5px] text-[var(--color-danger)]"
+                    >
+                      能力信息读取失败：{activeProviderDetection.capabilityError}
+                    </div>
+                  )}
+
                   <div className="pt-4 border-t border-[var(--color-border)] space-y-2">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-[12.5px] font-medium text-[var(--color-text)]">
@@ -1904,6 +2030,7 @@ export const SettingsModule: React.FC = () => {
               ) : activeProvider ? (
                 <CustomModelSourcesPanel />
               ) : null}
+              <PricingSettingsPanel />
             </div>
           )}
 
@@ -1917,15 +2044,33 @@ export const SettingsModule: React.FC = () => {
                     将具体的本机 Agent 来源、模型与权限绑定为可派发的执行者实例。执行者与「模型分工与编排」的复杂度档位解耦。
                   </p>
                 </div>
-                <button
-                  type="button"
-                  data-testid="add-executor-btn"
-                  onClick={openNewExecutorDrawer}
-                  className="h-8 px-3 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>新建执行者</span>
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {isRealDataMode && (
+                    <button
+                      type="button"
+                      data-testid="detect-executors-btn"
+                      disabled={isDetectingExecutors}
+                      onClick={() => {
+                        void detectExecutors(executors.map((exec) => exec.providerId));
+                      }}
+                      className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] font-medium text-[var(--color-text)] inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isDetectingExecutors ? 'animate-spin' : ''}`}
+                      />
+                      <span>检测执行者</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="add-executor-btn"
+                    onClick={openNewExecutorDrawer}
+                    className="h-8 px-3 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>新建执行者</span>
+                  </button>
+                </div>
               </div>
 
               <div className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
@@ -1952,6 +2097,33 @@ export const SettingsModule: React.FC = () => {
                     {executors.map((exec) => {
                       const avail = isExecutorAvailable(exec, modelProviders);
                       const providerName = getProviderName(exec.providerId);
+                      const detection = agentDetections[exec.providerId];
+                      const detectionView = describeAgentDetection(detection);
+                      const capability = detection?.capability;
+                      const statusText = isRealDataMode
+                        ? detectionView.label
+                        : avail.statusLabel;
+                      const statusTone = isRealDataMode
+                        ? detectionView.tone === 'success'
+                          ? 'text-[var(--color-success)]'
+                          : detectionView.tone === 'danger'
+                            ? 'text-[var(--color-danger)]'
+                            : detectionView.tone === 'warning'
+                              ? 'text-[var(--color-warning)]'
+                              : 'text-[var(--color-text-muted)]'
+                        : avail.available
+                          ? 'text-[var(--color-success)]'
+                          : 'text-[var(--color-text-muted)]';
+                      const statusDot =
+                        isRealDataMode && detectionView.tone === 'success'
+                          ? 'bg-[var(--color-success)]'
+                          : isRealDataMode && detectionView.tone === 'danger'
+                            ? 'bg-[var(--color-danger)]'
+                            : isRealDataMode && detectionView.tone === 'warning'
+                              ? 'bg-[var(--color-warning)]'
+                              : !isRealDataMode && avail.available
+                                ? 'bg-[var(--color-success)]'
+                                : 'bg-[var(--color-border-strong)]';
                       return (
                         <tr
                           key={exec.id}
@@ -1980,21 +2152,33 @@ export const SettingsModule: React.FC = () => {
                           </td>
                           <td className="py-3 px-3">
                             <span
-                              className={`inline-flex items-center gap-1.5 text-[12px] font-medium ${
-                                !isRealDataMode && avail.available
-                                  ? 'text-[var(--color-success)]'
-                                  : 'text-[var(--color-text-muted)]'
-                              }`}
+                              className={`inline-flex items-center gap-1.5 text-[12px] font-medium ${statusTone}`}
+                              title={isRealDataMode ? detectionView.detail : undefined}
                             >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  !isRealDataMode && avail.available
-                                    ? 'bg-[var(--color-success)]'
-                                    : 'bg-[var(--color-border-strong)]'
-                                }`}
-                              />
-                              <span>{isRealDataMode ? '未验证' : avail.statusLabel}</span>
+                              <span className={`w-1.5 h-1.5 rounded-full ${statusDot}`} />
+                              <span>{statusText}</span>
                             </span>
+                            {isRealDataMode && capability && (
+                              <div
+                                className={`mt-1 text-[10.5px] ${
+                                  capability.gates.write.allowed &&
+                                  capability.gates.readCommand.allowed
+                                    ? 'text-[var(--color-text-muted)]'
+                                    : 'text-[var(--color-danger)]'
+                                }`}
+                                title={[
+                                  capability.gates.write.reason,
+                                  capability.gates.readCommand.reason,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              >
+                                可写：
+                                {capability.gates.write.allowed ? '允许' : '拦截'}
+                                {' · '}命令：
+                                {capability.gates.readCommand.allowed ? '允许' : '拦截'}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
@@ -2007,8 +2191,12 @@ export const SettingsModule: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                disabled={isRealDataMode || executors.length <= 1}
-                                title={isRealDataMode ? '后端没有执行者删除接口' : undefined}
+                                disabled={executors.length <= 1}
+                                title={
+                                  isRealDataMode
+                                    ? '从后端软删除该执行者'
+                                    : undefined
+                                }
                                 onClick={() => void deleteExecutor(exec.id)}
                                 className="h-7 w-7 rounded-[6px] inline-flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-danger)] hover:bg-[var(--color-danger-bg)] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                                 aria-label={`删除 ${exec.name}`}
