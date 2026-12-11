@@ -9,18 +9,37 @@ const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
 
 test('SSE：ready + 心跳 + 实时事件（id = revision 单调递增）', async () => {
   const srv = await startTestServer(REAL, { stream: { heartbeatMs: 30 } });
+  // 预置一条已发布事件作为 revision 基线：实时事件从 id=2 开始，且预置事件不会被当作实时事件重放。
+  const seeded = srv.db!
+    .prepare(
+      "INSERT INTO sse_log (aggregate_type, aggregate_id, goal_id, event_type, sequence, actor_type, created_at, published) VALUES ('project', 'project-seed', NULL, 'project.created', 1, 'SYSTEM', ?, 1)"
+    )
+    .run(new Date().toISOString());
+  assert.equal(seeded.lastInsertRowid, 1);
   const s = await openStream(srv.baseUrl, '/api/v1/stream');
   try {
     assert.equal(s.res.status, 200);
     assert.match(s.res.headers.get('content-type') || '', /text\/event-stream/);
     await s.waitFor((e) => e.some((x) => x.event === 'ready'));
+    assert.equal(s.events.find((x) => x.event === 'ready')!.data.latestRevision, 1);
     await s.waitFor((e) => e.some((x) => x.event === 'heartbeat'));
     await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '触发一条事件' } });
     await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '再触发一条事件' } });
-    await s.waitFor((e) => e.filter((x) => x.event === 'task.created').length === 2);
+    await s.waitFor(
+      (e) =>
+        e.some((x) => x.event === 'task.created' && x.id === '2') &&
+        e.some((x) => x.event === 'task.created' && x.id === '3')
+    );
     const ids = s.events.filter((x) => x.id).map((x) => Number(x.id));
     assert.deepEqual(ids, [...ids].sort((a, b) => a - b));
+    assert.ok(ids.length > 0 && ids.every((id, i) => i === 0 || id > ids[i - 1]), '带 id 的事件必须严格升序');
+    assert.ok(ids.every((id) => id > 1), '实时事件 id 必须大于预置 revision');
     assert.equal(new Set(ids).size, ids.length);
+    assert.deepEqual(
+      s.events.filter((x) => x.event === 'task.created').map((x) => x.id),
+      ['2', '3'],
+      '两条 task.created 的 id 依次为 2、3'
+    );
     const created = s.events.find((x) => x.event === 'task.created')!;
     assert.equal(created.data.aggregateType, 'task');
     assert.ok(!('title' in created.data), '只推送变化通知，不推送业务数据');
@@ -36,8 +55,21 @@ test('SSE：Last-Event-ID 续传只补发之后的事件（内存窗口）', asy
   try {
     for (let i = 0; i < 3; i++) await srv.api('/api/v1/tasks', { method: 'POST', json: { title: `任务 ${i}` } });
     const s = await openStream(srv.baseUrl, '/api/v1/stream', { 'last-event-id': '1' });
-    await s.waitFor((e) => e.filter((x) => x.id).length === 2);
-    assert.deepEqual(s.events.filter((x) => x.id).map((x) => x.id), ['2', '3']);
+    await s.waitFor(
+      (e) =>
+        e.some((x) => x.event === 'task.created' && x.id === '2') &&
+        e.some((x) => x.event === 'task.created' && x.id === '3')
+    );
+    const ids = s.events.filter((x) => x.id).map((x) => x.id);
+    assert.deepEqual(ids, [...ids].sort((a, b) => Number(a) - Number(b)));
+    assert.ok(ids.length > 0 && ids.every((id, i) => i === 0 || Number(id) > Number(ids[i - 1])), '带 id 的事件必须严格升序');
+    assert.ok(ids.every((id) => Number(id) > 1), '续传事件 id 必须大于 Last-Event-ID');
+    assert.equal(new Set(ids).size, ids.length);
+    assert.deepEqual(
+      s.events.filter((x) => x.event === 'task.created').map((x) => x.id),
+      ['2', '3'],
+      '两条 task.created 的 id 依次为 2、3'
+    );
     assert.equal(s.events.find((x) => x.event === 'ready')!.data.replaySource, 'memory');
     await s.close();
   } finally {
@@ -51,7 +83,7 @@ test('SSE：内存窗口外但磁盘保留期内 → 磁盘重放；超出保留
     for (let i = 0; i < 5; i++) await srv.api('/api/v1/tasks', { method: 'POST', json: { title: `任务 ${i}` } });
     assert.equal(srv.hub.memorySize, 2);
     const disk = await openStream(srv.baseUrl, '/api/v1/stream', { 'last-event-id': '1' });
-    await disk.waitFor((e) => e.filter((x) => x.id).length === 4);
+    await disk.waitFor((e) => e.filter((x) => x.event === 'task.created').length === 4);
     assert.equal(disk.events.find((x) => x.event === 'ready')!.data.replaySource, 'disk');
     await disk.close();
 
