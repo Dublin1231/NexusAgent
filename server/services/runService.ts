@@ -55,6 +55,7 @@ interface PendingApproval {
   runId: string;
   callId: string;
   approvalId: string;
+  stepSeq: number;
   resolve: (decision: PermissionDecision) => void;
   resume: () => void;
 }
@@ -132,6 +133,15 @@ export interface RunDto {
   branch: string | null;
 }
 
+/** S-13 续接门禁结果；由 InboxService.assertRunResumeAllowed 注入，未通过时由门禁直接抛出 DomainError */
+export interface RunResumeGateResult {
+  allowed: true;
+  cwd: string | null;
+  adapterId: string;
+  resumeReady: boolean;
+  willExecuteCommand: boolean;
+}
+
 const toDto = (r: any, queuePosition: number | null): RunDto => ({
   id: r.id,
   taskId: r.task_id,
@@ -177,6 +187,8 @@ export function createRunService(deps: {
   queueTimeoutMs?: number | null | (() => number | null | undefined);
   /** 可注入超时跟踪器工厂（测试替换时钟）；默认 new RunTimeoutTracker */
   timeoutTrackerFactory?: (options: RunTimeoutOptions) => RunTimeoutTracker;
+  /** S-13 续接门禁（W 接线为 inboxRouter.service.assertRunResumeAllowed）；未注入时续接 fail-closed 42230 */
+  assertRunResumeAllowed?: (runId: string) => RunResumeGateResult;
 }) {
   const { db, slots, budget, evidence, worktrees, usage } = deps;
   let changeService = deps.changes ?? null;
@@ -186,6 +198,73 @@ export function createRunService(deps: {
   const activeSessions = new Map<string, AgentSession>();
   /** 已被预算软停的 run，事件循环结束后按 cancelled 收尾 */
   const budgetStoppedRuns = new Set<string>();
+
+  /** run_steps 的 seq 以库内最大值为准，保证续接/重启后不会覆盖历史步骤 */
+  function nextStepSeq(runId: string): number {
+    return Number(
+      db
+        .prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM run_steps WHERE run_id = ?')
+        .get<{ seq: number }>(runId)?.seq ?? 1
+    );
+  }
+
+  function projectStep(
+    runId: string,
+    step: {
+      kind: 'tool' | 'message';
+      title: string;
+      status: 'running' | 'completed' | 'failed';
+      detail: Record<string, unknown>;
+      endedAt?: string | null;
+    }
+  ): number {
+    const at = nowIso();
+    const seq = nextStepSeq(runId);
+    db.prepare(
+      `INSERT INTO run_steps (run_id, seq, kind, title, status, detail_json, started_at, ended_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      runId,
+      seq,
+      step.kind,
+      step.title,
+      step.status,
+      JSON.stringify(redactPayload(step.detail)),
+      at,
+      step.endedAt ?? (step.status === 'running' ? null : at)
+    );
+    return seq;
+  }
+
+  function updateProjectedStep(
+    runId: string,
+    seq: number,
+    patch: {
+      title: string;
+      status: 'completed' | 'failed';
+      detail: Record<string, unknown>;
+    }
+  ): void {
+    const row = db
+      .prepare('SELECT detail_json FROM run_steps WHERE run_id = ? AND seq = ?')
+      .get<{ detail_json: string }>(runId, seq);
+    const detail = {
+      ...(row ? (JSON.parse(row.detail_json) as Record<string, unknown>) : {}),
+      ...patch.detail,
+    };
+    db.prepare(
+      'UPDATE run_steps SET title = ?, status = ?, detail_json = ?, ended_at = ? WHERE run_id = ? AND seq = ?'
+    ).run(patch.title, patch.status, JSON.stringify(redactPayload(detail)), nowIso(), runId, seq);
+  }
+
+  function projectRunError(runId: string, detail: Record<string, unknown>): void {
+    projectStep(runId, {
+      kind: 'message',
+      title: '运行错误',
+      status: 'failed',
+      detail: { phase: 'run_error', ...detail },
+    });
+  }
 
   function stopAllForBudget(): string[] {
     const stopped: string[] = [];
@@ -202,6 +281,7 @@ export function createRunService(deps: {
   }
 
   const sink = createRunEventSink({
+    allocateStepSeq: (runId) => nextStepSeq(runId),
     projectStep: (runId, step) => {
       db.prepare(
         `INSERT INTO run_steps (run_id, seq, kind, title, status, detail_json, started_at, ended_at)
@@ -378,6 +458,17 @@ export function createRunService(deps: {
       );
       pending.resume();
     }
+    updateProjectedStep(pending.runId, pending.stepSeq, {
+      title: decision.behavior === 'allow' ? '审批结果：已批准' : '审批结果：已拒绝',
+      status: decision.behavior === 'allow' ? 'completed' : 'failed',
+      detail: {
+        phase: 'approval_result',
+        approvalId: pending.approvalId,
+        callId,
+        decision: decision.behavior,
+        ...(decision.behavior === 'deny' ? { message: decision.message } : {}),
+      },
+    });
     diagnostic(pending.runId, 'permission.resolved', {
       callId,
       approvalId: pending.approvalId,
@@ -394,6 +485,17 @@ export function createRunService(deps: {
       if (pending.runId !== runId) continue;
       pendingApprovals.delete(key);
       invalidateApprovalRow(pending.approvalId, reason);
+      updateProjectedStep(runId, pending.stepSeq, {
+        title: '审批结果：已失效',
+        status: 'failed',
+        detail: {
+          phase: 'approval_result',
+          approvalId: pending.approvalId,
+          callId: pending.callId,
+          decision: 'invalidated',
+          reason,
+        },
+      });
       diagnostic(runId, 'permission.cancelled', { callId: pending.callId, approvalId: pending.approvalId, reason });
       pending.resolve({ behavior: 'deny', message: reason, interrupt: false });
     }
@@ -443,7 +545,13 @@ export function createRunService(deps: {
     );
   }
 
-  function transition(id: string, fields: Record<string, unknown>, eventType: string, payload: Record<string, unknown> = {}) {
+  function transition(
+    id: string,
+    fields: Record<string, unknown>,
+    eventType: string,
+    payload: Record<string, unknown> = {},
+    actor: Actor = SYSTEM
+  ) {
     db.transaction(() => {
       const sets = Object.keys(fields).map((k) => `${k} = ?`);
       db.prepare(`UPDATE runs SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ?`).run(
@@ -451,7 +559,13 @@ export function createRunService(deps: {
         nowIso(),
         id
       );
-      appendStateEvent(db, 'run_state_events', { aggregateId: id, eventType, actorType: SYSTEM.type, actorId: SYSTEM.id, payload });
+      appendStateEvent(db, 'run_state_events', {
+        aggregateId: id,
+        eventType,
+        actorType: actor.type,
+        actorId: actor.id,
+        payload,
+      });
       const goalId = goalIdForRun(id);
       if (goalId) projectGoal(db, goalId);
     });
@@ -499,6 +613,26 @@ export function createRunService(deps: {
       `run.${outcome}`,
       { reason, exitCode }
     );
+    if (outcome !== 'succeeded' && outcome !== 'cancelled') {
+      projectRunError(runId, { outcome, reason, exitCode });
+    }
+  }
+
+  /** 续接在会话建立前失败时恢复为可再次续接的中断状态，不把运行改成 failed */
+  function restoreInterrupted(runId: string, reason: string): void {
+    transition(
+      runId,
+      {
+        status: '已终止',
+        outcome: 'interrupted',
+        failure_reason: reason,
+        ended_at: nowIso(),
+        pid: null,
+      },
+      'run.resume_failed',
+      { reason }
+    );
+    projectRunError(runId, { outcome: 'interrupted', reason, stage: 'resume_failed' });
   }
 
   function handleEvent(runId: string, taskId: string, ev: AgentEvent, validator: RunEventValidator): 'continue' | 'stop' {
@@ -558,7 +692,8 @@ export function createRunService(deps: {
     );
   }
 
-  async function execute(runId: string) {
+  async function execute(runId: string, resume?: { cwd: string; sessionRef: string }) {
+    const mode = resume ? 'resume' : 'start';
     const r = getRow(runId);
     let lease;
     try {
@@ -566,13 +701,23 @@ export function createRunService(deps: {
         typeof deps.queueTimeoutMs === 'function' ? deps.queueTimeoutMs() ?? undefined : deps.queueTimeoutMs ?? undefined;
       lease = await slots.acquire(runId, { priority: Number(r.priority), timeoutMs });
     } catch (err) {
-      if (err instanceof SlotCancelledError) return finish(runId, 'cancelled', '排队时被取消', null);
-      if (err instanceof SlotTimeoutError) return finish(runId, 'timeout', err.message, null);
+      if (err instanceof SlotCancelledError) {
+        return finish(runId, 'cancelled', mode === 'resume' ? '续接排队时被取消' : '排队时被取消', null);
+      }
+      if (err instanceof SlotTimeoutError) {
+        if (mode === 'resume') {
+          restoreInterrupted(runId, `续接排队超时：${err.message}`);
+          return;
+        }
+        return finish(runId, 'timeout', err.message, null);
+      }
       throw err;
     }
     let sessionEstablished = false;
     try {
-      if (getRow(runId).status !== '等待中') return; // 排队期间已被终止
+      const current = getRow(runId);
+      if (mode === 'start' && current.status !== '等待中') return; // 排队期间已被终止
+      if (mode === 'resume' && current.status !== '运行中') return;
       if (!deps.adapterFactory) {
         throw new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, '当前没有可用的 Agent 适配器');
       }
@@ -591,7 +736,20 @@ export function createRunService(deps: {
       if (!task) throw notFound('任务', r.task_id);
       let workdir = task.directory_path ?? '';
       let worktree: WorktreeDto | null = null;
-      if (task.goal_id) {
+      let worktreeBranch: string | null = null;
+      let worktreeBaseRef: string | null = null;
+      let worktreeId: string | null = null;
+      if (mode === 'resume') {
+        workdir = resume!.cwd;
+        worktreeId = r.worktree_id ?? null;
+        const worktreeRow = worktreeId
+          ? db
+              .prepare('SELECT branch, base_ref FROM worktrees WHERE id = ?')
+              .get<{ branch: string; base_ref: string }>(worktreeId)
+          : undefined;
+        worktreeBranch = worktreeRow?.branch ?? null;
+        worktreeBaseRef = worktreeRow?.base_ref ?? null;
+      } else if (task.goal_id) {
         if (!workdir.trim()) {
           finish(runId, 'start_failed', '任务未绑定工作目录，无法创建 worktree 绑定', null);
           return;
@@ -615,9 +773,15 @@ export function createRunService(deps: {
             return;
           }
         }
+        worktreeBranch = worktree?.branch ?? null;
+        worktreeBaseRef = worktree?.baseRef ?? null;
+        worktreeId = worktree?.id ?? null;
       }
       const projectName = task.project_name ?? '';
-      const approvalMode: 'on_request' | 'full_access' = task.goal_approval_mode ?? 'on_request';
+      const approvalMode: 'on_request' | 'full_access' =
+        mode === 'resume'
+          ? ((r.approval_mode as 'on_request' | 'full_access' | null) ?? task.goal_approval_mode ?? 'on_request')
+          : task.goal_approval_mode ?? 'on_request';
       const willExecuteCommand =
         r.will_execute_command === null || r.will_execute_command === undefined
           ? undefined
@@ -626,8 +790,8 @@ export function createRunService(deps: {
         {
           worktree: {
             path: workdir || null,
-            branch: worktree?.branch ?? null,
-            baseRef: worktree?.baseRef ?? null,
+            branch: worktreeBranch,
+            baseRef: worktreeBaseRef,
           },
           task: { title: task.title, spec: task.description, number: task.number, id: task.id },
           revisionFeedbacks: null,
@@ -668,6 +832,7 @@ export function createRunService(deps: {
         },
         env: adapterEnv,
         approvalMode,
+        resumeSessionRef: resume?.sessionRef,
         hooks: {
           onPermissionRequest: async (req): Promise<PermissionDecision> => {
             const action = toPolicyAction(req, workdir);
@@ -681,6 +846,24 @@ export function createRunService(deps: {
               : null;
 
             if (policy?.decision === 'ALLOW') {
+              projectStep(runId, {
+                kind: 'tool',
+                title: `权限请求：${req.command ? req.command.slice(0, 120) : req.tool}`,
+                status: 'completed',
+                detail: {
+                  phase: 'permission_request',
+                  decision: 'allow',
+                  source: 'policy',
+                  callId: req.callId,
+                  tool: req.tool,
+                  command: req.command ?? null,
+                  paths: req.paths ?? [],
+                  urls: req.urls ?? [],
+                  ruleId: policy.ruleId,
+                  reason: policy.reason,
+                  autoApproved: policy.autoApproved,
+                },
+              });
               diagnostic(runId, 'permission.resolved', {
                 callId: req.callId,
                 tool: req.tool,
@@ -696,6 +879,24 @@ export function createRunService(deps: {
               return { behavior: 'allow' };
             }
             if (policy?.decision === 'DENY') {
+              projectStep(runId, {
+                kind: 'tool',
+                title: `权限请求：${req.command ? req.command.slice(0, 120) : req.tool}`,
+                status: 'failed',
+                detail: {
+                  phase: 'permission_request',
+                  decision: 'deny',
+                  source: 'policy',
+                  callId: req.callId,
+                  tool: req.tool,
+                  command: req.command ?? null,
+                  paths: req.paths ?? [],
+                  urls: req.urls ?? [],
+                  ruleId: policy.ruleId,
+                  reason: policy.reason,
+                  message: `策略拒绝：${policy.reason}`,
+                },
+              });
               diagnostic(runId, 'permission.resolved', {
                 callId: req.callId,
                 tool: req.tool,
@@ -711,6 +912,7 @@ export function createRunService(deps: {
             }
 
             const approvalId = newId('app');
+            let stepSeq = 0;
             db.transaction(() => {
               insertPendingApproval({
                 approvalId,
@@ -721,6 +923,24 @@ export function createRunService(deps: {
                 actionKind: policy?.actionKind ?? 'command',
                 adapterId: adapter.id,
                 projectName,
+              });
+              stepSeq = projectStep(runId, {
+                kind: 'tool',
+                title: `审批请求：${req.command ? req.command.slice(0, 120) : req.tool}`,
+                status: 'running',
+                detail: {
+                  phase: 'approval_request',
+                  approvalId,
+                  callId: req.callId,
+                  tool: req.tool,
+                  command: req.command ?? null,
+                  paths: req.paths ?? [],
+                  urls: req.urls ?? [],
+                  actionKind: policy?.actionKind ?? 'command',
+                  decision: policy?.decision ?? 'FAIL_CLOSED',
+                  ruleId: policy?.ruleId ?? null,
+                  reason: policy?.reason ?? null,
+                },
               });
               transition(
                 runId,
@@ -752,6 +972,7 @@ export function createRunService(deps: {
                 runId,
                 callId: req.callId,
                 approvalId,
+                stepSeq,
                 resolve,
                 resume: () => tracker.resume(),
               });
@@ -759,20 +980,38 @@ export function createRunService(deps: {
           },
         },
       });
-      transition(
-        runId,
-        {
-          status: '运行中',
-          started_at: nowIso(),
-          pid: session.pid,
-          session_ref: session.sessionRef,
-          approval_mode: approvalMode,
-          timeout_class: TIMEOUT_CLASS,
-          worktree_id: worktree?.id ?? null,
-        },
-        'run.started',
-        { adapterId: adapter.id, branch: worktree?.branch ?? null }
-      );
+      if (mode === 'resume') {
+        // run.resumed 已在 resume() 写入；这里只补新会话的 pid/sessionRef，不重复写 run.started
+        db.prepare(
+          `UPDATE runs
+           SET pid = ?, session_ref = ?, approval_mode = ?, timeout_class = ?, cwd = ?, worktree_id = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(
+          session.pid,
+          session.sessionRef ?? resume!.sessionRef,
+          approvalMode,
+          TIMEOUT_CLASS,
+          workdir,
+          worktreeId,
+          nowIso(),
+          runId
+        );
+      } else {
+        transition(
+          runId,
+          {
+            status: '运行中',
+            started_at: nowIso(),
+            pid: session.pid,
+            session_ref: session.sessionRef,
+            approval_mode: approvalMode,
+            timeout_class: TIMEOUT_CLASS,
+            worktree_id: worktreeId,
+          },
+          'run.started',
+          { adapterId: adapter.id, branch: worktreeBranch }
+        );
+      }
       sessionEstablished = true;
       activeSessions.set(runId, session);
       const validator = new RunEventValidator();
@@ -828,7 +1067,9 @@ export function createRunService(deps: {
       }
     } catch (err) {
       diagnostic(runId, 'adapter.error', { message: (err as Error).message });
-      if (!sessionEstablished && isStartFailure(err)) {
+      if (mode === 'resume' && !sessionEstablished) {
+        restoreInterrupted(runId, `续接失败：${(err as Error).message}`);
+      } else if (!sessionEstablished && isStartFailure(err)) {
         finish(runId, 'start_failed', (err as Error).message, null);
       } else {
         finish(runId, 'failed', `适配器异常：${(err as Error).message}`, null);
@@ -964,6 +1205,57 @@ export function createRunService(deps: {
         .finally(() => running.delete(id));
       running.set(id, p);
       return true;
+    },
+
+    /**
+     * S-13 续接：复用原 run 行、原 cwd 与原 session_ref，不新建 run。
+     * 门禁由 W 注入 inboxService.assertRunResumeAllowed；拒绝时保留后端 message（42230）。
+     */
+    resume(id: string, actor: Actor): RunDto {
+      const run = getRow(id);
+      if (!deps.assertRunResumeAllowed) {
+        throw new DomainError(
+          ApiStatusCode.CAPABILITY_GATE_FAILED,
+          '运行续接门禁未接入，不能续接中断运行（42230）'
+        );
+      }
+      if (running.has(id) || slots.has(id)) {
+        throw new DomainError(ApiStatusCode.CONFLICT, `运行正在续接或执行中，不能重复续接：${id}`);
+      }
+      if (!deps.adapterFactory) {
+        throw new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, '当前没有可用的 Agent 适配器');
+      }
+      const adapterId = deps.adapterFactory().id;
+      const gate = deps.assertRunResumeAllowed(id);
+      if (gate.adapterId !== adapterId) {
+        throw new DomainError(
+          ApiStatusCode.CAPABILITY_GATE_FAILED,
+          `运行绑定的适配器 ${gate.adapterId} 与当前执行者 ${adapterId} 不一致，不能续接（42230）`
+        );
+      }
+      const cwd = gate.cwd!;
+      const sessionRef = run.session_ref!;
+      transition(
+        id,
+        {
+          status: '运行中',
+          pid: null,
+          cwd,
+          outcome: null,
+          ended_at: null,
+          failure_reason: null,
+          exit_code: null,
+          duration_ms: null,
+        },
+        'run.resumed',
+        { adapterId, sessionRef, cwd },
+        actor
+      );
+      const p = execute(id, { cwd, sessionRef })
+        .catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message }))
+        .finally(() => running.delete(id));
+      running.set(id, p);
+      return toDto(getRowForView(id), deps.slots.queuePosition(id));
     },
 
     /** 终止：排队中直接取消；运行中标记终止，适配器在下一条事件前 stop（真实进程树终止未实现） */

@@ -341,6 +341,7 @@ export function createM3Router(d: M3Deps): express.Router {
     })
   );
   r.post('/api/v1/runs/:id/terminate', handle((req) => d.runs.terminate(req.params.id, LOCAL_USER)));
+  r.post('/api/v1/runs/:id/resume', handle((req) => d.runs.resume(req.params.id, LOCAL_USER)));
   r.post(
     '/api/v1/runs/:id/cancel-queue',
     handleAsync(async (req) => d.dispatcher.cancelQueued(req.params.id, LOCAL_USER))

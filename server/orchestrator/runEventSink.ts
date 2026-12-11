@@ -106,6 +106,8 @@ export interface RunEventSinkOptions {
   clearTimeoutFn?: TimerClearTimeout;
   /** run_steps 投影与 run.step SSE 回调（由调用方写库/发布，本模块不直接操作 SQL/Outbox） */
   projectStep?: (runId: string, step: ProjectedRunStep) => void;
+  /** 可选的 run_steps seq 分配器；续接等跨会话场景由调用方按库内 MAX(seq)+1 分配，默认内存递增 */
+  allocateStepSeq?: (runId: string) => number;
   /** run.log 节流合并后的输出回调 */
   emitLog?: (runId: string, chunk: RunLogChunk) => void;
   /** run.usage 输出回调 */
@@ -419,8 +421,10 @@ export function createRunEventSink(options: RunEventSinkOptions = {}): RunEventS
       }
 
       const detail = buildStepDetail(rawItemId, event.sequence, payload);
+      const seq = options.allocateStepSeq ? options.allocateStepSeq(runId) : state.nextStepSeq++;
+      state.nextStepSeq = Math.max(state.nextStepSeq, seq + 1);
       const created: StepState = {
-        seq: state.nextStepSeq++,
+        seq,
         itemId: rawItemId,
         kind,
         title: resolveStepTitle(payload, kind),
@@ -451,8 +455,10 @@ export function createRunEventSink(options: RunEventSinkOptions = {}): RunEventS
     }
 
     const detail = buildStepDetail(rawItemId, event.sequence, payload);
+    const seq = options.allocateStepSeq ? options.allocateStepSeq(runId) : state.nextStepSeq++;
+    state.nextStepSeq = Math.max(state.nextStepSeq, seq + 1);
     const created: StepState = {
-      seq: state.nextStepSeq++,
+      seq,
       itemId: rawItemId,
       kind,
       title: resolveStepTitle(payload, kind),
