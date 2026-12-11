@@ -2,6 +2,7 @@ import type { ApprovalItem, ModuleId, NotificationItem, ToastItem } from '../typ
 import { INITIAL_APPROVALS, INITIAL_NOTIFICATIONS } from '../data/initialData';
 import { approvalsApi, type ApprovalDetail } from '../services/api/approvalsApi';
 import { inboxApi, type InboxItem, type InboxSnapshot } from '../services/api/inboxApi';
+import { runResumeApi } from '../services/api/runResumeApi';
 import {
   notificationsApi,
   type NotificationCategory,
@@ -28,6 +29,8 @@ export interface InboxStoreState {
   inboxGeneratedAt: string | null;
   refreshInbox: () => Promise<void>;
   unblockTask: (taskId: string, note?: string) => Promise<boolean>;
+  resumePendingRunId: string | null;
+  resumeRun: (runId: string, title?: string) => Promise<boolean>;
 
   notifications: NotificationItem[];
   refreshNotifications: () => Promise<void>;
@@ -50,6 +53,7 @@ export function createInboxStore(
   isRealMode: boolean,
   getDeps: () => InboxStoreDeps
 ): Store<InboxStoreState> {
+  const resumeInFlight = new Set<string>();
   const store = createStore<InboxStoreState>({
     approvals: isRealMode ? [] : INITIAL_APPROVALS,
     activeApprovalId: isRealMode ? '' : 'app-1',
@@ -57,6 +61,7 @@ export function createInboxStore(
     inboxItems: [],
     inboxCounts: EMPTY_INBOX_COUNTS,
     inboxGeneratedAt: null,
+    resumePendingRunId: null,
 
     setActiveApprovalId: (id) => store.setState({ activeApprovalId: id }),
 
@@ -158,6 +163,30 @@ export function createInboxStore(
         addApiErrorToast(deps, '操作未成功', err);
         await store.getState().refreshInbox();
         return false;
+      }
+    },
+
+    resumeRun: async (runId, title) => {
+      if (!isRealMode) return false;
+      if (resumeInFlight.has(runId)) return false;
+      resumeInFlight.add(runId);
+      store.setState({ resumePendingRunId: runId });
+      const deps = getDeps();
+      try {
+        await runResumeApi.resumeRun(runId);
+        deps.addToast(
+          '已继续运行',
+          title ? `${title} 已按原会话续接` : '运行已按原会话续接'
+        );
+        await store.getState().refreshInbox();
+        return true;
+      } catch (err) {
+        addResumeErrorToast(deps, err);
+        await store.getState().refreshInbox();
+        return false;
+      } finally {
+        resumeInFlight.delete(runId);
+        store.setState({ resumePendingRunId: null });
       }
     },
 
@@ -281,4 +310,14 @@ export function createInboxStore(
 function addApiErrorToast(deps: InboxStoreDeps, title: string, err: unknown): void {
   const apiError = err as RealApiError;
   deps.addToast(title, apiError.message || '请求失败', 'danger');
+}
+
+function addResumeErrorToast(deps: InboxStoreDeps, err: unknown): void {
+  const apiError = err as RealApiError;
+  const message = apiError.message || '请求失败';
+  const description =
+    apiError.code && apiError.code !== 42230
+      ? `${message}（${apiError.code}）`
+      : message;
+  deps.addToast('继续运行未成功', description, 'danger');
 }

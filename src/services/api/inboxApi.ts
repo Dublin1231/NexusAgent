@@ -63,6 +63,16 @@ export interface UnblockedTaskResult<T = unknown> {
   unblocked: true;
 }
 
+/**
+ * S-13 入口证据：只认后端 inbox item 的 canResume 与 actions，
+ * 不在前端按文案或适配器名称硬编码显示。
+ */
+export function canOfferRunResume(
+  item: Pick<InboxItem, 'kind' | 'canResume' | 'actions'>
+): boolean {
+  return item.kind === 'run_resume' && item.canResume === true && item.actions.includes('resume');
+}
+
 export const inboxApi = {
   getInbox() {
     return apiCall<InboxSnapshot>('GET', '/api/v1/inbox');
