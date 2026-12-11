@@ -65,6 +65,91 @@ export interface SendUserMessageResult extends Omit<AppendUserMessageResult, 'de
   notice: string | null;
 }
 
+export interface GoalContextProject {
+  id: string;
+  name: string;
+  directory: string;
+  branch: string;
+  isGit: boolean;
+}
+
+export interface GoalContextExecutor {
+  id: string;
+  name: string;
+  providerId: string;
+  model: string | null;
+}
+
+export interface GoalUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  costRmb: number | null;
+}
+
+export interface GoalContext {
+  goalId: string;
+  title: string;
+  project: GoalContextProject | null;
+  executor: GoalContextExecutor | null;
+  branch: string | null;
+  status: NonNullable<Conversation['threadStatus']>;
+  usage: GoalUsage | null;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export type GoalSubAgentStatus = 'running' | 'completed' | 'failed' | 'paused' | 'stopped';
+
+export interface GoalSubAgent {
+  id: string;
+  name: string;
+  providerId: string;
+  executorName: string;
+  model: string | null;
+  status: GoalSubAgentStatus;
+  usage: GoalUsage | null;
+  durationMs: number | null;
+  canStop: boolean;
+  runId: string | null;
+  taskId: string | null;
+  taskNumber: string | null;
+  taskTitle: string | null;
+  startedAt: string | null;
+}
+
+export const GOAL_SEARCH_KINDS = ['output', 'file', 'task'] as const;
+export type GoalSearchKind = (typeof GOAL_SEARCH_KINDS)[number];
+
+export interface GoalSearchQuery {
+  q: string;
+  kinds: GoalSearchKind[];
+  page: number;
+  pageSize: number;
+}
+
+export interface GoalSearchItem {
+  id: string;
+  kind: GoalSearchKind;
+  title: string;
+  subtitle: string;
+  snippet: string;
+  refId: string;
+  taskId: string | null;
+  runId: string | null;
+  createdAt: string;
+}
+
+export interface GoalSearchPage {
+  items: GoalSearchItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+  q: string;
+  kinds: GoalSearchKind[];
+}
+
 export interface ConversationServiceDeps {
   /** 运行中 steer 入口；未注入时消息一律按下一轮处理 */
   steerRun?: (runId: string, text: string) => Promise<unknown>;
@@ -90,6 +175,8 @@ interface GoalRow {
   title: string;
   prompt: string;
   division_mode: GoalDivisionMode;
+  provider_id: string;
+  model: string;
   mode: Conversation['mode'];
   primary_agent_id: string;
   thread_status: NonNullable<Conversation['threadStatus']>;
@@ -110,6 +197,70 @@ interface MessageRow {
   ref_type: string | null;
   ref_id: string | null;
   payload_json: string;
+}
+
+interface GoalRunRow {
+  id: string;
+  task_id: string;
+  executor_id: string | null;
+  adapter_id: string;
+  status: string;
+  outcome: string | null;
+  model: string | null;
+  total_tokens: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cost_rmb: number | null;
+  duration_ms: number | null;
+  queued_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  worktree_branch: string | null;
+}
+
+interface GoalTaskContextRow {
+  id: string;
+  number: string;
+  title: string;
+  status: string;
+  owner_id: string;
+  owner_name: string;
+  branch: string;
+  started_at: string | null;
+}
+
+interface ProjectContextRow {
+  id: string;
+  name: string;
+  directory_path: string;
+  branch: string;
+  is_git: number;
+}
+
+interface ExecutorRow {
+  id: string;
+  name: string;
+  provider_id: string;
+  model: string;
+}
+
+interface UsageSumRow {
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  cost_rmb: number | null;
+}
+
+interface SearchRow {
+  kind: GoalSearchKind;
+  id: string;
+  ref_id: string;
+  subtype: string;
+  title: string;
+  body: string;
+  task_id: string | null;
+  run_id: string | null;
+  created_at: string;
 }
 
 function escapeLike(value: string): string {
@@ -184,6 +335,258 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
     const row = db.prepare('SELECT * FROM goals WHERE id = ?').get<GoalRow>(goalId);
     if (!row) throw notFound('目标', goalId);
     return row;
+  }
+
+  function requireActiveGoal(goalId: string): GoalRow {
+    const row = getGoalRow(goalId);
+    if (row.archived_at) throw new DomainError(ApiStatusCode.INVALID_STATE_TRANSITION, '目标已归档，不能读取上下文');
+    return row;
+  }
+
+  function latestRunForGoal(goalId: string): GoalRunRow | undefined {
+    return db
+      .prepare(
+        `SELECT r.id, r.task_id, r.executor_id, r.adapter_id, r.status, r.outcome, r.model,
+                r.total_tokens, r.input_tokens, r.output_tokens, r.cost_rmb, r.duration_ms,
+                r.queued_at, r.started_at, r.ended_at, w.branch AS worktree_branch
+           FROM runs r
+           LEFT JOIN tasks t ON t.id = r.task_id
+           LEFT JOIN worktrees w ON w.id = r.worktree_id AND w.status NOT IN ('removed', 'failed')
+          WHERE COALESCE(r.goal_id, t.goal_id) = ?
+          ORDER BY r.queued_at DESC, r.id DESC
+          LIMIT 1`
+      )
+      .get<GoalRunRow>(goalId);
+  }
+
+  function latestTaskForGoal(goalId: string): GoalTaskContextRow | undefined {
+    return db
+      .prepare(
+        `SELECT id, number, title, status, owner_id, owner_name, branch, started_at
+           FROM tasks
+          WHERE goal_id = ?
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1`
+      )
+      .get<GoalTaskContextRow>(goalId);
+  }
+
+  function taskContextById(taskId: string): GoalTaskContextRow | undefined {
+    return db
+      .prepare(
+        `SELECT id, number, title, status, owner_id, owner_name, branch, started_at
+           FROM tasks
+          WHERE id = ?`
+      )
+      .get<GoalTaskContextRow>(taskId);
+  }
+
+  function lookupExecutor(key: string): ExecutorRow | undefined {
+    return db
+      .prepare(
+        `SELECT id, name, provider_id, model
+           FROM executors
+          WHERE archived_at IS NULL AND (id = ? OR provider_id = ?)
+          ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, created_at DESC
+          LIMIT 1`
+      )
+      .get<ExecutorRow>(key, key, key);
+  }
+
+  function executorForRun(run: GoalRunRow): GoalContextExecutor | null {
+    if (!run.executor_id) {
+      return run.adapter_id
+        ? { id: run.adapter_id, name: run.adapter_id, providerId: run.adapter_id, model: run.model }
+        : null;
+    }
+    const row = db.prepare('SELECT id, name, provider_id, model FROM executors WHERE id = ?').get<ExecutorRow>(run.executor_id);
+    return {
+      id: run.executor_id,
+      name: row?.name || run.executor_id,
+      providerId: row?.provider_id || run.adapter_id,
+      model: run.model ?? row?.model ?? null,
+    };
+  }
+
+  function executorForTask(task: GoalTaskContextRow, goal: GoalRow): GoalContextExecutor | null {
+    const key = task.owner_id || goal.primary_agent_id;
+    if (!key) return null;
+    const row = lookupExecutor(key);
+    if (row) {
+      return { id: row.id, name: row.name, providerId: row.provider_id, model: goal.model || row.model };
+    }
+    return { id: key, name: task.owner_name || key, providerId: key, model: goal.model || null };
+  }
+
+  function executorForGoal(goal: GoalRow): GoalContextExecutor | null {
+    const key = goal.primary_agent_id;
+    if (!key) return null;
+    const row = lookupExecutor(key);
+    if (row) {
+      return { id: row.id, name: row.name, providerId: row.provider_id, model: goal.model || row.model };
+    }
+    return { id: key, name: key, providerId: key, model: goal.model || null };
+  }
+
+  function nullableNumber(value: number | null): number | null {
+    return value === null ? null : Number(value);
+  }
+
+  function usageFromRow(row: UsageSumRow | undefined): GoalUsage | null {
+    if (!row) return null;
+    const values = [row.input_tokens, row.output_tokens, row.total_tokens, row.cost_rmb];
+    if (values.every((value) => value === null)) return null;
+    return {
+      inputTokens: nullableNumber(row.input_tokens),
+      outputTokens: nullableNumber(row.output_tokens),
+      totalTokens: nullableNumber(row.total_tokens),
+      costRmb: nullableNumber(row.cost_rmb),
+    };
+  }
+
+  function goalUsage(goalId: string): GoalUsage | null {
+    const recorded = db
+      .prepare(
+        `SELECT SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens,
+                SUM(u.total_tokens) AS total_tokens, SUM(u.cost_rmb) AS cost_rmb
+           FROM usage_records u
+           LEFT JOIN runs r ON r.id = u.run_id
+           LEFT JOIN tasks t ON t.id = r.task_id
+          WHERE u.goal_id = ? OR COALESCE(r.goal_id, t.goal_id) = ?`
+      )
+      .get<UsageSumRow>(goalId, goalId);
+    const fromRecords = usageFromRow(recorded);
+    if (fromRecords) return fromRecords;
+
+    const fromRuns = db
+      .prepare(
+        `SELECT SUM(r.input_tokens) AS input_tokens, SUM(r.output_tokens) AS output_tokens,
+                SUM(r.total_tokens) AS total_tokens, SUM(r.cost_rmb) AS cost_rmb
+           FROM runs r
+           LEFT JOIN tasks t ON t.id = r.task_id
+          WHERE COALESCE(r.goal_id, t.goal_id) = ?`
+      )
+      .get<UsageSumRow>(goalId);
+    return usageFromRow(fromRuns);
+  }
+
+  function usageFromRun(run: GoalRunRow): GoalUsage | null {
+    const values = [run.input_tokens, run.output_tokens, run.total_tokens, run.cost_rmb];
+    if (values.every((value) => value === null)) return null;
+    return {
+      inputTokens: nullableNumber(run.input_tokens),
+      outputTokens: nullableNumber(run.output_tokens),
+      totalTokens: nullableNumber(run.total_tokens),
+      costRmb: nullableNumber(run.cost_rmb),
+    };
+  }
+
+  function runSubAgentStatus(status: string, outcome: string | null): GoalSubAgentStatus {
+    if (status === '运行中') return 'running';
+    if (status === '待人工干预' || status === '等待中') return 'paused';
+    if (status === '已终止') return outcome === 'failed' ? 'failed' : 'stopped';
+    if (outcome === 'failed' || outcome === 'timeout' || outcome === 'start_failed') return 'failed';
+    if (outcome === 'cancelled' || outcome === 'interrupted') return 'stopped';
+    return 'completed';
+  }
+
+  function taskSubAgentStatus(status: string): GoalSubAgentStatus {
+    if (status === '进行中') return 'running';
+    if (status === '已完成') return 'completed';
+    if (status === '已阻塞' || status === '待审批') return 'paused';
+    return 'stopped';
+  }
+
+  function startedAtForGoal(goal: GoalRow): string {
+    const row = db
+      .prepare(
+        `SELECT MIN(started_at) AS started_at
+           FROM (
+             SELECT r.started_at AS started_at
+               FROM runs r
+               LEFT JOIN tasks t ON t.id = r.task_id
+              WHERE COALESCE(r.goal_id, t.goal_id) = ? AND r.started_at IS NOT NULL
+             UNION ALL
+             SELECT t.started_at AS started_at
+               FROM tasks t
+              WHERE t.goal_id = ? AND t.started_at IS NOT NULL
+           )`
+      )
+      .get<{ started_at: string | null }>(goal.id, goal.id);
+    return row?.started_at ?? goal.created_at;
+  }
+
+  function messageBodyText(raw: string): string {
+    try {
+      const parsed = JSON.parse(raw) as {
+        content?: unknown;
+        customerReplyDraft?: { draftText?: unknown };
+      };
+      const parts = [parsed.content, parsed.customerReplyDraft?.draftText].filter(
+        (value): value is string => typeof value === 'string' && value.length > 0
+      );
+      return parts.join('\n') || raw;
+    } catch {
+      return raw;
+    }
+  }
+
+  function messageMeta(raw: string, subtype: string): { title: string; subtitle: string } {
+    try {
+      const parsed = JSON.parse(raw) as { senderType?: string; agentName?: string };
+      const who =
+        parsed.senderType === 'user' ? '用户消息' : parsed.senderType === 'system' ? '系统消息' : '执行者消息';
+      if (subtype && subtype !== 'text') return { title: `卡片·${subtype}`, subtitle: who };
+      return { title: who, subtitle: parsed.agentName || '对话消息' };
+    } catch {
+      return { title: subtype && subtype !== 'text' ? `卡片·${subtype}` : '对话消息', subtitle: '对话消息' };
+    }
+  }
+
+  function snippetOf(text: string, q: string): string {
+    const normalized = text.replace(/\s+/g, ' ').trim();
+    const index = normalized.toLocaleLowerCase().indexOf(q.toLocaleLowerCase());
+    if (index < 0) return normalized.slice(0, 160);
+    const start = Math.max(0, index - 50);
+    const end = Math.min(normalized.length, index + q.length + 100);
+    return `${start > 0 ? '…' : ''}${normalized.slice(start, end)}${end < normalized.length ? '…' : ''}`;
+  }
+
+  function buildSearchUnion(kinds: GoalSearchKind[], goalId: string, pattern: string) {
+    const pieces: string[] = [];
+    const params: unknown[] = [];
+    if (kinds.includes('output')) {
+      pieces.push(
+        `SELECT 'output' AS kind, m.id AS id, m.id AS ref_id, m.kind AS subtype, '' AS title,
+                m.message_json AS body, NULL AS task_id, NULL AS run_id, m.created_at AS created_at
+           FROM goal_messages m
+          WHERE m.goal_id = ? AND (m.message_json LIKE ? ESCAPE '\\' OR m.payload_json LIKE ? ESCAPE '\\')`
+      );
+      params.push(goalId, pattern, pattern);
+    }
+    if (kinds.includes('file')) {
+      pieces.push(
+        `SELECT 'file' AS kind, e.id AS id, e.id AS ref_id, e.type AS subtype, e.name AS title,
+                COALESCE(e.content, e.name) AS body, e.task_id AS task_id, e.run_id AS run_id, e.created_at AS created_at
+           FROM evidence e
+          WHERE e.goal_id = ? AND (e.name LIKE ? ESCAPE '\\' OR e.content LIKE ? ESCAPE '\\' OR e.display_json LIKE ? ESCAPE '\\')`
+      );
+      params.push(goalId, pattern, pattern, pattern);
+    }
+    if (kinds.includes('task')) {
+      pieces.push(
+        `SELECT 'task' AS kind, t.id AS id, t.id AS ref_id, t.status AS subtype, t.title AS title,
+                COALESCE(NULLIF(t.description, ''), NULLIF(t.notes, ''), t.title) AS body,
+                t.id AS task_id,
+                (SELECT r.id FROM runs r WHERE r.task_id = t.id ORDER BY r.queued_at DESC, r.id DESC LIMIT 1) AS run_id,
+                t.created_at AS created_at
+           FROM tasks t
+          WHERE t.goal_id = ? AND (t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\'
+                OR t.notes LIKE ? ESCAPE '\\' OR t.branch LIKE ? ESCAPE '\\' OR t.owner_name LIKE ? ESCAPE '\\')`
+      );
+      params.push(goalId, pattern, pattern, pattern, pattern, pattern);
+    }
+    return { sql: pieces.join(' UNION ALL '), params };
   }
 
   /**
@@ -294,6 +697,152 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
         messages: pageRows.map(messageRowToDto),
         nextCursor: hasMore ? Number(pageRows[pageRows.length - 1].seq) : null,
         hasMore,
+      };
+    },
+
+    /** 目标上下文：只返回数据库中的真实项目、执行者、分支、状态、累计用量与开始时间 */
+    getGoalContext(goalId: string): GoalContext {
+      const goal = requireActiveGoal(goalId);
+      const projectRow = db
+        .prepare('SELECT id, name, directory_path, branch, is_git FROM projects WHERE id = ?')
+        .get<ProjectContextRow>(goal.project_id);
+      const project: GoalContextProject | null = projectRow
+        ? {
+            id: projectRow.id,
+            name: projectRow.name,
+            directory: projectRow.directory_path,
+            branch: projectRow.branch,
+            isGit: projectRow.is_git === 1,
+          }
+        : null;
+      const latestRun = latestRunForGoal(goalId);
+      const latestTask = latestTaskForGoal(goalId);
+      const executor = latestRun
+        ? executorForRun(latestRun)
+        : latestTask
+        ? executorForTask(latestTask, goal)
+        : executorForGoal(goal);
+      return {
+        goalId: goal.id,
+        title: goal.title,
+        project,
+        executor,
+        branch: latestRun?.worktree_branch ?? latestTask?.branch ?? project?.branch ?? null,
+        status: goal.thread_status,
+        usage: goalUsage(goalId),
+        startedAt: startedAtForGoal(goal),
+        updatedAt: goal.updated_at,
+      };
+    },
+
+    /** 子智能体标签页：MVP 只返回当前执行者 1 条，不回退到演示种子。 */
+    listGoalSubAgents(goalId: string): GoalSubAgent[] {
+      const goal = requireActiveGoal(goalId);
+      const latestRun = latestRunForGoal(goalId);
+      const latestTask = latestTaskForGoal(goalId);
+      if (latestRun) {
+        const executor = executorForRun(latestRun);
+        if (!executor) return [];
+        const runTask = taskContextById(latestRun.task_id);
+        return [
+          {
+            id: executor.id,
+            name: executor.name,
+            providerId: executor.providerId,
+            executorName: executor.name,
+            model: executor.model,
+            status: runSubAgentStatus(latestRun.status, latestRun.outcome),
+            usage: usageFromRun(latestRun),
+            durationMs: nullableNumber(latestRun.duration_ms),
+            canStop: latestRun.status === '运行中',
+            runId: latestRun.id,
+            taskId: latestRun.task_id,
+            taskNumber: runTask?.number ?? null,
+            taskTitle: runTask?.title ?? null,
+            startedAt: latestRun.started_at,
+          },
+        ];
+      }
+      if (!latestTask) return [];
+      const executor = executorForTask(latestTask, goal);
+      if (!executor) return [];
+      return [
+        {
+          id: executor.id,
+          name: executor.name,
+          providerId: executor.providerId,
+          executorName: executor.name,
+          model: executor.model,
+          status: taskSubAgentStatus(latestTask.status),
+          usage: null,
+          durationMs: null,
+          canStop: false,
+          runId: null,
+          taskId: latestTask.id,
+          taskNumber: latestTask.number,
+          taskTitle: latestTask.title,
+          startedAt: latestTask.started_at,
+        },
+      ];
+    },
+
+    /** 目标内搜索：只查该目标的消息、存证与任务；不访问文件系统、凭据表或项目外文件。 */
+    searchGoal(goalId: string, query: GoalSearchQuery): GoalSearchPage {
+      requireActiveGoal(goalId);
+      const pattern = `%${escapeLike(query.q)}%`;
+      const { sql, params } = buildSearchUnion(query.kinds, goalId, pattern);
+      const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM (${sql})`).get<{ n: number }>(...params)?.n ?? 0);
+      const rows = db
+        .prepare(`SELECT * FROM (${sql}) ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+        .all<SearchRow>(...params, query.pageSize, (query.page - 1) * query.pageSize);
+      return {
+        items: rows.map((row) => {
+          if (row.kind === 'output') {
+            const text = messageBodyText(row.body);
+            const meta = messageMeta(row.body, row.subtype);
+            return {
+              id: row.id,
+              kind: row.kind,
+              title: meta.title,
+              subtitle: meta.subtitle,
+              snippet: snippetOf(text, query.q),
+              refId: row.ref_id,
+              taskId: row.task_id,
+              runId: row.run_id,
+              createdAt: row.created_at,
+            };
+          }
+          if (row.kind === 'file') {
+            return {
+              id: row.id,
+              kind: row.kind,
+              title: row.title,
+              subtitle: `存证 · ${row.subtype}`,
+              snippet: snippetOf(row.body, query.q),
+              refId: row.ref_id,
+              taskId: row.task_id,
+              runId: row.run_id,
+              createdAt: row.created_at,
+            };
+          }
+          return {
+            id: row.id,
+            kind: row.kind,
+            title: row.title,
+            subtitle: `任务 · ${row.subtype}`,
+            snippet: snippetOf(row.body, query.q),
+            refId: row.ref_id,
+            taskId: row.task_id,
+            runId: row.run_id,
+            createdAt: row.created_at,
+          };
+        }),
+        total,
+        page: query.page,
+        pageSize: query.pageSize,
+        hasMore: query.page * query.pageSize < total,
+        q: query.q,
+        kinds: query.kinds,
       };
     },
 
