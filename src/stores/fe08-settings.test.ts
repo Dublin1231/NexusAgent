@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   createSettingsStore,
   describeAgentDetection,
   isDevSpecsVisible,
   type AgentDetectionEntry,
 } from './settingsStore';
+import {
+  RuntimePolicyPanel,
+  type ExtendedSettingsState,
+} from '../components/modules/SettingsExtendedPanels';
 import type {
   AgentCapabilityResponse,
   AgentDetectResult,
@@ -62,6 +68,31 @@ const CAPABILITY: AgentCapabilityResponse = {
   },
 };
 
+const RUNTIME_EXT = {
+  runTimeoutChatMin: 5,
+  runTimeoutCodingMin: 30,
+  runTimeoutLongMin: 120,
+  runQueueTimeoutMin: 0,
+  mergeStrategy: 'merge',
+  closeStrategy: 'graceful',
+} as unknown as ExtendedSettingsState;
+
+function updateExtNoop<K extends keyof ExtendedSettingsState>(
+  _key: K,
+  _value: ExtendedSettingsState[K]
+): void {}
+
+function renderRuntimePolicy(isRealDataMode: boolean): string {
+  const html = renderToStaticMarkup(
+    React.createElement(RuntimePolicyPanel, {
+      ext: RUNTIME_EXT,
+      updateExt: updateExtNoop,
+      isRealDataMode,
+    })
+  );
+  return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+}
+
 test('isDevSpecsVisible 只认 ?dev=1，中文、空格、&、=、# 值不误判', () => {
   assert.equal(isDevSpecsVisible(''), false);
   assert.equal(isDevSpecsVisible('?dev=1'), true);
@@ -73,6 +104,17 @@ test('isDevSpecsVisible 只认 ?dev=1，中文、空格、&、=、# 值不误判
   assert.equal(isDevSpecsVisible(`?note=${encoded}`), false);
   assert.equal(isDevSpecsVisible(`?note=${encoded}&dev=0`), false);
   assert.equal(isDevSpecsVisible(`?note=${encoded}&dev=1`), true);
+});
+
+test('real 执行与合并策略可见文案不含演示/仿真/模拟并保留未接入', () => {
+  const realText = renderRuntimePolicy(true);
+  assert.match(realText, /执行与合并策略/);
+  assert.match(realText, /未接入/);
+  assert.doesNotMatch(realText, /演示|仿真|模拟/);
+
+  const demoText = renderRuntimePolicy(false);
+  assert.match(demoText, /演示配置/);
+  assert.doesNotMatch(demoText, /未接入/);
 });
 
 test('demo/real 初始状态：real 下 custom-api 网关为 null，demo 保持演示状态', () => {

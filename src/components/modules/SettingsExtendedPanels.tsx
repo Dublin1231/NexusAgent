@@ -921,7 +921,11 @@ export const RuntimePolicyPanel: React.FC<RuntimePolicyPanelProps> = ({
         />
         <SettingRow
           title="排队超时"
-          desc="0 表示不限制；仅演示配置，尚未写入后端。"
+          desc={
+            isRealDataMode
+              ? '后端已有排队超时配置（0 表示不限制），但没有设置读写接口；该设置项当前为未接入状态。'
+              : '0 表示不限制；仅演示配置，尚未写入后端。'
+          }
           control={
             isRealDataMode ? (
               notConnected
