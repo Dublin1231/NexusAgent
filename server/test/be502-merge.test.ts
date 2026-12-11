@@ -286,7 +286,8 @@ test('[BE-502][AC-15] 正常 --no-ff 合并：重读确认后才完成任务、w
     assert.equal(task.latest_commit_hash, executed.mergeCommit);
     const worktree = rig.db.prepare('SELECT status, head_commit FROM worktrees WHERE task_id = ?').get<any>(TASK_ID);
     assert.equal(worktree.status, 'merged');
-    assert.equal(worktree.head_commit, executed.mergeCommit);
+    assert.equal(worktree.head_commit, rig.sourceHead);
+    assert.equal(rawGit(rig.worktreePath, ['rev-parse', 'HEAD']).trim(), worktree.head_commit);
     assert.equal(rig.db.prepare("SELECT status FROM changes WHERE task_id = ? AND status = 'pending'").get(TASK_ID), undefined);
     assert.equal(rig.db.prepare("SELECT status FROM changes WHERE task_id = ?").get<any>(TASK_ID).status, 'merged');
     const merge = rig.db.prepare('SELECT status, merge_commit, pre_merge_ref FROM merges WHERE id = ?').get<any>(request.mergeId);

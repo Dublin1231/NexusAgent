@@ -1128,7 +1128,7 @@ export class MergeService {
           `UPDATE worktrees SET status = 'merged', head_commit = ?, dirty = 0, version = version + 1, updated_at = ?
            WHERE id = ?`
         )
-        .run(input.mergeCommit, now, worktree.id);
+        .run(input.merge.expected_source_head ?? input.mergeCommit, now, worktree.id);
       if (worktree.status !== 'merged') {
         appendStateEvent(this.db, 'worktree_state_events', {
           aggregateId: worktree.id,
