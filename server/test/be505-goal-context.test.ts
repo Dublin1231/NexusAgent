@@ -607,20 +607,31 @@ test('subagents：MVP 只返回当前执行者 1 条，用量与停止能力来�
       status: '已完成',
       outcome: 'failed',
       model: 'gpt-5.6-codex-run-b',
-      totalTokens: 5,
-      inputTokens: 3,
-      outputTokens: 2,
-      costRmb: 0.01,
       durationMs: 10_000,
       queuedAt: '2026-12-11T05:00:00.000Z',
       startedAt: '2026-12-11T05:01:00.000Z',
       endedAt: '2026-12-11T05:01:10.000Z',
+    });
+    seedUsage(db, {
+      id: 'usage-be505-b-failed',
+      runId: 'run-be505-b-failed',
+      goalId: GOAL_B,
+      inputTokens: 10,
+      outputTokens: 20,
+      totalTokens: 30,
+      costRmb: 0.03,
     });
     const failed = await api(`/api/v1/goals/${GOAL_B}/subagents`);
     assert.equal(failed.status, 200, JSON.stringify(failed.body));
     assert.equal(failed.body.data.length, 1);
     assert.equal(failed.body.data[0].status, 'failed');
     assert.equal(failed.body.data[0].canStop, false);
+    assert.deepEqual(failed.body.data[0].usage, {
+      inputTokens: 10,
+      outputTokens: 20,
+      totalTokens: 30,
+      costRmb: 0.03,
+    });
   });
 });
 

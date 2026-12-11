@@ -472,13 +472,23 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
 
   function usageFromRun(run: GoalRunRow): GoalUsage | null {
     const values = [run.input_tokens, run.output_tokens, run.total_tokens, run.cost_rmb];
-    if (values.every((value) => value === null)) return null;
-    return {
-      inputTokens: nullableNumber(run.input_tokens),
-      outputTokens: nullableNumber(run.output_tokens),
-      totalTokens: nullableNumber(run.total_tokens),
-      costRmb: nullableNumber(run.cost_rmb),
-    };
+    if (!values.every((value) => value === null)) {
+      return {
+        inputTokens: nullableNumber(run.input_tokens),
+        outputTokens: nullableNumber(run.output_tokens),
+        totalTokens: nullableNumber(run.total_tokens),
+        costRmb: nullableNumber(run.cost_rmb),
+      };
+    }
+    const recorded = db
+      .prepare(
+        `SELECT SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+                SUM(total_tokens) AS total_tokens, SUM(cost_rmb) AS cost_rmb
+           FROM usage_records
+          WHERE run_id = ?`
+      )
+      .get<UsageSumRow>(run.id);
+    return usageFromRow(recorded);
   }
 
   function runSubAgentStatus(status: string, outcome: string | null): GoalSubAgentStatus {
