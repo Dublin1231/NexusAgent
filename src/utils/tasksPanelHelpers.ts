@@ -1,4 +1,5 @@
 import { AgentRun, Conversation, EvidenceFile, TaskNode } from '../types/platform';
+import type { TaskCommitsResult, TaskStateAction } from '../services/api/tasksApi';
 
 export type TasksPanelTabKind =
   | 'task'
@@ -51,6 +52,127 @@ export interface TaskDerivedLog {
   content: string;
   status?: 'success' | 'running' | 'warning' | 'info';
   runId?: string;
+}
+
+export interface TaskProgressInfo {
+  stepsDone: number;
+  elapsedMs: number | null;
+}
+
+export interface TaskProgressRun {
+  id: string;
+  durationMs: number | null;
+}
+
+export interface TaskProgressStep {
+  status: string;
+}
+
+export interface TaskStateActionDescriptor {
+  action: TaskStateAction;
+  label: string;
+}
+
+export interface TaskDependencyLayers {
+  layers: TaskNode[][];
+  cycleTaskIds: string[];
+}
+
+export function getTaskStateAction(
+  task: Pick<TaskNode, 'status'>
+): TaskStateActionDescriptor | null {
+  switch (task.status) {
+    case '待开始':
+    case '进行中':
+      return { action: 'cancel', label: '取消任务' };
+    case '已阻塞':
+    case '已完成':
+      return { action: 'retry', label: '重试' };
+    case '待审批':
+      return { action: 'accept', label: '确认验收' };
+    default:
+      return null;
+  }
+}
+
+export function formatElapsedMs(elapsedMs: number | null): string {
+  if (elapsedMs === null || !Number.isFinite(elapsedMs) || elapsedMs < 0) return '未接入';
+  if (elapsedMs < 1000) return `${Math.round(elapsedMs)} 毫秒`;
+  const totalSeconds = Math.floor(elapsedMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return [
+    hours > 0 ? `${hours} 小时` : '',
+    minutes > 0 ? `${minutes} 分` : '',
+    seconds > 0 || (hours === 0 && minutes === 0) ? `${seconds} 秒` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function buildTaskProgress(
+  runs: TaskProgressRun[],
+  stepsByRun: Record<string, TaskProgressStep[]>
+): TaskProgressInfo | null {
+  if (runs.length === 0) return null;
+  let stepsDone = 0;
+  let elapsedMs = 0;
+  let hasElapsed = true;
+  for (const run of runs) {
+    stepsDone += (stepsByRun[run.id] ?? []).filter(
+      (step) => step.status === 'completed'
+    ).length;
+    if (run.durationMs === null) {
+      hasElapsed = false;
+    } else {
+      elapsedMs += run.durationMs;
+    }
+  }
+  return { stepsDone, elapsedMs: hasElapsed ? elapsedMs : null };
+}
+
+export function formatTaskProgress(progress: TaskProgressInfo | null): string {
+  if (!progress) return '进度未接入';
+  return `已完成 ${progress.stepsDone} 步 · 用时 ${formatElapsedMs(progress.elapsedMs)}`;
+}
+
+export function formatTaskCommitsBoundary(
+  commits: Pick<TaskCommitsResult, 'historyBounded' | 'boundaryReason'> | null
+): string | null {
+  if (!commits || commits.historyBounded !== false) return null;
+  const reason =
+    commits.boundaryReason === 'base_commit_missing'
+      ? '缺少起始提交'
+      : commits.boundaryReason === 'head_commit_missing'
+      ? '缺少最新提交'
+      : commits.boundaryReason === 'worktree_unavailable'
+      ? '工作树不可用'
+      : '边界信息缺失';
+  return `提交历史未收敛：${reason}（${commits.boundaryReason ?? 'unknown'}）`;
+}
+
+export function buildTaskDependencyLayers(tasks: TaskNode[]): TaskDependencyLayers {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const remaining = new Set(tasks.map((task) => task.id));
+  const layers: TaskNode[][] = [];
+
+  while (remaining.size > 0) {
+    const layer = tasks.filter(
+      (task) =>
+        remaining.has(task.id) &&
+        task.dependencies.every(
+          (dependencyId) => !byId.has(dependencyId) || !remaining.has(dependencyId)
+        )
+    );
+    if (layer.length === 0) {
+      return { layers, cycleTaskIds: tasks.filter((task) => remaining.has(task.id)).map((task) => task.id) };
+    }
+    layers.push(layer);
+    for (const task of layer) remaining.delete(task.id);
+  }
+
+  return { layers, cycleTaskIds: [] };
 }
 
 const SINGLETON_TASKS_TAB_KINDS = new Set<TasksPanelTabKind>([
@@ -279,10 +401,7 @@ export function deriveTaskLogs(
   }
 
   const relatedRuns = runs.filter(
-    (r) =>
-      r.taskId === task.id ||
-      r.branch === task.branch ||
-      r.title.includes(task.title)
+    (r) => r.taskId === task.id || r.branch === task.branch
   );
 
   for (const run of relatedRuns) {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -21,12 +21,31 @@ import { getTaskContextualAction } from '../../utils/workbenchHelpers';
 import {
   TaskDetailSegment,
   TasksPanelTabKind,
+  buildTaskDependencyLayers,
+  buildTaskProgress,
   deriveTaskCommits,
   deriveTaskDeliverables,
   deriveTaskLogs,
+  formatTaskCommitsBoundary,
+  formatTaskProgress,
+  getTaskStateAction,
   searchTasksItems,
+  type TaskDerivedCommit,
+  type TaskDerivedDeliverable,
+  type TaskDerivedLog,
 } from '../../utils/tasksPanelHelpers';
 import { UnifiedStatusIcon } from './DirectThreadComponents';
+import {
+  tasksApi,
+  type TaskDeliverablesResult,
+  type TaskDetailDto,
+  type TaskStateAction,
+} from '../../services/api/tasksApi';
+import {
+  runsApi,
+  type RunListItemDto,
+  type RunStepItemDto,
+} from '../../services/api/runsApi';
 
 export function renderTaskStatusBadge(status: TaskNode['status']): React.ReactNode {
   const colorClass =
@@ -69,14 +88,106 @@ export function renderTaskTabIcon(kind: TasksPanelTabKind, status?: TaskNode['st
   return <ClipboardList className="w-3.5 h-3.5 shrink-0 text-[var(--color-text-secondary)]" />;
 }
 
+async function loadAllRunSteps(runId: string): Promise<RunStepItemDto[]> {
+  const items: RunStepItemDto[] = [];
+  let afterSeq = 0;
+  for (;;) {
+    const page = await runsApi.getRunSteps(runId, { afterSeq, limit: 100 });
+    items.push(...page.items);
+    if (!page.hasMore) return items;
+    afterSeq = page.nextAfterSeq;
+  }
+}
+
+async function loadAllTaskRuns(taskId: string): Promise<RunListItemDto[]> {
+  const items: RunListItemDto[] = [];
+  let page = 1;
+  for (;;) {
+    const result = await runsApi.listRuns({
+      taskId,
+      page,
+      pageSize: 100,
+      order: 'desc',
+      sort: 'queuedAt',
+    });
+    items.push(...result.items);
+    if (!result.hasMore) return items;
+    page = result.page + 1;
+  }
+}
+
+function buildRealRunLogs(
+  runs: RunListItemDto[],
+  stepsByRun: Record<string, RunStepItemDto[]>
+): TaskDerivedLog[] {
+  return runs.flatMap((run) => {
+    const steps = stepsByRun[run.id] ?? [];
+    if (steps.length > 0) {
+      return steps.map((step) => ({
+        id: `run:${run.id}:step:${step.seq}`,
+        author: run.executorName || run.adapterId,
+        time: step.endedAt || step.startedAt || run.queuedAt,
+        content: step.command
+          ? `${step.title} — ${step.command}`
+          : step.title,
+        status:
+          step.status === 'completed'
+            ? 'success'
+            : step.status === 'failed'
+            ? 'warning'
+            : step.status === 'running'
+            ? 'running'
+            : 'info',
+        runId: run.id,
+      }));
+    }
+    return [
+      {
+        id: `run:${run.id}`,
+        author: run.executorName || run.adapterId,
+        time: run.endedAt || run.startedAt || run.queuedAt,
+        content: [
+          run.status,
+          run.outcome,
+          run.failureReason ? `失败原因：${run.failureReason}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        status:
+          run.outcome === 'succeeded'
+            ? 'success'
+            : run.outcome === 'failed' || run.outcome === 'timeout'
+            ? 'warning'
+            : run.status === '运行中'
+            ? 'running'
+            : 'info',
+        runId: run.id,
+      },
+    ];
+  });
+}
+
+function formatBytes(sizeBytes: number | null): string {
+  if (sizeBytes === null) return '—';
+  if (sizeBytes < 1024) return `${sizeBytes} B`;
+  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`;
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 interface TaskDetailTabViewProps {
   task: TaskNode;
   evidenceFiles: EvidenceFile[];
   runs: AgentRun[];
   conversations: Conversation[];
   devSpecsVisible: boolean;
+  isRealMode: boolean;
   onPrimaryAction: (task: TaskNode) => void;
   onResolveBlocker: (taskId: string) => void;
+  onTaskStateAction: (
+    taskId: string,
+    action: TaskStateAction,
+    expectedVersion?: number
+  ) => void;
   onAdvanceStatus: (taskId: string, nextStatus?: TaskNode['status']) => void;
   onOpenFullModal: (task: TaskNode) => void;
   onNavigateToEntity: (
@@ -94,8 +205,10 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
   runs,
   conversations,
   devSpecsVisible,
+  isRealMode,
   onPrimaryAction,
   onResolveBlocker,
+  onTaskStateAction,
   onAdvanceStatus,
   onOpenFullModal,
   onNavigateToEntity,
@@ -105,11 +218,102 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
 }) => {
   const [segment, setSegment] = useState<TaskDetailSegment>('detail');
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const [realTask, setRealTask] = useState<TaskDetailDto | null>(null);
+  const [realCommits, setRealCommits] = useState<Awaited<
+    ReturnType<typeof tasksApi.getTaskCommits>
+  > | null>(null);
+  const [realDeliverables, setRealDeliverables] =
+    useState<TaskDeliverablesResult | null>(null);
+  const [realRuns, setRealRuns] = useState<RunListItemDto[]>([]);
+  const [realStepsByRun, setRealStepsByRun] = useState<
+    Record<string, RunStepItemDto[]>
+  >({});
+  const [realLoading, setRealLoading] = useState(false);
+  const [realError, setRealError] = useState<string | null>(null);
+  const [deliverablesLoadingMore, setDeliverablesLoadingMore] = useState(false);
 
   useEffect(() => {
     setSegment('detail');
     setMoreMenuOpen(false);
   }, [task.id, setMoreMenuOpen]);
+
+  useEffect(() => {
+    if (!isRealMode) {
+      setRealTask(null);
+      setRealCommits(null);
+      setRealDeliverables(null);
+      setRealRuns([]);
+      setRealStepsByRun({});
+      setRealError(null);
+      setRealLoading(false);
+      return;
+    }
+
+    let active = true;
+    setRealTask(null);
+    setRealCommits(null);
+    setRealDeliverables(null);
+    setRealRuns([]);
+    setRealStepsByRun({});
+    setRealLoading(true);
+    setRealError(null);
+    setDeliverablesLoadingMore(false);
+    Promise.all([
+      tasksApi.getTask(task.id),
+      tasksApi.getTaskCommits(task.id, 50),
+      tasksApi.getTaskDeliverables(task.id, { page: 1, pageSize: 20 }),
+      loadAllTaskRuns(task.id),
+    ])
+      .then(async ([detail, commits, deliverables, realRuns]) => {
+        const stepEntries = await Promise.all(
+          realRuns.map(async (run) => [run.id, await loadAllRunSteps(run.id)] as const)
+        );
+        if (!active) return;
+        setRealTask(detail);
+        setRealCommits(commits);
+        setRealDeliverables(deliverables);
+        setRealRuns(realRuns);
+        setRealStepsByRun(Object.fromEntries(stepEntries));
+        setRealLoading(false);
+      })
+      .catch((error: { message?: string }) => {
+        if (!active) return;
+        setRealError(error.message || '读取任务真实数据失败');
+        setRealLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isRealMode, task.id, task.version]);
+
+  const loadMoreDeliverables = useCallback(async () => {
+    if (
+      !isRealMode ||
+      !realDeliverables?.hasMore ||
+      deliverablesLoadingMore
+    ) {
+      return;
+    }
+    setDeliverablesLoadingMore(true);
+    try {
+      const nextPage = await tasksApi.getTaskDeliverables(task.id, {
+        page: realDeliverables.page + 1,
+        pageSize: realDeliverables.pageSize,
+        sort: 'updatedAt',
+        order: 'desc',
+      });
+      setRealDeliverables((prev) => ({
+        ...nextPage,
+        items: [...(prev?.items ?? []), ...nextPage.items],
+      }));
+    } catch (error) {
+      const apiError = error as { message?: string };
+      setRealError(apiError.message || '读取交付物下一页失败');
+    } finally {
+      setDeliverablesLoadingMore(false);
+    }
+  }, [deliverablesLoadingMore, isRealMode, realDeliverables, task.id]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -122,23 +326,68 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
     return () => window.removeEventListener('mousedown', handlePointerDown);
   }, [moreMenuOpen, setMoreMenuOpen]);
 
-  const deliverables = useMemo(
+  const currentTask = realTask ?? task;
+  const demoDeliverables = useMemo(
     () => deriveTaskDeliverables(task, evidenceFiles, conversations),
     [task, evidenceFiles, conversations]
   );
-  const commits = useMemo(() => deriveTaskCommits(task, evidenceFiles), [task, evidenceFiles]);
-  const logs = useMemo(() => deriveTaskLogs(task, runs, evidenceFiles), [task, runs, evidenceFiles]);
-  const ctxAction = useMemo(() => getTaskContextualAction(task), [task]);
+  const deliverables = useMemo<TaskDerivedDeliverable[]>(() => {
+    if (!isRealMode) return demoDeliverables;
+    return (realDeliverables?.items ?? []).map((item) => ({
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      status: item.status,
+      size: formatBytes(item.sizeBytes),
+      evidenceId: item.id,
+    }));
+  }, [demoDeliverables, isRealMode, realDeliverables]);
+  const demoCommits = useMemo(
+    () => deriveTaskCommits(task, evidenceFiles),
+    [task, evidenceFiles]
+  );
+  const commits = useMemo<TaskDerivedCommit[]>(() => {
+    if (!isRealMode) return demoCommits;
+    return (realCommits?.items ?? []).map((item) => ({
+      id: item.hash,
+      hash: item.shortHash,
+      branch: currentTask.branch,
+      message: item.subject,
+      author: item.authorName,
+      timestamp: item.authoredAt,
+      evidenceId: undefined,
+    }));
+  }, [currentTask.branch, demoCommits, isRealMode, realCommits]);
+  const demoLogs = useMemo(
+    () => deriveTaskLogs(task, runs, evidenceFiles),
+    [task, runs, evidenceFiles]
+  );
+  const logs = useMemo(
+    () => (isRealMode ? buildRealRunLogs(realRuns, realStepsByRun) : demoLogs),
+    [demoLogs, isRealMode, realRuns, realStepsByRun]
+  );
+  const ctxAction = useMemo(() => getTaskContextualAction(currentTask), [currentTask]);
+  const taskStateAction = useMemo(
+    () => getTaskStateAction(currentTask),
+    [currentTask]
+  );
+  const realProgress = useMemo(
+    () => (isRealMode ? buildTaskProgress(realRuns, realStepsByRun) : null),
+    [isRealMode, realRuns, realStepsByRun]
+  );
+  const commitsBoundary = formatTaskCommitsBoundary(realCommits);
 
   const relatedRunId = useMemo(() => {
+    if (isRealMode) return realRuns[0]?.id ?? '';
     const matched = runs.find((r) => r.taskId === task.id || r.branch === task.branch);
     return matched?.id || (task.id === 'task-3b' ? 'run-2' : 'run-1');
-  }, [runs, task]);
+  }, [isRealMode, realRuns, runs, task]);
 
   const relatedEvidenceId = useMemo(() => {
+    if (isRealMode) return deliverables[0]?.evidenceId ?? '';
     const matched = evidenceFiles.find((ef) => ef.taskId === task.id);
     return matched?.id || 'ev-5';
-  }, [evidenceFiles, task.id]);
+  }, [deliverables, evidenceFiles, isRealMode, task.id]);
 
   return (
     <div
@@ -151,32 +400,50 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
         <div className="flex items-start justify-between gap-2.5">
           <h2 className="text-[15px] font-semibold text-[var(--color-text)] leading-snug min-w-0">
             <span className="font-mono text-[13px] text-[var(--color-text-secondary)] mr-1.5">
-              {task.number}
+              {currentTask.number}
             </span>
-            <span>{task.title}</span>
+            <span>{currentTask.title}</span>
           </h2>
-          <div className="shrink-0 pt-0.5">{renderTaskStatusBadge(task.status)}</div>
+          <div className="shrink-0 pt-0.5">{renderTaskStatusBadge(currentTask.status)}</div>
         </div>
 
         {/* Owner + Branch meta line */}
         <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-[12px] text-[var(--color-text-secondary)]">
           <span className="inline-flex items-center gap-1">
             <User className="w-3.5 h-3.5 shrink-0" />
-            <span>{task.ownerName}</span>
+            <span>{currentTask.ownerName}</span>
           </span>
           <span className="inline-flex items-center gap-1 font-mono min-w-0 max-w-full">
             <GitBranch className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{task.branch}</span>
+            <span className="truncate">{currentTask.branch}</span>
           </span>
         </div>
+
+        {realLoading && (
+          <div className="text-[11.5px] text-[var(--color-text-secondary)]">正在读取任务真实数据…</div>
+        )}
+        {realError && (
+          <div
+            data-testid="tasks-panel-real-error"
+            className="px-2.5 py-1.5 rounded-[7px] bg-[var(--color-danger-bg)] text-[11.5px] text-[var(--color-danger)]"
+          >
+            {realError}
+          </div>
+        )}
 
         {/* Quick Jump Buttons: 打开线程 & 运行记录 */}
         <div className="flex items-center gap-2 pt-0.5">
           <button
             type="button"
             data-testid="task-open-thread-btn"
-            onClick={() => onNavigateToEntity('chat', 'conv-direct-1')}
-            className="flex-1 h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            onClick={() =>
+              onNavigateToEntity(
+                'chat',
+                isRealMode ? currentTask.goalId ?? '' : 'conv-direct-1'
+              )
+            }
+            disabled={isRealMode && !currentTask.goalId}
+            className="flex-1 h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <MessageSquare className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
             <span>打开线程</span>
@@ -185,7 +452,8 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
             type="button"
             data-testid="task-open-runs-btn"
             onClick={() => onNavigateToEntity('runs', relatedRunId)}
-            className="flex-1 h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            disabled={!relatedRunId}
+            className="flex-1 h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Clock className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
             <span>运行记录</span>
@@ -232,59 +500,70 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3.5">
         {segment === 'detail' && (
           <>
-            {task.description && (
+            {currentTask.description && (
               <p className="text-[12.5px] text-[var(--color-text-secondary)] leading-relaxed">
-                {task.description}
+                {currentTask.description}
               </p>
             )}
 
             <div className="p-3.5 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-bg)]/50 space-y-2 text-[12.5px]">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[var(--color-text-secondary)] shrink-0">执行者</span>
-                <span className="font-medium text-[var(--color-text)] truncate">{task.ownerName}</span>
+                <span className="font-medium text-[var(--color-text)] truncate">{currentTask.ownerName}</span>
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[var(--color-text-secondary)] shrink-0">上游依赖</span>
                 <span className="text-[var(--color-text)] truncate">
-                  {task.upstreamName || '无上游依赖'}
+                  {currentTask.dependencies.length > 0
+                    ? currentTask.dependencies.join('、')
+                    : currentTask.upstreamName || '无上游依赖'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[var(--color-text-secondary)] shrink-0">工作分支</span>
                 <span className="font-mono text-[12px] text-[var(--color-text)] truncate">
-                  {task.branch}
+                  {currentTask.branch}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[var(--color-text-secondary)] shrink-0">启动时间</span>
                 <span className="font-mono text-[12px] text-[var(--color-text)]">
-                  {task.startedAt}
+                  {currentTask.startedAt}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[var(--color-text-secondary)] shrink-0">耗时</span>
                 <span className="font-mono text-[12px] text-[var(--color-text)]">
-                  {task.duration}
+                  {currentTask.duration}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[var(--color-text-secondary)] shrink-0">进度</span>
-                <div className="flex-1 max-w-[180px] flex items-center gap-2">
-                  <div className="flex-1 h-1.5 rounded-full bg-[var(--color-surface-muted)] overflow-hidden">
-                    <div
-                      className="h-full bg-[var(--color-text)] rounded-full transition-all"
-                      style={{ width: `${task.progress}%` }}
-                    />
+                {isRealMode ? (
+                  <span
+                    data-testid="task-real-progress"
+                    className="text-right text-[11.5px] text-[var(--color-text)]"
+                  >
+                    {formatTaskProgress(realProgress)}
+                  </span>
+                ) : (
+                  <div className="flex-1 max-w-[180px] flex items-center gap-2">
+                    <div className="flex-1 h-1.5 rounded-full bg-[var(--color-surface-muted)] overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--color-text)] rounded-full transition-all"
+                        style={{ width: `${currentTask.progress}%` }}
+                      />
+                    </div>
+                    <span className="font-mono text-[11.5px] tabular-nums">{currentTask.progress}%</span>
                   </div>
-                  <span className="font-mono text-[11.5px] tabular-nums">{task.progress}%</span>
-                </div>
+                )}
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[var(--color-text-secondary)] shrink-0">变更统计</span>
                 <div className="font-mono text-[12px] tabular-nums space-x-1.5">
-                  <span className="text-[var(--color-text)]">{task.fileCount} 文件</span>
-                  <span className="text-[var(--color-success)]">+{task.additions}</span>
-                  <span className="text-[var(--color-danger)]">-{task.deletions}</span>
+                  <span className="text-[var(--color-text)]">{currentTask.fileCount} 文件</span>
+                  <span className="text-[var(--color-success)]">+{currentTask.additions}</span>
+                  <span className="text-[var(--color-danger)]">-{currentTask.deletions}</span>
                 </div>
               </div>
             </div>
@@ -301,10 +580,11 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
                 </button>
               </div>
               <div className="text-[12.5px] text-[var(--color-text)] font-medium">
-                {task.latestCommitMsg || '暂无提交记录'}
+                {commits[0]?.message || currentTask.latestCommitMsg || '暂无提交记录'}
               </div>
               <div className="text-[11.5px] text-[var(--color-text-secondary)] font-mono mt-0.5">
-                {task.latestCommitHash} · {task.latestCommitTime}
+                {commits[0]?.hash || currentTask.latestCommitHash} ·{' '}
+                {commits[0]?.timestamp || currentTask.latestCommitTime}
               </div>
             </div>
 
@@ -313,17 +593,17 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
                 流转备注
               </div>
               <p className="text-[12.5px] text-[var(--color-text-secondary)] leading-relaxed">
-                {task.notes || '暂无额外备注'}
+                {currentTask.notes || '暂无额外备注'}
               </p>
-              {task.nextStep && (
+              {currentTask.nextStep && (
                 <p className="text-[12px] text-[var(--color-text-muted)] mt-2 pt-2 border-t border-[var(--color-border)]/70">
-                  下一步：{task.nextStep}
+                  下一步：{currentTask.nextStep}
                 </p>
               )}
-              {task.status === '已阻塞' && (
+              {!isRealMode && currentTask.status === '已阻塞' && (
                 <button
                   type="button"
-                  onClick={() => onResolveBlocker(task.id)}
+                  onClick={() => onResolveBlocker(currentTask.id)}
                   className="mt-2.5 px-3 py-1.5 rounded-[8px] bg-[var(--color-warning)] text-white text-[12px] font-medium hover:opacity-90 cursor-pointer"
                 >
                   解除阻断并继续
@@ -331,15 +611,15 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
               )}
             </div>
 
-            {devSpecsVisible && (
+            {!isRealMode && devSpecsVisible && (
               <button
                 type="button"
-                onClick={() => onAdvanceStatus(task.id)}
+                onClick={() => onAdvanceStatus(currentTask.id)}
                 className="w-full h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[var(--color-text)] text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                 title="开发者调试：推进任务到下一阶段"
               >
                 <Zap className="w-3.5 h-3.5" />
-                <span>推进阶段 ({task.status})</span>
+                <span>推进阶段 ({currentTask.status})</span>
               </button>
             )}
           </>
@@ -352,79 +632,102 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
                 该任务暂未登记关联交付物
               </div>
             ) : (
-              deliverables.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() =>
-                    f.evidenceId
-                      ? onNavigateToEntity('files', f.evidenceId)
-                      : onNotify('仅工作区变更记录', f.name)
-                  }
-                  className="w-full p-3 rounded-[9px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] flex items-center justify-between gap-2.5 text-[12.5px] transition-colors cursor-pointer text-left"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FileText className="w-3.5 h-3.5 text-[var(--color-text-secondary)] shrink-0" />
-                    <div className="min-w-0">
-                      <div className="font-mono text-[12px] text-[var(--color-text)] truncate">
-                        {f.name}
-                      </div>
-                      <div className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
-                        {f.type} · {f.status}
+              <>
+                {deliverables.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() =>
+                      f.evidenceId
+                        ? onNavigateToEntity('files', f.evidenceId)
+                        : onNotify('仅工作区变更记录', f.name)
+                    }
+                    className="w-full p-3 rounded-[9px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] flex items-center justify-between gap-2.5 text-[12.5px] transition-colors cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileText className="w-3.5 h-3.5 text-[var(--color-text-secondary)] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-mono text-[12px] text-[var(--color-text)] truncate">
+                          {f.name}
+                        </div>
+                        <div className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
+                          {f.type} · {f.status}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <span className="font-mono text-[11.5px] shrink-0 tabular-nums">
-                    {f.additions !== undefined ? (
-                      <>
-                        <span className="text-[var(--color-success)]">+{f.additions}</span>{' '}
-                        <span className="text-[var(--color-danger)]">-{f.deletions}</span>
-                      </>
-                    ) : (
-                      <span className="text-[var(--color-text-secondary)]">{f.size}</span>
-                    )}
-                  </span>
-                </button>
-              ))
+                    <span className="font-mono text-[11.5px] shrink-0 tabular-nums">
+                      {f.additions !== undefined ? (
+                        <>
+                          <span className="text-[var(--color-success)]">+{f.additions}</span>{' '}
+                          <span className="text-[var(--color-danger)]">-{f.deletions}</span>
+                        </>
+                      ) : (
+                        <span className="text-[var(--color-text-secondary)]">{f.size}</span>
+                      )}
+                    </span>
+                  </button>
+                ))}
+                {isRealMode && realDeliverables?.hasMore && (
+                  <button
+                    type="button"
+                    data-testid="task-deliverables-load-more"
+                    onClick={() => void loadMoreDeliverables()}
+                    disabled={deliverablesLoadingMore}
+                    className="w-full h-8 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)] text-[12px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {deliverablesLoadingMore ? '正在加载…' : '加载更多交付物'}
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
 
         {segment === 'commits' && (
-          <div className="rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
-            {commits.length === 0 ? (
-              <div className="p-6 text-center text-[12.5px] text-[var(--color-text-muted)]">
-                暂无提交记录
+          <>
+            {commitsBoundary && (
+              <div
+                data-testid="task-commits-boundary"
+                className="px-3 py-2 rounded-[8px] bg-[var(--color-warning-bg)] text-[12px] text-[var(--color-warning)]"
+              >
+                {commitsBoundary}
               </div>
-            ) : (
-              commits.map((c) => (
-                <div key={c.id} className="p-3.5 flex items-start gap-2.5 text-[12.5px]">
-                  <GitCommit className="w-4 h-4 text-[var(--color-text-secondary)] mt-0.5 shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium text-[var(--color-text)] break-words">
-                      {c.message}
-                    </div>
-                    <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--color-text-secondary)] mt-1">
-                      <span className="font-mono">{c.hash}</span>
-                      <span>·</span>
-                      <span>{c.author}</span>
-                      <span>·</span>
-                      <span className="font-mono">{c.timestamp}</span>
-                    </div>
-                  </div>
-                  {c.evidenceId && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigateToEntity('files', c.evidenceId)}
-                      className="text-[11.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] shrink-0 cursor-pointer"
-                    >
-                      存证 →
-                    </button>
-                  )}
-                </div>
-              ))
             )}
-          </div>
+            <div className="rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]">
+              {commits.length === 0 ? (
+                <div className="p-6 text-center text-[12.5px] text-[var(--color-text-muted)]">
+                  暂无提交记录
+                </div>
+              ) : (
+                commits.map((c) => (
+                  <div key={c.id} className="p-3.5 flex items-start gap-2.5 text-[12.5px]">
+                    <GitCommit className="w-4 h-4 text-[var(--color-text-secondary)] mt-0.5 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-[var(--color-text)] break-words">
+                        {c.message}
+                      </div>
+                      <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--color-text-secondary)] mt-1">
+                        <span className="font-mono">{c.hash}</span>
+                        <span>·</span>
+                        <span>{c.author}</span>
+                        <span>·</span>
+                        <span className="font-mono">{c.timestamp}</span>
+                      </div>
+                    </div>
+                    {'evidenceId' in c && c.evidenceId && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateToEntity('files', c.evidenceId!)}
+                        className="text-[11.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] shrink-0 cursor-pointer"
+                      >
+                        存证 →
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </>
         )}
 
         {segment === 'logs' && (
@@ -484,10 +787,25 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
         <button
           type="button"
           data-testid="tasks-panel-primary-action-btn"
-          onClick={() => onPrimaryAction(task)}
-          className="flex-1 h-8.5 px-3 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+          onClick={() => {
+            if (isRealMode) {
+              if (taskStateAction) {
+                onTaskStateAction(
+                  currentTask.id,
+                  taskStateAction.action,
+                  currentTask.version
+                );
+              }
+              return;
+            }
+            onPrimaryAction(task);
+          }}
+          disabled={isRealMode && !taskStateAction}
+          className="flex-1 h-8.5 px-3 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {ctxAction.primaryLabel}
+          {isRealMode
+            ? taskStateAction?.label ?? '无可用操作'
+            : ctxAction.primaryLabel}
         </button>
         <button
           type="button"
@@ -510,7 +828,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
               role="menuitem"
               onClick={() => {
                 setMoreMenuOpen(false);
-                onOpenFullModal(task);
+                onOpenFullModal(currentTask);
               }}
               className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] cursor-pointer"
             >
@@ -519,26 +837,33 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
             <button
               type="button"
               role="menuitem"
+              disabled={!relatedEvidenceId}
               onClick={() => {
+                if (!relatedEvidenceId) return;
                 setMoreMenuOpen(false);
                 onNavigateToEntity('files', relatedEvidenceId);
               }}
-              className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] cursor-pointer"
+              className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               关联存证
             </button>
             <button
               type="button"
               role="menuitem"
+              disabled={isRealMode && !currentTask.goalId}
               onClick={() => {
+                if (isRealMode && !currentTask.goalId) return;
                 setMoreMenuOpen(false);
-                onNavigateToEntity('chat', 'conv-direct-1');
+                onNavigateToEntity(
+                  'chat',
+                  isRealMode ? currentTask.goalId ?? '' : 'conv-direct-1'
+                );
               }}
-              className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] cursor-pointer"
+              className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               打开执行线程
             </button>
-            {task.status === '已完成' && (
+            {!isRealMode && task.status === '已完成' && (
               <button
                 type="button"
                 role="menuitem"
@@ -709,6 +1034,7 @@ export const TasksNewTabView: React.FC<TasksNewTabViewProps> = ({
 interface TasksFilteredListTabViewProps {
   kind: 'filter_all' | 'filter_blocked' | 'filter_in_progress';
   tasks: TaskNode[];
+  isRealMode: boolean;
   onOpenTask: (task: TaskNode) => void;
   onPrimaryAction: (task: TaskNode) => void;
 }
@@ -716,6 +1042,7 @@ interface TasksFilteredListTabViewProps {
 export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> = ({
   kind,
   tasks,
+  isRealMode,
   onOpenTask,
   onPrimaryAction,
 }) => {
@@ -748,6 +1075,10 @@ export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> =
         ) : (
           filtered.map((t) => {
             const action = getTaskContextualAction(t);
+            const stateAction = getTaskStateAction(t);
+            const primaryLabel = isRealMode
+              ? stateAction?.label ?? '无可用操作'
+              : action.primaryLabel;
             return (
               <div
                 key={t.id}
@@ -766,7 +1097,8 @@ export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> =
                       {t.title}
                     </div>
                     <div className="text-[11.5px] text-[var(--color-text-secondary)] font-mono mt-1 truncate">
-                      {t.ownerName} · {t.branch} · {t.progress}%
+                      {t.ownerName} · {t.branch} ·{' '}
+                      {isRealMode ? '进度未接入' : `${t.progress}%`}
                     </div>
                   </button>
                   <div className="shrink-0">{renderTaskStatusBadge(t.status)}</div>
@@ -783,9 +1115,10 @@ export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> =
                   <button
                     type="button"
                     onClick={() => onPrimaryAction(t)}
-                    className="h-6.5 px-2.5 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[11.5px] font-medium text-[var(--color-text)] cursor-pointer"
+                    disabled={isRealMode && !stateAction}
+                    className="h-6.5 px-2.5 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[11.5px] font-medium text-[var(--color-text)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    {action.primaryLabel}
+                    {primaryLabel}
                   </button>
                 </div>
               </div>
@@ -799,19 +1132,22 @@ export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> =
 
 interface TasksDependencyGraphTabViewProps {
   tasks: TaskNode[];
+  isRealMode: boolean;
+  embedded?: boolean;
   onOpenTask: (task: TaskNode) => void;
-  onSwitchToFlowView: () => void;
+  onSwitchToFlowView?: () => void;
 }
 
 export const TasksDependencyGraphTabView: React.FC<TasksDependencyGraphTabViewProps> = ({
   tasks,
+  isRealMode,
+  embedded = false,
   onOpenTask,
   onSwitchToFlowView,
 }) => {
-  const stageTop = tasks.filter((t) => ['task-1', 'task-2'].includes(t.id));
-  const stageParallel = tasks.filter((t) => t.parallelGroup === 'step-3');
-  const stageDownstream = tasks.filter(
-    (t) => !t.parallelGroup && !['task-1', 'task-2'].includes(t.id)
+  const { layers, cycleTaskIds } = useMemo(
+    () => buildTaskDependencyLayers(tasks),
+    [tasks]
   );
 
   const renderNodeButton = (t: TaskNode) => (
@@ -836,66 +1172,73 @@ export const TasksDependencyGraphTabView: React.FC<TasksDependencyGraphTabViewPr
       </div>
       <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--color-text-muted)] font-mono">
         <span className="truncate">{t.ownerName} · {t.branch}</span>
-        <span className="shrink-0 ml-2">{t.progress}%</span>
+        <span className="shrink-0 ml-2">
+          {isRealMode ? '进度未接入' : `${t.progress}%`}
+        </span>
       </div>
+      {t.parallelGroup && (
+        <div className="mt-1 text-[10.5px] text-[var(--color-text-muted)] font-mono">
+          并行组：{t.parallelGroup}
+        </div>
+      )}
     </button>
   );
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--color-surface)]">
-      <div className="px-4 py-3 border-b border-[var(--color-border)] flex items-center justify-between shrink-0">
-        <span className="text-[13px] font-semibold text-[var(--color-text)]">任务依赖图</span>
-        <button
-          type="button"
-          onClick={onSwitchToFlowView}
-          className="text-[11.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer"
-        >
-          在主区打开拓扑 →
-        </button>
-      </div>
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-2">
-        {stageTop.map((t, idx) => (
-          <React.Fragment key={t.id}>
-            {renderNodeButton(t)}
-            {idx < stageTop.length - 1 && (
-              <div className="flex justify-center">
-                <div className="w-[1.5px] h-4 bg-[var(--color-border-strong)]/40" />
+    <div
+      className={
+        embedded
+          ? 'flex h-full min-h-0 flex-col overflow-hidden'
+          : 'flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--color-surface)]'
+      }
+      data-testid="tasks-dependency-view"
+    >
+      {!embedded && (
+        <div className="px-4 py-3 border-b border-[var(--color-border)] flex items-center justify-between shrink-0">
+          <span className="text-[13px] font-semibold text-[var(--color-text)]">任务依赖图</span>
+          {onSwitchToFlowView && (
+            <button
+              type="button"
+              onClick={onSwitchToFlowView}
+              className="text-[11.5px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] cursor-pointer"
+            >
+              在主区打开拓扑 →
+            </button>
+          )}
+        </div>
+      )}
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+        <div className="text-[11.5px] text-[var(--color-text-muted)]">
+          {isRealMode
+            ? '拓扑布局未接入；以下按后端真实任务依赖与并行组展示基础依赖视图。'
+            : '以下按任务依赖与并行组展示基础依赖视图。'}
+        </div>
+        {tasks.length === 0 ? (
+          <div className="p-8 text-center text-[12.5px] text-[var(--color-text-muted)] rounded-[10px] border border-[var(--color-border)]">
+            当前没有可展示的任务依赖
+          </div>
+        ) : (
+          <>
+            {cycleTaskIds.length > 0 && (
+              <div className="px-3 py-2 rounded-[8px] bg-[var(--color-warning-bg)] text-[11.5px] text-[var(--color-warning)]">
+                依赖关系存在环：{cycleTaskIds.join('、')}
               </div>
             )}
-          </React.Fragment>
-        ))}
-
-        {stageParallel.length > 0 && (
-          <>
-            <div className="flex justify-center">
-              <div className="w-[1.5px] h-4 bg-[var(--color-border-strong)]/40" />
-            </div>
-            <div className="p-2.5 rounded-[10px] border border-dashed border-[var(--color-border)] bg-[var(--color-bg)]/45 space-y-2">
-              <div className="text-[11px] font-mono text-[var(--color-text-muted)]">
-                并行协同阶段 ({stageParallel.length})
+            {layers.map((layer, layerIndex) => (
+              <div key={layerIndex} className="space-y-2">
+                <div className="text-[11px] font-mono text-[var(--color-text-muted)]">
+                  依赖层级 {layerIndex + 1}
+                </div>
+                <div className="space-y-2">
+                  {layer.map(renderNodeButton)}
+                </div>
+                {layerIndex < layers.length - 1 && (
+                  <div className="flex justify-center">
+                    <div className="w-[1.5px] h-4 bg-[var(--color-border-strong)]/40" />
+                  </div>
+                )}
               </div>
-              <div className="space-y-2">{stageParallel.map(renderNodeButton)}</div>
-            </div>
-          </>
-        )}
-
-        {stageDownstream.length > 0 && (
-          <>
-            <div className="flex justify-center">
-              <div className="w-[1.5px] h-4 bg-[var(--color-border-strong)]/40" />
-            </div>
-            <div className="space-y-2">
-              {stageDownstream.map((t, idx) => (
-                <React.Fragment key={t.id}>
-                  {renderNodeButton(t)}
-                  {idx < stageDownstream.length - 1 && (
-                    <div className="flex justify-center">
-                      <div className="w-[1.5px] h-4 bg-[var(--color-border-strong)]/40" />
-                    </div>
-                  )}
-                </React.Fragment>
-              ))}
-            </div>
+            ))}
           </>
         )}
       </div>

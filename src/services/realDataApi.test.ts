@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextTaskStatus, normalizeEvidence, normalizeTask, readDataMode, realApi } from './realDataApi';
+import { normalizeEvidence, normalizeTask, readDataMode, realApi } from './realDataApi';
 
 interface FetchCall {
   url: string;
@@ -45,14 +45,6 @@ test('normalizeTask：后端 null 字段只做占位展示', () => {
   assert.equal(t.latestCommitHash, '—');
   assert.equal(t.goalId, 'conv-1');
   assert.equal(normalizeEvidence({ size: null, taskGroupCompleteness: null }).size, '—');
-});
-
-test('nextTaskStatus：与后端状态机一致', () => {
-  assert.equal(nextTaskStatus('待开始'), '进行中');
-  assert.equal(nextTaskStatus('进行中'), '待审批');
-  assert.equal(nextTaskStatus('待审批'), '已完成');
-  assert.equal(nextTaskStatus('已阻塞'), '进行中');
-  assert.equal(nextTaskStatus('已完成'), '进行中');
 });
 
 test('realApi 预算：读取 null 预算与设置/清除预算', async () => {

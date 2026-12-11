@@ -4,7 +4,16 @@
  */
 export type { DataMode, RealApiError } from './api/http';
 export { readDataMode } from './api/http';
-export { normalizeTask, nextTaskStatus } from './api/tasksApi';
+export { normalizeTask } from './api/tasksApi';
+export type {
+  TaskCommitDto,
+  TaskCommitsResult,
+  TaskDeliverableDto,
+  TaskDeliverablesQuery,
+  TaskDeliverablesResult,
+  TaskDetailDto,
+  TaskStateAction,
+} from './api/tasksApi';
 export { normalizeEvidence } from './api/evidenceApi';
 export type { RealSnapshot } from './api/bootstrapApi';
 export type { BudgetStatusDto } from './api/budgetApi';

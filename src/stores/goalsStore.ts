@@ -18,7 +18,7 @@ import {
   type DispatchGoalResult,
   type SendUserMessageResult,
 } from '../services/api/conversationsApi';
-import { nextTaskStatus, tasksApi } from '../services/api/tasksApi';
+import { tasksApi, type TaskStateAction } from '../services/api/tasksApi';
 import type { RealApiError } from '../services/api/http';
 import { buildRouterDispatchPlan } from '../utils/soloCompanyHelpers';
 import { DIRECT_ASSISTANT_NAME } from '../utils/directThreadHelpers';
@@ -125,6 +125,11 @@ export interface GoalsStoreState {
   setActiveTaskId: (id: string) => void;
   createTaskFromInput: (text: string) => void;
   resolveBlockerTask: (taskId: string) => void;
+  applyTaskAction: (
+    taskId: string,
+    action: TaskStateAction,
+    expectedVersion?: number
+  ) => Promise<void>;
   advanceTaskStatus: (taskId: string, targetStatus?: TaskNode['status']) => void;
   autoSimulateAllTasks: () => void;
 
@@ -1316,6 +1321,10 @@ export function createGoalsStore(
     createTaskFromInput: (text) => {
       const deps = getDeps();
       if (!text.trim()) return;
+      if (deps.isRealMode) {
+        deps.addToast('新建任务未接入', '真实模式尚未接入任务创建入口', 'warning');
+        return;
+      }
       if (deps.isBudgetPaused()) {
         deps.addToast('今日预算已达上限 · 已暂停', '当前已阻塞创建新任务，请先提高预算上限', 'danger');
         return;
@@ -1373,19 +1382,48 @@ export function createGoalsStore(
       getDeps().addToast('卡点已解除', '已为执行者注入凭证，任务继续执行');
     },
 
-    advanceTaskStatus: (taskId, targetStatus) => {
+    applyTaskAction: async (taskId, action, expectedVersion) => {
       const deps = getDeps();
+      const task = baseStore.getState().tasks.find((item) => item.id === taskId);
+      if (!task) return;
+      const label: Record<TaskStateAction, string> = {
+        cancel: '取消任务',
+        retry: '重试',
+        accept: '确认验收',
+      };
+
       if (deps.isRealMode) {
-        const t = baseStore.getState().tasks.find((x) => x.id === taskId);
-        if (!t) return;
-        const next = targetStatus || nextTaskStatus(t.status);
-        void deps.realAction(
-          () => tasksApi.patchTaskStatus(taskId, next, t.version ?? 1),
-          '任务状态已更新',
-          `${t.status} → ${next}`
+        await deps.realAction(
+          () =>
+            tasksApi.applyTaskState(
+              taskId,
+              action,
+              expectedVersion ?? task.version ?? 1
+            ),
+          `任务已${label[action]}`,
+          `${task.number} ${task.title}`
         );
         return;
       }
+
+      updateState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((item) => {
+          if (item.id !== taskId) return item;
+          if (action === 'cancel') {
+            return { ...item, status: '已阻塞', notes: item.notes || '用户取消任务' };
+          }
+          if (action === 'retry') {
+            return { ...item, status: '进行中', progress: 0 };
+          }
+          return { ...item, status: '已完成', progress: 100 };
+        }),
+      }));
+      deps.addToast(`任务已${label[action]}`, `${task.number} ${task.title}`);
+    },
+
+    advanceTaskStatus: (taskId, targetStatus) => {
+      const deps = getDeps();
       updateState((prev) => ({
         ...prev,
         tasks: prev.tasks.map((t) => {
