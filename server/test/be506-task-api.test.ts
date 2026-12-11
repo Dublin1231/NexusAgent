@@ -11,7 +11,7 @@ import {
   type TestServer,
 } from './helpers';
 
-const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
+const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', NEXUS_ADAPTER: 'fake' };
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=BE506 Test', '-c', 'user.email=be506@example.test', ...args], {
@@ -200,7 +200,20 @@ test('BE-506 worktree 字段：无记录/ready/removed 三态均返回真实值'
 
 test('BE-506 用户任务操作：仅 cancel/retry/accept，其他 action 与非法转换明确拒绝', async () => {
   await withRealGit(async ({ srv, projectId }) => {
-    const task = await createTask(srv, { title: '可取消任务', projectId });
+    const goalResponse = await srv.api('/api/v1/goals', {
+      method: 'POST',
+      json: {
+        projectId,
+        prompt: '可取消的评审任务',
+        divisionMode: 'single',
+        providerId: 'codex',
+        model: 'gpt-5.3-codex',
+        autoDispatch: false,
+      },
+    });
+    assert.equal(goalResponse.status, 200, JSON.stringify(goalResponse.body));
+    const taskId = goalResponse.body.data.goal.goalTaskIds[0];
+    const task = (await srv.api(`/api/v1/tasks/${taskId}`)).body.data;
     const cancel = await srv.api(`/api/v1/tasks/${task.id}/state`, {
       method: 'PATCH',
       json: { action: 'cancel', note: '不再执行', expectedVersion: 1 },
@@ -222,6 +235,22 @@ test('BE-506 用户任务操作：仅 cancel/retry/accept，其他 action 与非
     const unblocked = srv.db!.prepare('SELECT block_kind, block_detail FROM tasks WHERE id = ?').get<any>(task.id);
     assert.equal(unblocked.block_kind, null);
     assert.equal(unblocked.block_detail, null);
+
+    const unbound = await createTask(srv, { title: '无目标可重试任务', projectId });
+    const unboundCancel = await srv.api(`/api/v1/tasks/${unbound.id}/state`, {
+      method: 'PATCH',
+      json: { action: 'cancel', note: '先阻塞', expectedVersion: 1 },
+    });
+    assert.equal(unboundCancel.status, 200, JSON.stringify(unboundCancel.body));
+    const unboundRetry = await srv.api(`/api/v1/tasks/${unbound.id}/state`, {
+      method: 'PATCH',
+      json: { action: 'retry', note: '未绑定目标', expectedVersion: 2 },
+    });
+    assert.equal(unboundRetry.status, 404, JSON.stringify(unboundRetry.body));
+    assert.equal(unboundRetry.body.code, 40400);
+    const unboundState = await srv.api(`/api/v1/tasks/${unbound.id}`);
+    assert.equal(unboundState.body.data.status, '已阻塞');
+    assert.equal(unboundState.body.data.version, 2);
 
     const acceptance = await createTask(srv, { title: '待验收任务', projectId });
     await srv.api(`/api/v1/tasks/${acceptance.id}/status`, {
