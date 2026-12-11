@@ -65,6 +65,15 @@ export function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+/** 仅用于 real 测试构造合法用户动作无法直接到达的前置状态。 */
+export function setTaskStatusForTest(srv: TestServer, taskId: string, status: string, version: number): void {
+  if (!srv.db) throw new Error('setTaskStatusForTest 仅适用于 real 模式');
+  const changed = srv.db
+    .prepare('UPDATE tasks SET status = ?, version = ?, updated_at = ? WHERE id = ?')
+    .run(status, version, new Date().toISOString(), taskId);
+  if (changed.changes !== 1) throw new Error(`测试任务不存在：${taskId}`);
+}
+
 /** 真实启动服务：随机端口 + 临时数据目录；结束后删除目录 */
 export async function startTestServer(
   env: Record<string, string> = {},

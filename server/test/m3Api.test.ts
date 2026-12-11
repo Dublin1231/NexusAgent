@@ -445,11 +445,9 @@ for (const mode of ['demo', 'real'] as const) {
         json: { projectId, prompt: '重构 SSE 流式协议并补齐断网重连回归测试', divisionMode: 'auto', providerId: 'codex', model: 'gpt-5.3-codex' },
       })).body.data;
       const taskId = (await srv.api(`/api/v1/goals/${goal.id}/split`, { method: 'POST', json: { decision: 'accept', suggestionId: splitSuggestion.id } })).body.data.createdTaskIds[0];
-      await srv.api(`/api/v1/tasks/${taskId}/status`, { method: 'PATCH', json: { status: '进行中', expectedVersion: 1 } });
       const run = await runToEnd(srv, taskId);
       assert.equal(run.outcome, 'succeeded');
       assert.equal(run.goalId, goal.id);
-      await srv.api(`/api/v1/tasks/${taskId}/status`, { method: 'PATCH', json: { status: '待审批', expectedVersion: 2 } });
       const a = (await srv.api('/api/v1/approvals', { method: 'POST', json: { title: '合并审批', type: '敏感发布', actionSummary: '合并', commitHash: SHA, taskId } })).body.data;
       assert.equal((await srv.api(`/api/v1/approvals/${a.id}/decision`, { method: 'POST', json: { decision: '已批准', expectedVersion: 1, commitHash: SHA } })).body.data.status, '已批准');
       const ev = (await srv.api(`/api/v1/evidence?taskId=${taskId}`)).body.data.items[0];

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openDatabase, type SqlDatabase } from '../db/driver';
 import { runMigrations } from '../db/migrate';
 import { projectGoal } from '../services/goalProjector';
-import { makeTempDir, removeTempDirWithRetry, startTestServer, type TestServer } from './helpers';
+import { makeTempDir, removeTempDirWithRetry, setTaskStatusForTest, startTestServer, type TestServer } from './helpers';
 
 const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
 const OLD = '2020-01-01T00:00:00.000Z';
@@ -240,20 +240,16 @@ async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 30
   throw new Error(`等待超时：${label}`);
 }
 
-test('集成：任务从进行中改为已完成 → 目标 done，threadStatus=done 可筛选', async () => {
+test('集成：任务经 state accept 完成后 → 目标 done，threadStatus=done 可筛选', async () => {
   await withReal(async (srv, projectId) => {
     const { goalId, taskId } = await createSingleGoal(srv, projectId);
 
-    const started = await srv.api(`/api/v1/tasks/${taskId}/status`, {
-      method: 'PATCH',
-      json: { status: '进行中', expectedVersion: 1 },
-    });
-    assert.equal(started.status, 200, JSON.stringify(started.body));
     assert.equal((await srv.api(`/api/v1/goals/${goalId}`)).body.data.threadStatus, 'idle');
 
-    const finished = await srv.api(`/api/v1/tasks/${taskId}/status`, {
+    setTaskStatusForTest(srv, taskId, '待审批', 3);
+    const finished = await srv.api(`/api/v1/tasks/${taskId}/state`, {
       method: 'PATCH',
-      json: { status: '已完成', expectedVersion: 2 },
+      json: { action: 'accept', expectedVersion: 3 },
     });
     assert.equal(finished.status, 200, JSON.stringify(finished.body));
     assert.equal((await srv.api(`/api/v1/goals/${goalId}`)).body.data.threadStatus, 'done');

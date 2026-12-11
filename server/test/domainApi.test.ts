@@ -189,7 +189,7 @@ test('M1-5 R4：接受拆分后派发卡持久化，刷新后仍未派发', asyn
 });
 
 // ---------------------------------------------------------------- tasks
-test('tasks：创建（默认待开始、未采集字段为 null）+ 合法状态流转 + 事件追加', async () => {
+test('tasks：创建默认待开始；旧 PATCH status 返回 404 且不写状态或事件', async () => {
   await withReal(async (srv) => {
     const c = await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '补充断网重连回归测试', branch: 'work/integration' } });
     assert.equal(c.status, 200, JSON.stringify(c.body));
@@ -198,38 +198,23 @@ test('tasks：创建（默认待开始、未采集字段为 null）+ 合法状�
     assert.equal(t.version, 1);
     for (const k of ['latestCommitHash', 'duration', 'fileCount', 'additions']) assert.equal(t[k], null, k);
 
-    const s1 = await srv.api(`/api/v1/tasks/${t.id}/status`, { method: 'PATCH', headers: { 'if-match': '1' }, json: { status: '进行中' } });
-    assert.equal(s1.status, 200, JSON.stringify(s1.body));
-    assert.equal(s1.body.data.version, 2);
-    assert.ok(s1.body.data.startedAt);
-    const s2 = await srv.api(`/api/v1/tasks/${t.id}/status`, { method: 'PATCH', json: { status: '待审批', expectedVersion: 2, note: '提交审批' } });
-    assert.equal(s2.body.data.status, '待审批');
+    const closed = await srv.api(`/api/v1/tasks/${t.id}/status`, {
+      method: 'PATCH',
+      json: { status: '进行中', expectedVersion: 1 },
+    });
+    assert.equal(closed.status, 404, JSON.stringify(closed.body));
+    assert.equal(closed.body.code, 40400);
+    const unchanged = (await srv.api(`/api/v1/tasks/${t.id}`)).body.data;
+    assert.equal(unchanged.status, '待开始');
+    assert.equal(unchanged.version, 1);
     assert.deepEqual(events(srv, 'task_state_events', t.id).map((e) => [e.sequence, e.event_type]), [
       [1, 'task.created'],
-      [2, 'task.status_changed'],
-      [3, 'task.status_changed'],
     ]);
-    // 同一目标状态重复 PATCH 视为幂等
-    const again = await srv.api(`/api/v1/tasks/${t.id}/status`, { method: 'PATCH', json: { status: '待审批', expectedVersion: 3 } });
-    assert.equal(again.body.message, 'OK (replayed)');
-    assert.equal(events(srv, 'task_state_events', t.id).length, 3);
   });
 });
 
-test('tasks：非法转换 40003、版本冲突 40900、缺版本 40002、不存在 40400、分支非法 40002', async () => {
+test('tasks：创建时分支非法返回 40002、依赖不存在返回 40400', async () => {
   await withReal(async (srv) => {
-    const t = (await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '一个任务' } })).body.data;
-    const illegal = await srv.api(`/api/v1/tasks/${t.id}/status`, { method: 'PATCH', json: { status: '待审批', expectedVersion: 1 } });
-    assert.equal(illegal.status, 409);
-    assert.equal(illegal.body.code, 40003);
-    const stale = await srv.api(`/api/v1/tasks/${t.id}/status`, { method: 'PATCH', json: { status: '进行中', expectedVersion: 7 } });
-    assert.equal(stale.status, 409);
-    assert.equal(stale.body.code, 40900);
-    assert.equal(stale.body.latestVersion, 1);
-    const noVersion = await srv.api(`/api/v1/tasks/${t.id}/status`, { method: 'PATCH', json: { status: '进行中' } });
-    assert.equal(noVersion.body.code, 40002);
-    const missing = await srv.api('/api/v1/tasks/task-nope/status', { method: 'PATCH', json: { status: '进行中', expectedVersion: 1 } });
-    assert.equal(missing.body.code, 40400);
     const badBranch = await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '分支非法', branch: 'a b;rm' } });
     assert.equal(badBranch.body.code, 40002);
     const badDep = await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '依赖不存在', dependencies: ['task-nope'] } });
@@ -346,7 +331,7 @@ test('数据持久化：real 模式重启后仍能读到目标、任务、审批
 
 // ---------------------------------------------------------------- demo 与 real 关键流程
 for (const mode of ['demo', 'real'] as const) {
-  test(`[${mode}] 关键流程：建目标 → 拆分确认 → 任务推进到待审批 → 审批驳回 → 重新提交 → 批准`, async () => {
+  test(`[${mode}] 关键流程：建目标 → 拆分确认 → 审批驳回 → 重新提交 → 批准`, async () => {
     const dir = makeTempDir('nexus-proj-');
     const srv = await startTestServer(mode === 'real' ? REAL : {});
     try {
@@ -361,9 +346,6 @@ for (const mode of ['demo', 'real'] as const) {
       const { goal, splitSuggestion } = (await srv.api('/api/v1/goals', { method: 'POST', json: goalBody(projectId) })).body.data;
       const split = await srv.api(`/api/v1/goals/${goal.id}/split`, { method: 'POST', json: { decision: 'accept', suggestionId: splitSuggestion.id } });
       const taskId = split.body.data.createdTaskIds[0];
-      await srv.api(`/api/v1/tasks/${taskId}/status`, { method: 'PATCH', json: { status: '进行中', expectedVersion: 1 } });
-      const pending = await srv.api(`/api/v1/tasks/${taskId}/status`, { method: 'PATCH', json: { status: '待审批', expectedVersion: 2 } });
-      assert.equal(pending.body.data.status, '待审批');
 
       const a = await createApproval(srv, { taskId });
       assert.equal(a.goalId, goal.id);
