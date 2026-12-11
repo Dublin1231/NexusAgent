@@ -143,6 +143,8 @@ export interface MergeServiceOptions {
   worktrees: Pick<WorktreeService, 'getByTaskId'>;
   domain: Pick<DomainService, 'createApproval' | 'getApproval'>;
   hooksProbe?: HooksProbe;
+  /** 成功合并并落库后调用；默认不传时行为完全不变。回调应快速返回，不得抛错影响合并结果。 */
+  onMergeSucceeded?: (result: MergeExecutionResult) => void;
 }
 
 interface MergeRow {
@@ -1045,7 +1047,9 @@ export class MergeService {
     const changesMerged = this.completeMerge(
       { merge, task, worktree, actor, mergeCommit: newHead, message }
     );
-    return this.executionResult(merge, newHead, changesMerged);
+    const result = this.executionResult(merge, newHead, changesMerged);
+    this.options.onMergeSucceeded?.(result);
+    return result;
   }
 
   private async verifyMerged(

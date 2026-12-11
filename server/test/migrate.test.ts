@@ -107,7 +107,7 @@ for (const driver of drivers) {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .all<{ name: string }>()
       .map((r) => r.name);
-    for (const t of ['worktrees', 'worktree_state_events', 'changes', 'merges', 'notifications', 'pricing', 'run_steps', 'app_state']) {
+    for (const t of ['worktrees', 'worktree_state_events', 'changes', 'merges', 'notifications', 'pricing', 'run_steps', 'app_state', 'evidence_auto_registrations']) {
       assert.ok(tables.includes(t), `缺少新表 ${t}`);
     }
 
@@ -463,6 +463,55 @@ for (const driver of drivers) {
     } finally {
       await removeTempDirWithRetry(dir, 'migrate.test');
     }
+  });
+
+  test(`[${driver}] 017 证据自动登记账本：来源+存证类型唯一，重复登记被忽略`, () => {
+    const db = openDatabase(':memory:', driver);
+    const result = runMigrations(db);
+    assert.ok(result.applied.includes(17), '017 应被应用');
+
+    const columns = db
+      .prepare('PRAGMA table_info(evidence_auto_registrations)')
+      .all<{ name: string }>()
+      .map((c) => c.name);
+    assert.deepEqual(columns, [
+      'source_type',
+      'source_id',
+      'evidence_kind',
+      'evidence_id',
+      'task_id',
+      'run_id',
+      'created_at',
+    ]);
+    const indexes = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'evidence_auto_registrations' AND sql IS NOT NULL ORDER BY name"
+      )
+      .all<{ name: string }>()
+      .map((r) => r.name);
+    assert.deepEqual(indexes, ['ix_evidence_auto_run', 'ix_evidence_auto_task']);
+
+    db.exec('PRAGMA foreign_keys = OFF');
+    const insert = db.prepare(
+      `INSERT OR IGNORE INTO evidence_auto_registrations
+        (source_type, source_id, evidence_kind, evidence_id, task_id, run_id, created_at)
+       VALUES ('run_terminal', 'run-1', '运行报告', 'ev-1', 'task-1', 'run-1', '2026-12-11T00:00:00.000Z')`
+    );
+    assert.equal(insert.run().changes, 1);
+    assert.equal(insert.run().changes, 0);
+    assert.throws(
+      () =>
+        db
+          .prepare(
+            `INSERT INTO evidence_auto_registrations
+              (source_type, source_id, evidence_kind, evidence_id, task_id, run_id, created_at)
+             VALUES ('unknown', 'run-2', '运行报告', 'ev-2', 'task-1', 'run-2', '2026-12-11T00:00:00.000Z')`
+          )
+          .run(),
+      /CHECK/
+    );
+    db.exec('PRAGMA foreign_keys = ON');
+    db.close();
   });
 
   test(`[${driver}] 010 → 最新升级：runs/goal_messages 重建不丢数据、索引触发器外键一致、允许 interrupted/start_failed/system`, async () => {
