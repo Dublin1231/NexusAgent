@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -19,6 +19,12 @@ import {
 } from '../../types/platform';
 import { CustomSelect } from '../common/CustomSelect';
 import { validateCreateModelProviderReq } from '../../shared/apiContracts';
+import {
+  describeGatewayStatus,
+  gatewayApi,
+  type GatewayStatus,
+} from '../../services/api/gatewayApi';
+import type { RealApiError } from '../../services/api/http';
 
 type VendorTestState = {
   status: 'idle' | 'testing' | 'success' | 'failed';
@@ -47,9 +53,20 @@ export const CustomModelSourcesPanel: React.FC = () => {
   const addToast = useUiStore((s) => s.addToast);
   const provider = modelProviders.find((item) => item.id === 'custom-api');
   const vendors = provider?.gatewayVendors || [];
-  const gatewayStatus = provider?.gatewayStatus ?? (isRealDataMode ? null : 'stopped');
-  const gatewayActualPort = provider?.gatewayActualPort ?? null;
-  const gatewayError = provider?.gatewayError;
+  const [gateway, setGateway] = useState<GatewayStatus | null>(null);
+  const [gatewayLoaded, setGatewayLoaded] = useState(!isRealDataMode);
+  const [gatewayBusy, setGatewayBusy] = useState<'start' | 'stop' | null>(null);
+  const [gatewayActionError, setGatewayActionError] = useState('');
+  const gatewayView = describeGatewayStatus(gateway);
+  const gatewayStatus = isRealDataMode
+    ? gateway?.status ?? null
+    : provider?.gatewayStatus ?? 'stopped';
+  const gatewayActualPort = isRealDataMode
+    ? gateway?.actualPort ?? null
+    : provider?.gatewayActualPort ?? null;
+  const gatewayError = isRealDataMode
+    ? gatewayActionError || gateway?.reason || gateway?.error
+    : provider?.gatewayError;
 
   const [vendorFormOpen, setVendorFormOpen] = useState(false);
   const [vendorName, setVendorName] = useState('');
@@ -60,6 +77,34 @@ export const CustomModelSourcesPanel: React.FC = () => {
   const [vendorRequiresKey, setVendorRequiresKey] = useState(true);
   const [vendorFormError, setVendorFormError] = useState('');
   const [testResults, setTestResults] = useState<Record<string, VendorTestState>>({});
+
+  useEffect(() => {
+    if (!isRealDataMode) {
+      setGatewayLoaded(true);
+      return;
+    }
+    let cancelled = false;
+    setGatewayLoaded(false);
+    gatewayApi
+      .getStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setGateway(status);
+        setGatewayActionError('');
+      })
+      .catch((error: RealApiError) => {
+        if (cancelled) return;
+        setGatewayActionError(
+          `读取网关状态失败：${error.message}${error.code ? `（${error.code}）` : ''}`
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setGatewayLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isRealDataMode]);
 
   const patchProvider = (patch: Partial<ModelProviderConfig>) => {
     updateModelProvider('custom-api', (prev) => ({ ...prev, ...patch }));
@@ -90,9 +135,33 @@ export const CustomModelSourcesPanel: React.FC = () => {
     setVendorFormError('');
   };
 
-  const handleStartGateway = () => {
+  const handleStartGateway = async () => {
     if (isRealDataMode) {
-      addToast('网关未接入', 'real 模式尚未接入内置模型网关，未在本地伪造启动状态', 'warning');
+      setGatewayBusy('start');
+      setGatewayActionError('');
+      try {
+        const status = await gatewayApi.start();
+        setGateway(status);
+        setGatewayLoaded(true);
+        addToast(
+          '内置模型网关已启动',
+          status.actualPort === null
+            ? '后端未返回实际端口'
+            : `监听 127.0.0.1:${status.actualPort}`
+        );
+      } catch (error) {
+        const e = error as RealApiError;
+        setGatewayActionError(
+          `启动失败：${e.message}${e.code ? `（${e.code}）` : ''}`
+        );
+        addToast(
+          '网关启动失败',
+          `${e.message}${e.code ? `（${e.code}）` : ''}`,
+          'danger'
+        );
+      } finally {
+        setGatewayBusy(null);
+      }
       return;
     }
     patchProvider({
@@ -104,9 +173,28 @@ export const CustomModelSourcesPanel: React.FC = () => {
     addToast('内置模型网关已启动', '端口：动态（由系统分配）');
   };
 
-  const handleStopGateway = () => {
+  const handleStopGateway = async () => {
     if (isRealDataMode) {
-      addToast('网关未接入', 'real 模式尚未接入内置模型网关，未在本地伪造停止状态', 'warning');
+      setGatewayBusy('stop');
+      setGatewayActionError('');
+      try {
+        const status = await gatewayApi.stop();
+        setGateway(status);
+        setGatewayLoaded(true);
+        addToast('内置模型网关已停止', '后端已释放动态端口');
+      } catch (error) {
+        const e = error as RealApiError;
+        setGatewayActionError(
+          `停止失败：${e.message}${e.code ? `（${e.code}）` : ''}`
+        );
+        addToast(
+          '网关停止失败',
+          `${e.message}${e.code ? `（${e.code}）` : ''}`,
+          'danger'
+        );
+      } finally {
+        setGatewayBusy(null);
+      }
       return;
     }
     patchProvider({
@@ -131,10 +219,32 @@ export const CustomModelSourcesPanel: React.FC = () => {
 
   const handleTestVendor = (vendor: CustomModelVendor) => {
     if (isRealDataMode) {
-      setTestResults((prev) => ({
-        ...prev,
-        [vendor.id]: { status: 'failed', message: '连接测试未接入后端，未发起真实请求' },
-      }));
+      setTestResults((prev) => ({ ...prev, [vendor.id]: { status: 'testing' } }));
+      void gatewayApi
+        .testProvider(vendor.id)
+        .then((result) => {
+          setTestResults((prev) => ({
+            ...prev,
+            [vendor.id]: result.ok
+              ? {
+                  status: 'success',
+                  message: `连接成功 · ${PROTOCOL_LABEL[vendor.protocol]} · ${result.message}`,
+                }
+              : {
+                  status: 'failed',
+                  message: `${result.message}${result.status ? `（HTTP ${result.status}）` : ''}`,
+                },
+          }));
+        })
+        .catch((error: RealApiError) => {
+          setTestResults((prev) => ({
+            ...prev,
+            [vendor.id]: {
+              status: 'failed',
+              message: `${error.message}${error.code ? `（${error.code}）` : ''}`,
+            },
+          }));
+        });
       return;
     }
     setTestResults((prev) => ({ ...prev, [vendor.id]: { status: 'testing' } }));
@@ -238,20 +348,38 @@ export const CustomModelSourcesPanel: React.FC = () => {
 
   const gatewayStatusLabel =
     isRealDataMode
-      ? '未验证'
+      ? gatewayLoaded
+        ? gatewayView.label
+        : '读取中'
       : gatewayStatus === 'running'
       ? '运行中'
       : gatewayStatus === 'failed'
       ? '启动失败'
       : '已停止';
   const gatewayStatusTone =
-    isRealDataMode || gatewayStatus === null
-      ? 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]'
+    isRealDataMode
+      ? gatewayView.tone === 'success'
+        ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
+        : gatewayView.tone === 'danger'
+          ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
+          : gatewayView.tone === 'warning'
+            ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
+            : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]'
       : gatewayStatus === 'running'
       ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
       : gatewayStatus === 'failed'
       ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
       : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]';
+  const startDisabled =
+    gatewayBusy !== null ||
+    (isRealDataMode
+      ? gatewayView.label === '未接入' ||
+        gatewayView.label === '启动中' ||
+        gatewayView.label === '运行中'
+      : gatewayStatus === 'running');
+  const stopDisabled =
+    gatewayBusy !== null ||
+    (isRealDataMode ? gatewayView.label !== '运行中' : gatewayStatus !== 'running');
 
   return (
     <div className="space-y-4" data-testid="custom-model-sources-panel">
@@ -260,11 +388,11 @@ export const CustomModelSourcesPanel: React.FC = () => {
           data-testid="custom-model-demo-badge"
           className="px-1.5 py-0.5 rounded-[5px] bg-[var(--color-surface-muted)] text-[10.5px] font-medium text-[var(--color-text-secondary)]"
         >
-          {isRealDataMode ? '未接入' : '演示'}
+          {isRealDataMode ? '真实接口' : '演示'}
         </span>
         <span>
           {isRealDataMode
-            ? '厂商列表来自后端数据库；网关状态、连接测试与登录态尚未接入，不会伪造结果。'
+            ? '厂商列表来自后端数据库；网关状态与连接测试走真实接口，未接入或失败时展示后端原文。'
             : '网关状态、厂商列表与连接测试均为前端演示，尚未接入真实 Magpie 子进程。'}
         </span>
       </div>
@@ -288,7 +416,7 @@ export const CustomModelSourcesPanel: React.FC = () => {
             </div>
             <p className="text-[12.5px] text-[var(--color-text-secondary)]">
               {isRealDataMode
-                ? '内置模型网关尚未接入；启动、停止、端口与健康状态均未验证。'
+                ? gatewayView.detail
                 : '由本机 Magpie 提供模型协议转换，仅监听 127.0.0.1；模型由已接入的 Agent 按进程使用。'}
             </p>
           </div>
@@ -297,22 +425,44 @@ export const CustomModelSourcesPanel: React.FC = () => {
             <button
               type="button"
               data-testid="model-gateway-start-btn"
-              onClick={handleStartGateway}
-              disabled={isRealDataMode || gatewayStatus === 'running'}
+              onClick={() => {
+                void handleStartGateway();
+              }}
+              disabled={startDisabled}
+              title={
+                isRealDataMode && gatewayView.label === '未接入'
+                  ? gatewayView.detail
+                  : undefined
+              }
               className="h-8 px-3 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] hover:opacity-90 text-[12.5px] font-medium inline-flex items-center gap-1.5 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
             >
-              <Play className="w-3.5 h-3.5" />
-              <span>启动</span>
+              {gatewayBusy === 'start' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Play className="w-3.5 h-3.5" />
+              )}
+              <span>{gatewayBusy === 'start' ? '启动中…' : '启动'}</span>
             </button>
             <button
               type="button"
               data-testid="model-gateway-stop-btn"
-              onClick={handleStopGateway}
-              disabled={isRealDataMode || gatewayStatus !== 'running'}
+              onClick={() => {
+                void handleStopGateway();
+              }}
+              disabled={stopDisabled}
+              title={
+                isRealDataMode && gatewayView.label === '未接入'
+                  ? gatewayView.detail
+                  : undefined
+              }
               className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12.5px] font-medium text-[var(--color-text)] inline-flex items-center gap-1.5 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
             >
-              <Square className="w-3.5 h-3.5" />
-              <span>停止</span>
+              {gatewayBusy === 'stop' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Square className="w-3.5 h-3.5" />
+              )}
+              <span>{gatewayBusy === 'stop' ? '停止中…' : '停止'}</span>
             </button>
           </div>
         </div>
@@ -324,7 +474,11 @@ export const CustomModelSourcesPanel: React.FC = () => {
               data-testid="model-gateway-port-label"
               className="mt-0.5 font-medium text-[var(--color-text)]"
             >
-              {isRealDataMode ? '未验证' : '动态'}
+              {isRealDataMode
+                ? gateway?.status === 'running'
+                  ? '动态'
+                  : '—'
+                : '动态'}
             </div>
           </div>
           <div className="rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2">
@@ -339,12 +493,15 @@ export const CustomModelSourcesPanel: React.FC = () => {
           </div>
         </div>
 
-        {!isRealDataMode && gatewayStatus === 'failed' && (
+        {((isRealDataMode && Boolean(gatewayError)) ||
+          (!isRealDataMode && gatewayStatus === 'failed')) && (
           <div
             data-testid="model-gateway-error"
             className="rounded-[8px] border border-[var(--color-danger)]/35 bg-[var(--color-danger-bg)] px-3.5 py-2.5 text-[12px] text-[var(--color-danger)]"
           >
-            <div className="font-medium">启动失败</div>
+            <div className="font-medium">
+              {isRealDataMode ? gatewayStatusLabel : '启动失败'}
+            </div>
             <div className="mt-0.5">
               {gatewayError || '端口被占用或健康检查超时，请检查本机进程后重试。'}
             </div>

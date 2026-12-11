@@ -16,7 +16,11 @@ import {
   INITIAL_EXECUTORS,
 } from '../data/agentCatalog';
 import { INITIAL_AGENTS } from '../data/initialData';
-import { settingsApi } from '../services/api/settingsApi';
+import {
+  settingsApi,
+  type AgentCapabilityResponse,
+  type AgentDetectResult,
+} from '../services/api/settingsApi';
 import type { RealApiError } from '../services/api/http';
 import { createStore, type Store } from './createStore';
 
@@ -45,6 +49,21 @@ export interface SettingsStoreDeps {
   refreshRealSnapshot: () => Promise<void>;
 }
 
+export interface AgentDetectionEntry {
+  status: 'idle' | 'detecting' | 'done' | 'error';
+  result?: AgentDetectResult;
+  capability?: AgentCapabilityResponse;
+  error?: string;
+  capabilityError?: string;
+  detectedAt?: string;
+}
+
+export interface AgentDetectionView {
+  label: string;
+  detail: string;
+  tone: 'success' | 'muted' | 'warning' | 'danger';
+}
+
 export interface SettingsStoreState {
   modelProviders: ModelProviderConfig[];
   activeProviderId: ModelProviderId;
@@ -58,6 +77,7 @@ export interface SettingsStoreState {
   activeSettingsTab: SettingsTabId;
   devSpecsVisible: boolean;
   isRealDataMode: boolean;
+  agentDetections: Record<string, AgentDetectionEntry>;
 
   setActiveProviderId: (id: ModelProviderId) => void;
   setSelectedModel: (model: string) => void;
@@ -81,6 +101,8 @@ export interface SettingsStoreState {
   ) => Promise<ExecutorConfig | null>;
   updateExecutor: (id: string, patch: Partial<Omit<ExecutorConfig, 'id'>>) => Promise<boolean>;
   deleteExecutor: (id: string) => Promise<boolean>;
+  detectAgent: (providerId: string) => Promise<AgentDetectionEntry | null>;
+  detectExecutors: (providerIds: string[]) => Promise<void>;
   setModelOrchestration: React.Dispatch<React.SetStateAction<ModelOrchestrationConfig>>;
 
   setActiveAgentId: (id: string) => void;
@@ -105,9 +127,67 @@ export interface SettingsStoreState {
   applySettingsSnapshot: (providers: ModelProviderConfig[], executors: ExecutorConfig[]) => void;
 }
 
+const ADAPTER_BY_PROVIDER: Record<string, string> = {
+  codex: 'codex-cli',
+  'claude-code': 'claude-code',
+  'gemini-cli': 'gemini-cli',
+  cursor: 'cursor',
+  antigravity: 'antigravity',
+  qoder: 'qoder',
+  trae: 'trae',
+  kiro: 'kiro',
+  opencode: 'opencode',
+};
+
+export function describeAgentDetection(entry?: AgentDetectionEntry): AgentDetectionView {
+  if (!entry || entry.status === 'idle') {
+    return { label: '未检测', detail: '尚未检测本机执行者', tone: 'muted' };
+  }
+  if (entry.status === 'detecting') {
+    return { label: '检测中', detail: '正在检测本机执行者与登录态', tone: 'warning' };
+  }
+  if (entry.status === 'error') {
+    return {
+      label: '检测失败',
+      detail: entry.error ?? '执行者检测失败',
+      tone: 'danger',
+    };
+  }
+
+  const result = entry.result;
+  if (!result) {
+    return { label: '未检测', detail: '后端未返回检测结果', tone: 'muted' };
+  }
+
+  const detailParts = [
+    result.version,
+    result.detail,
+  ].filter((part): part is string => Boolean(part));
+  const detail = detailParts.length > 0 ? detailParts.join(' · ') : '后端未返回更多信息';
+
+  if (result.timedOut) {
+    return { label: '检测超时', detail, tone: 'warning' };
+  }
+  if (!result.installed) {
+    return { label: '未安装', detail, tone: 'muted' };
+  }
+  if (result.loginState === 'detected') {
+    return { label: '已安装 · 已登录', detail, tone: 'success' };
+  }
+  if (result.loginState === 'not_detected') {
+    return { label: '已安装 · 未登录', detail, tone: 'warning' };
+  }
+  return { label: '已安装 · 登录态未知', detail, tone: 'warning' };
+}
+
+export function isDevSpecsVisible(search: string): boolean {
+  if (!search) return false;
+  return new URLSearchParams(search).get('dev') === '1';
+}
+
 function readDevSpecsVisible(): boolean {
   try {
-    return typeof window !== 'undefined' && window.location.search.includes('dev=1');
+    return typeof window !== 'undefined' && isDevSpecsVisible(window.location.search);
   } catch {
     return false;
   }
@@ -117,7 +197,7 @@ export function createSettingsStore(
   isRealMode: boolean,
   getDeps: () => SettingsStoreDeps
 ): Store<SettingsStoreState> {
-  const store = createStore<SettingsStoreState>({
+  const store: Store<SettingsStoreState> = createStore<SettingsStoreState>({
     modelProviders: isRealMode ? REAL_MODEL_PROVIDERS : INITIAL_MODEL_PROVIDERS,
     activeProviderId: 'codex',
     selectedModel: 'gpt-5.3-codex',
@@ -130,6 +210,7 @@ export function createSettingsStore(
     activeSettingsTab: 'preferences',
     devSpecsVisible: readDevSpecsVisible(),
     isRealDataMode: isRealMode,
+    agentDetections: {},
 
     setActiveProviderId: (id) => {
       store.setState((prev) => {
@@ -318,14 +399,139 @@ export function createSettingsStore(
     deleteExecutor: async (id) => {
       const deps = getDeps();
       if (deps.isRealMode) {
-        deps.addToast('删除执行者未接入后端', '当前后端没有执行者删除接口，未在本地伪造删除', 'warning');
-        return false;
+        const current = store.getState().executors.find((executor) => executor.id === id);
+        try {
+          await settingsApi.deleteExecutor(id);
+          await deps.refreshRealSnapshot();
+          deps.addToast('已删除执行者', current?.name ?? id, 'warning');
+          return true;
+        } catch (err) {
+          const e = err as RealApiError;
+          deps.addToast(
+            '删除执行者未成功',
+            `${e.message}${e.code ? `（${e.code}）` : ''}`,
+            'danger'
+          );
+          return false;
+        }
       }
       store.setState((prev) => ({
         ...prev,
         executors: prev.executors.filter((e) => e.id !== id),
       }));
       return true;
+    },
+
+    detectExecutors: async (providerIds) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) return;
+
+      const targets = Array.from(
+        new Set(
+          providerIds
+            .map((providerId) => providerId.trim())
+            .filter((providerId) => Boolean(ADAPTER_BY_PROVIDER[providerId]))
+        )
+      );
+      if (targets.length === 0) return;
+
+      store.setState((prev) => ({
+        ...prev,
+        agentDetections: {
+          ...prev.agentDetections,
+          ...Object.fromEntries(
+            targets.map((providerId) => [
+              providerId,
+              { status: 'detecting' } satisfies AgentDetectionEntry,
+            ])
+          ),
+        },
+      }));
+
+      try {
+        const response = await settingsApi.detectAgents(
+          targets.map((providerId) => ADAPTER_BY_PROVIDER[providerId])
+        );
+        const byAdapter = new Map(
+          response.items.map((item) => [item.adapterId, item] as const)
+        );
+        const detections = new Map<string, AgentDetectResult>();
+        for (const providerId of targets) {
+          const item = byAdapter.get(ADAPTER_BY_PROVIDER[providerId]);
+          if (item) detections.set(providerId, item);
+        }
+
+        const capabilityResults = await Promise.all(
+          targets.map(async (providerId) => {
+            try {
+              const capability = await settingsApi.getAgentCapabilities(
+                ADAPTER_BY_PROVIDER[providerId]
+              );
+              return { providerId, capability };
+            } catch (err) {
+              return { providerId, error: (err as RealApiError).message };
+            }
+          })
+        );
+        const capabilityByProvider = new Map<
+          string,
+          { capability?: AgentCapabilityResponse; error?: string }
+        >();
+        for (const item of capabilityResults) {
+          capabilityByProvider.set(item.providerId, item);
+        }
+
+        store.setState((prev) => {
+          const agentDetections = { ...prev.agentDetections };
+          for (const providerId of targets) {
+            const result = detections.get(providerId);
+            if (!result) {
+              agentDetections[providerId] = {
+                status: 'error',
+                error: '后端未返回该执行者的检测结果',
+              };
+              continue;
+            }
+            const capabilityResult = capabilityByProvider.get(providerId);
+            agentDetections[providerId] = {
+              status: 'done',
+              result,
+              ...(capabilityResult?.capability
+                ? { capability: capabilityResult.capability }
+                : {}),
+              ...(capabilityResult?.error
+                ? { capabilityError: capabilityResult.error }
+                : {}),
+              detectedAt: result.checkedAt,
+            };
+          }
+          return { ...prev, agentDetections };
+        });
+      } catch (err) {
+        const e = err as RealApiError;
+        store.setState((prev) => {
+          const agentDetections = { ...prev.agentDetections };
+          for (const providerId of targets) {
+            agentDetections[providerId] = {
+              status: 'error',
+              error: e.message,
+            };
+          }
+          return { ...prev, agentDetections };
+        });
+        deps.addToast(
+          '执行者检测失败',
+          `${e.message}${e.code ? `（${e.code}）` : ''}`,
+          'danger'
+        );
+      }
+    },
+
+    detectAgent: async (providerId) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) return null;
+      await store.getState().detectExecutors([providerId]);
+      return store.getState().agentDetections[providerId] ?? null;
     },
 
     setModelOrchestration: (updater) => {

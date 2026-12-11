@@ -12,6 +12,61 @@ export interface CreateModelVendorInput {
 
 export type CreateExecutorInput = Omit<ExecutorConfig, 'id' | 'version' | 'createdAt' | 'updatedAt'>;
 
+export interface AgentDetectResult {
+  adapterId: string;
+  displayName: string;
+  installed: boolean;
+  executablePath?: string;
+  version?: string;
+  loginState: 'detected' | 'not_detected' | 'unknown';
+  detail?: string;
+  checkedAt: string;
+  durationMs: number;
+  timedOut: boolean;
+}
+
+export interface AgentDetectResponse {
+  items: AgentDetectResult[];
+  total: number;
+  timeoutMs: number;
+}
+
+export interface AgentCapabilityGate {
+  allowed: boolean;
+  code: number | null;
+  adapterId: string;
+  missingCapabilities: string[];
+  reason: string | null;
+}
+
+export interface AgentCapabilityResponse {
+  adapterId: string;
+  version?: string;
+  preferredProtocol?: string;
+  capabilities: Record<string, boolean>;
+  capabilityStatus: Record<
+    string,
+    {
+      status: 'verified' | 'unverified' | 'unsupported';
+      evidence?: string;
+      note?: string;
+      rawStatus?: string;
+    }
+  >;
+  unverifiedCapabilities: string[];
+  gates: {
+    write: AgentCapabilityGate;
+    readCommand: AgentCapabilityGate;
+  };
+}
+
+export function buildAgentDetectPath(ids?: string[]): string {
+  const params = new URLSearchParams();
+  if (ids && ids.length > 0) params.set('ids', ids.join(','));
+  const search = params.toString();
+  return `/api/v1/agents/detect${search ? `?${search}` : ''}`;
+}
+
 export const settingsApi = {
   async listModelProviders(): Promise<ModelProviderConfig[]> {
     const data = await apiCall<{ items: ModelProviderConfig[] }>('GET', '/api/v1/model-providers');
@@ -24,6 +79,15 @@ export const settingsApi = {
   },
   deleteModelProvider(id: string): Promise<{ id: string; deleted: true }> {
     return apiCall('DELETE', `/api/v1/model-providers/${enc(id)}`);
+  },
+  detectAgents(ids?: string[]): Promise<AgentDetectResponse> {
+    return apiCall<AgentDetectResponse>('GET', buildAgentDetectPath(ids));
+  },
+  getAgentCapabilities(id: string): Promise<AgentCapabilityResponse> {
+    return apiCall<AgentCapabilityResponse>(
+      'GET',
+      `/api/v1/agents/${enc(id)}/capabilities`
+    );
   },
   async listExecutors(): Promise<ExecutorConfig[]> {
     const data = await apiCall<{ items: ExecutorConfig[] }>('GET', '/api/v1/executors');
@@ -40,5 +104,8 @@ export const settingsApi = {
     expectedVersion: number
   ): Promise<ExecutorConfig> {
     return apiCall<ExecutorConfig>('PATCH', `/api/v1/executors/${enc(id)}`, { ...patch, expectedVersion });
+  },
+  deleteExecutor(id: string): Promise<{ id: string; deleted: true }> {
+    return apiCall('DELETE', `/api/v1/executors/${enc(id)}`);
   },
 };
