@@ -56,11 +56,59 @@ function seedTask(db: ReturnType<typeof openDatabase>, id: string, status: strin
     '2026-12-11T00:00:00.000Z',
     '2026-12-11T00:00:00.000Z'
   );
+  const createdAt = '2026-12-11T00:00:00.000Z';
+  db.prepare(
+    `INSERT INTO goals
+       (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id,
+        thread_status, goal_kind, goal_auto_classified, split_suggestion_dismissed, version,
+        created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'auto', 'codex', 'gpt-5.3-codex', 'single', 'codex',
+             'idle', 'single', 0, 0, 1, ?, ?)`
+  ).run(`goal-${id}`, `project-${id}`, `Goal ${id}`, `Goal ${id}`, createdAt, createdAt);
   db.prepare(
     `INSERT INTO tasks (id, project_id, number, title, status, branch, progress, version, created_at, updated_at)
      VALUES (?, ?, '1.', ?, ?, 'work/m1-5', 0, 1, ?, ?)`
   ).run(id, `project-${id}`, id, status, '2026-12-11T00:00:00.000Z', '2026-12-11T00:00:00.000Z');
+  db.prepare("UPDATE tasks SET goal_id = ? WHERE id = ?").run(`goal-${id}`, id);
 }
+
+test('M1-5 W：无 goal_id 的任务 retry 返回 200，注入依赖只落状态不派发目标', async () => {
+  let called = 0;
+  const rig = await createRig({
+    redispatchTask: async (taskId: string) => {
+      assert.equal(taskId, 'task-no-goal');
+      called += 1;
+    },
+  });
+  try {
+    seedTask(rig.db, 'task-no-goal', '已阻塞');
+    rig.db.prepare('UPDATE tasks SET goal_id = NULL WHERE id = ?').run('task-no-goal');
+    const result = await rig.retry('task-no-goal');
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(called, 1);
+    assert.equal((await rig.state('task-no-goal')).body.data.status, '进行中');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('M1-5 W：有 goal_id 的任务 retry 返回 200 且确实调用派发', async () => {
+  let called = 0;
+  const rig = await createRig({
+    redispatchTask: async () => {
+      called += 1;
+    },
+  });
+  try {
+    seedTask(rig.db, 'task-with-goal', '已阻塞');
+    const result = await rig.retry('task-with-goal');
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(called, 1);
+    assert.equal((await rig.state('task-with-goal')).body.data.status, '进行中');
+  } finally {
+    await rig.close();
+  }
+});
 
 test('M1-5 W：注入 retry 依赖后任务操作真实生效', async () => {
   let called = 0;
