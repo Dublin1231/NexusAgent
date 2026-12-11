@@ -52,7 +52,7 @@ import { MiddleEllipsisText } from '../common/MiddleEllipsisText';
 import { AgentIcon } from '../common/AgentIcon';
 import { BrandLogo } from '../common/BrandLogo';
 import { safeCopyText } from '../../utils/clipboard';
-import { RouterDispatchCard } from './RouterDispatchCard';
+import { buildRouterDispatchSummary, RouterDispatchCard } from './RouterDispatchCard';
 import {
   approvalCommandText,
   isCredentialApproval,
@@ -1478,16 +1478,12 @@ export const CodexStartPage: React.FC<CodexStartPageProps> = ({
               key={item.title}
               type="button"
               data-testid={item.fillOnly ? 'start-suggestion-customer-reply' : 'start-suggestion-card'}
-              onClick={() => {
-                if (item.fillOnly) {
-                  setDraft(`${item.prompt}：\n`);
-                  window.setTimeout(() => {
-                    startTextareaRef.current?.focus();
-                  }, 20);
-                } else {
-                  handleSubmit(item.prompt);
-                }
-              }}
+            onClick={() => {
+              setDraft(`${item.prompt}${item.fillOnly ? '：\n' : ''}`);
+              window.setTimeout(() => {
+                startTextareaRef.current?.focus();
+              }, 20);
+            }}
               className="p-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-panel)] hover:bg-[var(--color-surface-hover)] text-left transition-colors cursor-pointer flex flex-col gap-1"
             >
               <div className="text-[13px] font-medium text-[var(--color-text)] truncate">
@@ -1536,10 +1532,12 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
 }) => {
   const {
     tasks,
+    currentProject,
     resolveBlockerTask,
     confirmRouterDispatch,
   } = useGoalsStore((s) => ({
     tasks: s.tasks,
+    currentProject: s.currentProject,
     resolveBlockerTask: s.resolveBlockerTask,
     confirmRouterDispatch: s.confirmRouterDispatch,
   }));
@@ -1612,6 +1610,14 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
           {dispatchMsg?.routerDispatch && (
             <RouterDispatchCard
               plan={dispatchMsg.routerDispatch}
+              summary={buildRouterDispatchSummary({
+                project: currentProject.name,
+                branch: currentProject.branch,
+                executors: uniqueExecutors,
+                approvalMode: '按需确认',
+                budgetUsedRmb: dailyUsedRmb,
+                budgetLimitRmb: dailyBudgetRmb,
+              })}
               onConfirmDispatch={() => confirmRouterDispatch(goal.id, dispatchMsg.id)}
               onInspectAgent={() => navigateToEntity('settings', 'executors')}
               onOpenTasks={() => navigateToEntity('tasks')}

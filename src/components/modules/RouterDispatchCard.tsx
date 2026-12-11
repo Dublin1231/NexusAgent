@@ -24,13 +24,45 @@ import { useSettingsStore } from '../../stores';
 
 interface RouterDispatchCardProps {
   plan: RouterDispatchPlan;
+  summary?: RouterDispatchSummary;
   onConfirmDispatch?: () => void;
   onInspectAgent?: (agentId: string) => void;
   onOpenTasks?: () => void;
 }
 
+export interface RouterDispatchSummary {
+  project: string;
+  branch: string;
+  executor: string;
+  approvalMode: string;
+  timeoutClass: string;
+  budgetBalance: string;
+}
+
+export function buildRouterDispatchSummary(input: {
+  project: string;
+  branch?: string | null;
+  executors: string[];
+  approvalMode: string;
+  timeoutClass?: string;
+  budgetUsedRmb: number;
+  budgetLimitRmb?: number | null;
+}): RouterDispatchSummary {
+  return {
+    project: input.project,
+    branch: input.branch || '未分配',
+    executor: input.executors.join('、') || '未指定',
+    approvalMode: input.approvalMode,
+    timeoutClass: input.timeoutClass || '默认超时档',
+    budgetBalance: input.budgetLimitRmb == null
+      ? `今日已用 ¥${input.budgetUsedRmb.toFixed(2)}`
+      : `剩余 ¥${Math.max(0, input.budgetLimitRmb - input.budgetUsedRmb).toFixed(2)} / ¥${input.budgetLimitRmb.toFixed(0)}`,
+  };
+}
+
 export const RouterDispatchCard: React.FC<RouterDispatchCardProps> = ({
   plan,
+  summary,
   onConfirmDispatch,
   onInspectAgent,
   onOpenTasks,
@@ -59,6 +91,23 @@ export const RouterDispatchCard: React.FC<RouterDispatchCardProps> = ({
           </div>
         </div>
       </div>
+
+      {summary && (
+        <div
+          data-testid="router-dispatch-summary"
+          className="px-4 py-2.5 bg-[var(--color-surface)] border-b border-[var(--color-border)] grid grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-1.5 text-[11.5px] text-[var(--color-text-secondary)]"
+        >
+          <span data-testid="router-dispatch-summary-project">项目：{summary.project}</span>
+          <span data-testid="router-dispatch-summary-branch">分支：{summary.branch}</span>
+          <span data-testid="router-dispatch-summary-executor">执行者：{summary.executor}</span>
+          <span data-testid="router-dispatch-summary-approval">权限：{summary.approvalMode}</span>
+          <span data-testid="router-dispatch-summary-timeout">超时档：{summary.timeoutClass}</span>
+          <span data-testid="router-dispatch-summary-budget">预算余额：{summary.budgetBalance}</span>
+          <span data-testid="router-dispatch-summary-safety" className="md:col-span-3 text-[11px]">
+            防误写 + 高危审批 + 进程可回收
+          </span>
+        </div>
+      )}
 
       {/* Dispatched Steps Breakdown */}
       <div className="p-3.5 space-y-2">
