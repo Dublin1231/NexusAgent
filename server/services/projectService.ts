@@ -2,6 +2,7 @@ import type { ProjectItem } from '../../src/types/platform';
 import type { OpenLocalProjectResponseData } from '../../src/shared/localFsService';
 import { openDemoLocalProject, openRealLocalProject } from '../../src/shared/localFsService';
 import type { SqlDatabase } from '../db/driver';
+import { upsertDemoProject } from '../db/demoSeed';
 import { appendStateEvent } from '../events/stateEvents';
 import type { FsMode } from '../config';
 import { notFound } from '../errors';
@@ -61,6 +62,24 @@ export function createMemoryProjectService(
       if (index < 0) throw notFound('项目', id);
       projects.splice(index, 1);
       return { id, archivedAt: nowIso() };
+    },
+  };
+}
+
+/** demo：内存项目列表 + 落库 upsert；保留 refresh/archive 供项目路由转发 */
+export function createDemoProjectService(
+  db: SqlDatabase,
+  projects: ProjectItem[],
+  fsMode: FsMode,
+  allowedRoots?: string[]
+): ProjectServiceWithLifecycle {
+  const memory = createMemoryProjectService(projects, fsMode, allowedRoots);
+  return {
+    ...memory,
+    async open(rawPath) {
+      const result = await memory.open(rawPath);
+      upsertDemoProject(db, result.project);
+      return result;
     },
   };
 }

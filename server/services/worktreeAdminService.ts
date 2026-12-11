@@ -1,7 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { notFound } from '../errors';
+import { createGitService, type GitService } from '../git';
+import type { SqlDatabase } from '../db/driver';
 import {
   WorktreeNotFoundError,
   type AutoCleanItem,
+  type OrphanedDiskWorktree,
   type RemoveWorktreeOutcome,
   type WorktreeDto,
   type WorktreeService,
@@ -24,10 +29,76 @@ export interface WorktreeCleanupResult {
   total: number;
 }
 
+export interface WorktreeBootstrapFields {
+  orphanedDiskWorktrees: OrphanedDiskWorktree[];
+  worktreeRetentionDays: number;
+}
+
+export interface WorktreeBootstrapFieldsOptions {
+  db: SqlDatabase;
+  settings: Pick<SettingsService, 'get'>;
+  git?: Pick<GitService, 'isRepo' | 'worktreeList'>;
+  platform?: NodeJS.Platform;
+}
+
 export interface WorktreeAdminService {
   list(): WorktreeListResult;
   remove(id: string): Promise<RemoveWorktreeOutcome>;
   cleanup(): Promise<WorktreeCleanupResult>;
+}
+
+function normalizeCompare(p: string, platform: NodeJS.Platform): string {
+  const resolved = path.resolve(p).replace(/[\\/]+$/, '');
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export async function buildWorktreeBootstrapFields(
+  options: WorktreeBootstrapFieldsOptions
+): Promise<WorktreeBootstrapFields> {
+  const git = options.git ?? (await createGitService());
+  const platform = options.platform ?? process.platform;
+  const knownPaths = new Set(
+    options.db
+      .prepare(
+        "SELECT path FROM worktrees WHERE status IN ('creating', 'ready', 'in_use', 'merged', 'removing')"
+      )
+      .all<{ path: string }>()
+      .map((row) => normalizeCompare(row.path, platform))
+  );
+  const projects = options.db
+    .prepare('SELECT id, directory_path FROM projects WHERE is_git = 1')
+    .all<{ id: string; directory_path: string }>();
+  const orphanedDiskWorktrees: OrphanedDiskWorktree[] = [];
+  const seen = new Set<string>();
+
+  for (const project of projects) {
+    const repoPath = project.directory_path;
+    if (!fs.existsSync(repoPath)) continue;
+    try {
+      if (!(await git.isRepo(repoPath))) continue;
+      const entries = await git.worktreeList(repoPath);
+      const normalizedRepo = normalizeCompare(repoPath, platform);
+      for (const entry of entries) {
+        const normalizedPath = normalizeCompare(entry.path, platform);
+        if (normalizedPath === normalizedRepo) continue;
+        if (knownPaths.has(normalizedPath) || seen.has(normalizedPath)) continue;
+        seen.add(normalizedPath);
+        orphanedDiskWorktrees.push({
+          repoPath,
+          path: entry.path,
+          branch: entry.branch,
+          head: entry.head,
+        });
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return {
+    orphanedDiskWorktrees,
+    worktreeRetentionDays: options.settings.get().worktreeRetentionDays,
+  };
 }
 
 export function createWorktreeAdminService(deps: WorktreeAdminServiceDeps): WorktreeAdminService {
