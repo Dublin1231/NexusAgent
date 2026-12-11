@@ -100,6 +100,7 @@ import {
   CustomerReplyDraftCard,
   RouterDispatchCard,
   SplitSuggestionCard,
+  buildRouterDispatchSummary,
 } from './RouterDispatchCard';
 import {
   ReasoningEffort,
@@ -174,9 +175,10 @@ export const ChatModule: React.FC = () => {
     activeProviderId: s.activeProviderId,
   }));
   const demoControlsVisible = !isRealDataMode || devSpecsVisible;
-  const { isBudgetPaused, dailyUsedRmb } = useBudgetStore((s) => ({
+  const { isBudgetPaused, dailyUsedRmb, dailyBudgetRmb } = useBudgetStore((s) => ({
     isBudgetPaused: s.isBudgetPaused,
     dailyUsedRmb: s.dailyUsedRmb,
+    dailyBudgetRmb: s.dailyBudgetRmb,
   }));
   const approvals = useInboxStore((s) => s.approvals);
   const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
@@ -2145,6 +2147,14 @@ export const ChatModule: React.FC = () => {
                               {msg.routerDispatch && (
                                 <RouterDispatchCard
                                   plan={msg.routerDispatch}
+                                  summary={buildRouterDispatchSummary({
+                                    project: currentProject.name,
+                                    branch: currentProject.branch,
+                                    executors: msg.routerDispatch.steps.map((step) => step.agentName),
+                                    approvalMode: execMode === '自动执行' ? '完全访问' : '按需确认',
+                                    budgetUsedRmb: dailyUsedRmb,
+                                    budgetLimitRmb: dailyBudgetRmb,
+                                  })}
                                   onConfirmDispatch={() =>
                                     confirmRouterDispatch(currentConv.id, msg.id)
                                   }

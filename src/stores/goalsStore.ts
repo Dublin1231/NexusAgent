@@ -12,6 +12,12 @@ import type {
 } from '../types/platform';
 import { INITIAL_CONVERSATIONS, INITIAL_PROJECTS, INITIAL_TASKS } from '../data/initialData';
 import { goalsApi } from '../services/api/goalsApi';
+import {
+  conversationsApi,
+  dispatchReasons,
+  type DispatchGoalResult,
+  type SendUserMessageResult,
+} from '../services/api/conversationsApi';
 import { nextTaskStatus, tasksApi } from '../services/api/tasksApi';
 import type { RealApiError } from '../services/api/http';
 import { buildRouterDispatchPlan } from '../utils/soloCompanyHelpers';
@@ -89,7 +95,9 @@ export interface GoalsStoreState {
     mode?: 'router' | 'single' | 'multi',
     autoDispatch?: boolean
   ) => Promise<void>;
-  confirmRouterDispatch: (convId: string, messageId: string) => void;
+  confirmRouterDispatch: (convId: string, messageId: string) => Promise<void>;
+  appendGoalMessage: (convId: string, content: string, runId?: string) => Promise<SendUserMessageResult | null>;
+  loadConversationContext: (convId: string) => Promise<void>;
   createNewConversation: (mode?: 'router' | 'single' | 'multi', agentId?: string) => void;
   toggleConversationMode: (convId: string, mode: 'router' | 'single' | 'multi') => void;
   submitStartPagePrompt: (
@@ -257,9 +265,27 @@ export function createGoalsStore(
     setGoalDivisionMode: (m) => updateState({ goalDivisionMode: m }),
     setActiveConversationId: (id) => updateState({ activeConversationId: id }),
 
-    confirmRouterDispatch: (convId, messageId) => {
+    confirmRouterDispatch: async (convId, messageId) => {
       const deps = getDeps();
       let addedCost = 0.08;
+      let dispatchResult: DispatchGoalResult | null = null;
+      if (deps.isRealMode) {
+        const target = baseStore.getState().conversations.find((c) => c.id === convId);
+        const willExecuteCommand = target?.mode !== 'single';
+        try {
+          dispatchResult = await conversationsApi.dispatch(convId, { willExecuteCommand });
+        } catch (err) {
+          const apiError = err as RealApiError & { data?: { reasons?: Array<{ reason: string; message: string }> } };
+          const reasonText = dispatchReasons(apiError).join('；');
+          deps.addToast(
+            '派发未通过',
+            reasonText || `${apiError.message}${apiError.code ? `（${apiError.code}）` : ''}`,
+            'danger'
+          );
+          if (apiError.code === 42210) deps.setActiveModule('tasks');
+          return;
+        }
+      }
       updateState((prev) => ({
         ...prev,
         conversations: prev.conversations.map((c) => {
@@ -269,11 +295,16 @@ export function createGoalsStore(
             messages: c.messages.map((m) => {
               if (m.id !== messageId || !m.routerDispatch) return m;
               addedCost = m.routerDispatch.totalEstimatedCostRmb;
+              const branch = dispatchResult?.branch || undefined;
+              const queuePosition = dispatchResult?.queuePosition ?? 0;
               return {
                 ...m,
                 routerDispatch: {
                   ...m.routerDispatch,
                   dispatched: true,
+                  intentSummary: queuePosition > 0
+                    ? `${m.routerDispatch.intentSummary} · 排队中 · 第 ${queuePosition} 位`
+                    : m.routerDispatch.intentSummary,
                   steps: m.routerDispatch.steps.map((s, idx) => ({
                     ...s,
                     status: idx === 0 ? 'completed' : idx === 1 ? 'running' : 'pending',
@@ -285,7 +316,50 @@ export function createGoalsStore(
         }),
       }));
       deps.recordCostUsage(addedCost);
-      deps.addToast('已派发团队协作任务', `已计入今日用量 ¥${addedCost.toFixed(2)}`);
+      const summary = dispatchResult
+        ? `任务 ${dispatchResult.taskId || '已创建'} · 运行 ${dispatchResult.runId || '排队中'}${
+            dispatchResult.queuePosition > 0 ? ` · 第 ${dispatchResult.queuePosition} 位` : ''
+          }`
+        : `已计入今日用量 ¥${addedCost.toFixed(2)}`;
+      deps.addToast('已派发团队协作任务', summary);
+      if (deps.isRealMode) await deps.refreshRealSnapshot();
+    },
+
+    appendGoalMessage: async (convId, content, runId) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) return null;
+      try {
+        const result = await conversationsApi.sendMessage(convId, content, runId);
+        if (result.notice) deps.addToast('消息已追加', result.notice);
+        await deps.refreshRealSnapshot();
+        return result;
+      } catch (err) {
+        const apiError = err as RealApiError;
+        deps.addToast('消息追加未成功', `${apiError.message}${apiError.code ? `（${apiError.code}）` : ''}`, 'danger');
+        return null;
+      }
+    },
+
+    loadConversationContext: async (convId) => {
+      const deps = getDeps();
+      if (!deps.isRealMode) return;
+      const [context, subagents] = await Promise.all([
+        conversationsApi.context(convId),
+        conversationsApi.subagents(convId),
+      ]);
+      updateState((prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                title: context.title || c.title,
+                threadStatus: context.status,
+              }
+            : c
+        ),
+      }));
+      void subagents;
     },
 
     sendMessage: async (
@@ -301,6 +375,12 @@ export function createGoalsStore(
         deps.addToast('今日预算已达上限 · 已暂停', '请在设置中调高日预算后再发起新对话执行', 'danger');
         return;
       }
+      if (deps.isRealMode) {
+        const result = await baseStore.getState().appendGoalMessage(convId, content, undefined);
+        if (!result) return;
+        return;
+      }
+
       const now = new Date();
       const nowStr = `${(now.getMonth() + 1).toString().padStart(2, '0')}-${now
         .getDate()

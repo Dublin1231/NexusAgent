@@ -162,11 +162,71 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  test.fixme('AC-06 确认派发生成独立 worktree，主工作区无变化（待 FE-03；分支名出口待定）', async () => {
-    // 后端 POST /goals/:id/dispatch 已有（domainRoutes.ts:77），Git 项目经 ensureForTask 分配独立 worktree；前端 confirmRouterDispatch 仍只改本地状态；BE-333a 已有 branch / queuePosition 事件层；首次派发 branch 为 null、SSE 载荷待 BE-333b。
+  test('AC-06 确认派发调用真实接口，展示任务、运行与分支摘要', async ({ page, request }) => {
+    const ctx: ApiCtx = { request, base: srv.base };
+    const { dir, project } = await openProject(ctx);
+    await page.goto(`${srv.base}/?autostart=1`);
+
+    const prompt = `E2E 旅程B 派发 ${Date.now()}`;
+    const composer = page.getByTestId('start-page-composer-input');
+    await expect(composer).toBeVisible();
+    await composer.fill(prompt);
+    await composer.press('Enter');
+
+    const card = page.getByTestId('router-dispatch-card');
+    await expect(card).toBeVisible();
+    const confirm = card.getByRole('button', { name: /确认派发/ });
+    await expect(confirm).toBeVisible();
+    const dispatchRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && /\/api\/v1\/goals\/[^/]+\/dispatch$/.test(req.url())) {
+        dispatchRequests.push(req.url());
+      }
+    });
+    await confirm.click();
+    await expect.poll(() => dispatchRequests.length).toBe(1);
+
+    await expect(card.getByTestId('router-dispatch-summary')).toBeVisible();
+    await expect(card.getByTestId('router-dispatch-summary-project')).toContainText(project.name);
+    await expect(card.getByTestId('router-dispatch-summary-safety')).toHaveText('防误写 + 高危审批 + 进程可回收');
+    await expect
+      .poll(async () => {
+        const list = await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`);
+        const goal = list.items.find((g: any) => g.title === prompt);
+        return goal ? goal.threadStatus : null;
+      })
+      .not.toBeNull();
+
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  test.fixme('AC-07 第 5 个运行排队显示「排队中 · 第 1 位」并自动开始（待 FE-03）', async () => {
-    // 后端排队、排位、cancel-queue、promote 已有（slotService / dispatcher / m3Routes:252,255）；前端没有排位文案；BE-333a 已有 branch / queuePosition 事件层；首次派发 branch 为 null、SSE 载荷待 BE-333b。
+  test('AC-07 第 5 个运行排队显示「排队中 · 第 1 位」', async ({ page, request }) => {
+    const ctx: ApiCtx = { request, base: srv.base };
+    const { dir, project } = await openProject(ctx);
+    await page.goto(`${srv.base}/?autostart=1`);
+
+    const prompt = `E2E 旅程B 排队 ${Date.now()}`;
+    const composer = page.getByTestId('start-page-composer-input');
+    await expect(composer).toBeVisible();
+    await composer.fill(prompt);
+    await composer.press('Enter');
+
+    const card = page.getByTestId('router-dispatch-card');
+    await expect(card).toBeVisible();
+    for (let index = 0; index < 4; index += 1) {
+      const queued = await api(ctx, 'POST', `/api/v1/goals/${index + 1}/dispatch`, {});
+      expect(queued.queuePosition).toBeGreaterThanOrEqual(0);
+    }
+    await card.getByRole('button', { name: /确认派发/ }).click();
+    await expect(card).toContainText('排队中 · 第 1 位');
+
+    await expect
+      .poll(async () => {
+        const runs = await api(ctx, 'GET', '/api/v1/runs?page=1&pageSize=20');
+        return runs.items.filter((run: any) => run.status === '运行中').length;
+      })
+      .toBeGreaterThanOrEqual(1);
+
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

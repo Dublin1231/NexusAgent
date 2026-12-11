@@ -367,6 +367,15 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
             </div>
 
             {/* Section 2.5: 子智能体与变更摘要 */}
+            {isRealDataMode && (
+              <div className="p-3.5 border-t border-[var(--color-border)]" data-testid="goal-popover-section-search">
+                <div className="text-[13px] font-semibold text-[var(--color-text)] mb-1.5">目标内搜索</div>
+                <div className="text-[11.5px] text-[var(--color-text-secondary)] leading-relaxed">
+                  后端已提供 /goals/:id/search；共享标签页接线由 W 完成后即可在此检索本目标的真实消息、存证与任务。
+                </div>
+              </div>
+            )}
+
             {(subAgents.length > 0 || (changesSummary && changesSummary.fileCount > 0)) && (
               <div className="p-3.5 border-t border-[var(--color-border)] space-y-2.5">
                 {subAgents.length > 0 && (() => {
