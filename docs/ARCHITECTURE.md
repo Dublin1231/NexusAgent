@@ -312,7 +312,7 @@ ALTER TABLE evidence ADD COLUMN file_path TEXT;
 | 对象 | 补充 |
 |---|---|
 | Run | 新增转换 `运行中 ⇄ 待人工干预`（审批挂起 / 决定已回传）、`待人工干预 → 已终止`；`outcome` 增加 `interrupted`、`start_failed` |
-| Task | 运行开始 → 进行中；运行成功且有变更 → 平台生成合并审批 → 待审批；合并成功 → 已完成；运行失败则保持进行中，由用户重试或取消（FR-TASK-09） |
+| Task | 运行开始 → 进行中；运行成功且有变更 → 平台生成合并审批 → 待审批；合并成功 → 已完成；运行失败则保持进行中，由用户重试或取消（FR-TASK-09）。**实现对齐（2026-12-11）**：`PATCH /tasks/:id/state` 的 retry 起点只允许「已阻塞」「已完成」，cancel 只允许「待开始」「进行中」；无目标任务 retry 返回 HTTP 404 / `40400` fail-closed。原文「运行失败后处于进行中即可重试」与当前代码不一致，是否调整状态机为「进行中可重试」**待决** |
 | Goal.threadStatus | `GoalProjector` 自动推导：有运行中的 → running；有待审批 → pending_approval；全部完成 → done；其余 → idle |
 | Worktree | creating → ready ⇄ in_use → merged → removing → removed；任何状态都可能进入 failed / orphaned |
 
@@ -628,7 +628,7 @@ ALTER TABLE runs ADD COLUMN cwd TEXT;   -- 派发时写入 worktree 绝对路径
 | 会话 | POST /goals · GET /goals/:id · PATCH /goals/:id | ✅✏️ / ★ | 建目标时补预算校验；PATCH 改标题、置顶、归档 |
 | 会话 | GET /conversations/:id/messages | ★ | `before` 游标分页，含卡片 |
 | 会话 | POST /conversations/:id/messages | ✏️ | 能力已验证则 steer，否则排入下一轮运行（FR-CHAT-06）；受预算拦截 |
-| 会话 | POST /goals/:id/split · /dispatch | ✅✏️ / ★ | 接受拆分；派发（预检 + 派发卡）。预检响应带 `summary`：project、branch、executor、approvalMode、timeoutClass、budgetRemainingRmb（未设上限时为 null），供派发卡摘要行使用（S-10） |
+| 会话 | POST /goals/:id/split · /dispatch | ✅✏️ / ★ | 接受拆分；派发（预检 + 派发卡）。预检 `summary` 只含 project / executor / budget 等后端字段；S-10 派发卡的 branch、权限、超时档与预算文案有一部分直接来自前端 store 与当前项目/用量状态，其中 `approvalMode` 目前硬编码，后端 Goal DTO 与 PATCH 均未提供该字段 |
 | 会话 | GET /goals/:id/context · /subagents · /search · /evidence-chain | ★ | FR-CHAT-07/12/17、FR-EVD-07 |
 | 任务 | GET /tasks · /tasks/:id · POST /tasks · PATCH /:id/state | ✅✏️ | 加过滤、worktree、changeSummary、`progress{stepsDone, elapsedMs}`（取自 `run_steps` 已结束步数与运行累计时长，扣除 `paused_ms`；S-12 不返回百分比）；状态只开放取消 / 重试 / 确认验收 |
 | 任务 | GET /tasks/:id/commits · /deliverables · /changes · /changes/file | ★ | FR-TASK-05、FR-CHG-01/02 |
@@ -663,7 +663,8 @@ FE                 Flow                 Dispatcher       RunSupervisor     Agent
 │                       预检：git / 执行者 / 登录 / 预算 / 网关 / 能力 → 失败返回 42210
 │                       无空槽 → 排队；有空槽 → worktree.ensure ─────────────────────► worktree add
 │                       └► RunSupervisor.start ─► createSession(cwd=wt, env)
-│ ◄─ run.updated / dispatch_card / run.step / run.log / run.usage（≤1 秒）◄── item.* / usage.delta
+│ ◄─ run.updated / run.step / run.log / run.usage（≤1 秒）◄── item.* / usage.delta
+│    dispatch_card 在派发成功后由 updateDispatchCard 在事务之外回写，当前不走 SSE 推送
 │                                         permission.requested(rm -rf) → Policy → 审批单
 │ ◄─ approval.updated、run.updated(待人工干预)、inbox.updated
 │ POST /approvals/:id/decision ─► 回传 allow ─────────────────► Agent 继续
