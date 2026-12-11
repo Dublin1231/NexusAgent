@@ -3,7 +3,6 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
 import { loadServerConfig } from './server/config';
 import { openDatabase, type SqlDatabase } from './server/db/driver';
 import { runMigrations } from './server/db/migrate';
@@ -39,20 +38,7 @@ if (config.dataMode === 'real') {
   console.log(`[NexusAgent] real 数据模式：SQLite 位于应用数据目录，本次执行迁移 ${applied.length} 个`);
 }
 
-// Initialize server-side Gemini client
-let ai: GoogleGenAI | null = null;
-if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY') {
-  ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-const appContext: AppContext = { config, db, ai, startBackgroundProjectors: true };
+const appContext: AppContext = { config, db, startBackgroundProjectors: true };
 const {
   app,
   injectLocalTokenIntoHtml,

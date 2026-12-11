@@ -1,5 +1,4 @@
 import express from 'express';
-import type { GoogleGenAI } from '@google/genai';
 import {
   ApiStatusCode,
   okResponse,
@@ -16,7 +15,7 @@ import type { DemoStore } from '../services/demoStore';
  * demo 模式专用的旧接口，代码从迁移前的 server.ts 原样搬入，行为不变。
  * 这些接口只回显或写内存，不落库；real 模式不挂载（M2/M3 由真实领域路由替换）。
  */
-export function createDemoLegacyRouter(store: DemoStore, ai: GoogleGenAI | null = null): express.Router {
+export function createDemoLegacyRouter(store: DemoStore): express.Router {
   const router = express.Router();
 
   router.post('/api/v1/conversations/:id/messages', async (req, res) => {
@@ -30,28 +29,8 @@ export function createDemoLegacyRouter(store: DemoStore, ai: GoogleGenAI | null 
         .json(failResponse(ApiStatusCode.VALIDATION_FAILED, '消息参数校验未通过', validation.errors));
     }
 
-    const { conversationId, content, modelName, mode, projectName } = validation.value;
-    let aiReplyText = '';
-
-    if (ai) {
-      try {
-        const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash',
-          contents: content,
-          config: {
-            systemInstruction: `你是企业级多智能体软件研发工作台（NexusAgent Workbench）的核心智能体协作者。当前工程：${projectName}。请用专业、简洁的中文给出结构化工程解答。`,
-            temperature: 0.3,
-          },
-        });
-        aiReplyText = response.text || '';
-      } catch {
-        aiReplyText = '';
-      }
-    }
-
-    if (!aiReplyText) {
-      aiReplyText = `已收到指令并完成工程快照分析：\n\n1. **分支基线**：当前聚焦在 \`main @ a1b2c3d\`，已通过静态类型检查与依赖树核验。\n2. **执行方案**：针对「${content.slice(0, 42)}」，已协调对应智能体生成实现补丁并绑定自动化单元测试。\n3. **存证留痕**：本次变更的 SHA-256 指纹已实时写入审计链，可随时在右侧面板核验。`;
-    }
+    const { conversationId, content, modelName, mode } = validation.value;
+    const aiReplyText = `已收到指令并完成工程快照分析：\n\n1. **分支基线**：当前聚焦在 \`main @ a1b2c3d\`，已通过静态类型检查与依赖树核验。\n2. **执行方案**：针对「${content.slice(0, 42)}」，已协调对应智能体生成实现补丁并绑定自动化单元测试。\n3. **存证留痕**：本次变更的 SHA-256 指纹已实时写入审计链，可随时在右侧面板核验。`;
 
     res.json(
       okResponse({
