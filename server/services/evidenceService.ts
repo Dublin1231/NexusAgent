@@ -43,6 +43,7 @@ export type EvidenceDto = Omit<EvidenceFile, 'size' | 'taskGroupCompleteness' | 
   verifiedBy: string | null;
   verifiedAt: string | null;
   verificationNote: string | null;
+  archivedAt: string | null;
 };
 
 interface EvidenceRow {
@@ -64,6 +65,7 @@ interface EvidenceRow {
   version: number;
   created_at: string;
   updated_at: string;
+  archived_at: string | null;
   task_title?: string | null;
 }
 
@@ -76,6 +78,68 @@ export interface CreateEvidenceInput {
   branch?: string;
   /** 客户端可选传入，用于和服务端计算值比对；不一致返回 40002 */
   clientHash?: string;
+}
+
+export interface SaveEvidenceInput {
+  name: string;
+  type: '测试日志' | '运行报告';
+  content: string;
+  clientHash?: string;
+}
+
+export interface EvidenceSourceLink {
+  type: 'run_terminal' | 'merge_succeeded' | 'approval_decided';
+  sourceId: string;
+  title: string;
+  status: string | null;
+  timestamp: string;
+  runId: string | null;
+  mergeId: string | null;
+  approvalId: string | null;
+  details: Record<string, unknown>;
+}
+
+export interface EvidenceChainEvent {
+  id: string;
+  evidenceId: string;
+  evidenceName: string;
+  kind: 'evidence' | 'run' | 'merge' | 'approval';
+  action: string;
+  title: string;
+  description: string;
+  timestamp: string;
+  status: 'completed' | 'pending' | 'warning';
+  runId: string | null;
+  mergeId: string | null;
+  approvalId: string | null;
+}
+
+export interface GoalEvidenceChainItem {
+  evidence: {
+    id: string;
+    name: string;
+    type: EvidenceType;
+    status: EvidenceStatus;
+    branch: string;
+    commit: string;
+    hash: string;
+    createdAt: string;
+    updatedAt: string;
+    archivedAt: string | null;
+  };
+  sources: EvidenceSourceLink[];
+}
+
+export interface MissingEvidenceItem {
+  taskId: string;
+  taskNumber: string;
+  taskTitle: string;
+  taskStatus: string;
+  ownerName: string;
+  branch: string;
+  expectedTypes: EvidenceType[];
+  presentTypes: EvidenceType[];
+  missingTypes: EvidenceType[];
 }
 
 const SELECT = 'SELECT e.*, t.title AS task_title FROM evidence e LEFT JOIN tasks t ON t.id = e.task_id';
@@ -124,6 +188,7 @@ export function createEvidenceService(db: SqlDatabase) {
       verifiedBy: v?.verified_by ?? null,
       verifiedAt: v?.verified_at ?? null,
       verificationNote: v?.note ?? null,
+      archivedAt: r.archived_at,
     };
   }
 
@@ -177,15 +242,50 @@ export function createEvidenceService(db: SqlDatabase) {
     return { dto: toDto(getRow(id)), replayed: false };
   }
 
+  function archiveOne(
+    row: EvidenceRow,
+    input: { note?: string },
+    actor: Actor
+  ): { dto: EvidenceDto; replayed: boolean } {
+    if (row.archived_at) return { dto: toDto(row), replayed: true };
+    const now = nowIso();
+    const chain = JSON.parse(row.chain_json) as EvidenceChainStep[];
+    chain.push({
+      id: `c${chain.length + 1}`,
+      title: '存证归档',
+      description: input.note?.trim() || `${actor.name}归档存证，原文件与哈希永久保留`,
+      timestamp: now,
+      status: 'completed',
+    });
+    const res = db
+      .prepare('UPDATE evidence SET archived_at = ?, chain_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?')
+      .run(now, JSON.stringify(chain), now, row.id, Number(row.version));
+    if (res.changes !== 1) throw versionConflict('存证', Number(row.version), Number(getRow(row.id).version));
+    appendStateEvent(db, 'evidence_state_events', {
+      aggregateId: row.id,
+      eventType: 'evidence.archived',
+      actorType: actor.type,
+      actorId: actor.id,
+      payload: { note: input.note?.trim() || null },
+    });
+    return { dto: toDto(getRow(row.id)), replayed: false };
+  }
+
   return {
     toDto,
-    list(filter: { status?: string; type?: string; taskId?: string; runId?: string }, q: PageQuery): Page<EvidenceDto> {
+    list(
+      filter: { status?: string; type?: string; taskId?: string; runId?: string; archived?: boolean },
+      q: PageQuery
+    ): Page<EvidenceDto> {
       const where = ['1 = 1'];
       const params: unknown[] = [];
       if (filter.status) (where.push('e.status = ?'), params.push(filter.status));
       if (filter.type) (where.push('e.type = ?'), params.push(filter.type));
       if (filter.taskId) (where.push('e.task_id = ?'), params.push(filter.taskId));
       if (filter.runId) (where.push('e.run_id = ?'), params.push(filter.runId));
+      if (filter.archived !== undefined) {
+        where.push(filter.archived ? 'e.archived_at IS NOT NULL' : 'e.archived_at IS NULL');
+      }
       const base = `${SELECT} WHERE ${where.join(' AND ')}`;
       const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM (${base})`).get<{ n: number }>(...params)?.n ?? 0);
       const rows = db
@@ -220,6 +320,379 @@ export function createEvidenceService(db: SqlDatabase) {
 
     /** 供运行编排在同一事务里调用 */
     insertFromRun: insert,
+
+    saveFromRun(runId: string, input: SaveEvidenceInput, actor: Actor) {
+      return db.transaction(() => {
+        const run = db.prepare('SELECT task_id FROM runs WHERE id = ?').get<{ task_id: string }>(runId);
+        if (!run) throw notFound('运行', runId);
+        return insert(
+          {
+            taskId: run.task_id,
+            runId,
+            name: input.name,
+            type: input.type,
+            content: input.content,
+            clientHash: input.clientHash,
+          },
+          actor
+        );
+      });
+    },
+
+    archive(id: string, input: { note?: string }, actor: Actor) {
+      if (actor.type !== 'USER') throw forbidden('存证只能由用户归档');
+      return db.transaction(() => archiveOne(getRow(id), input, actor));
+    },
+
+    archiveMany(ids: string[], input: { note?: string }, actor: Actor) {
+      if (actor.type !== 'USER') throw forbidden('存证只能由用户归档');
+      return db.transaction(() => {
+        const items = ids.map((id) => ({ id, ...archiveOne(getRow(id), input, actor) }));
+        return {
+          items: items.map((item) => item.dto),
+          archivedIds: items.filter((item) => !item.replayed).map((item) => item.id),
+          replayedIds: items.filter((item) => item.replayed).map((item) => item.id),
+        };
+      });
+    },
+
+    content(id: string) {
+      const row = getRow(id);
+      if (row.content === null) throw notFound('存证正文', id);
+      return {
+        evidence: toDto(row),
+        content: row.content,
+        hashMatches: sha256Hex(row.content) === row.sha256,
+      };
+    },
+
+    goalEvidenceChain(goalId: string) {
+      if (!db.prepare('SELECT 1 FROM goals WHERE id = ?').get(goalId)) throw notFound('目标', goalId);
+      const rows = db
+        .prepare(
+          `${SELECT}
+           WHERE e.goal_id = ?
+              OR e.task_id IN (SELECT id FROM tasks WHERE goal_id = ?)
+           ORDER BY e.created_at, e.id`
+        )
+        .all<EvidenceRow>(goalId, goalId);
+
+      const events: EvidenceChainEvent[] = [];
+      const items: GoalEvidenceChainItem[] = [];
+      for (const row of rows) {
+        const links = db
+          .prepare(
+            `SELECT source_type, source_id, created_at
+             FROM evidence_auto_registrations
+             WHERE evidence_id = ?
+             ORDER BY created_at, source_type, source_id`
+          )
+          .all<{ source_type: EvidenceSourceLink['type']; source_id: string; created_at: string }>(row.id);
+        const sources: EvidenceSourceLink[] = [];
+
+        for (const link of links) {
+          if (link.source_type === 'run_terminal') {
+            const run = db
+              .prepare('SELECT id, status, outcome, commit_ref, started_at, ended_at FROM runs WHERE id = ?')
+              .get<{
+                id: string;
+                status: string;
+                outcome: string | null;
+                commit_ref: string;
+                started_at: string | null;
+                ended_at: string | null;
+              }>(link.source_id);
+            const timestamp = run?.ended_at ?? run?.started_at ?? link.created_at;
+            const source: EvidenceSourceLink = {
+              type: link.source_type,
+              sourceId: link.source_id,
+              title: run ? `运行终态 · ${run.status}` : '运行终态来源',
+              status: run?.outcome ?? run?.status ?? null,
+              timestamp,
+              runId: run?.id ?? link.source_id,
+              mergeId: null,
+              approvalId: null,
+              details: run
+                ? { outcome: run.outcome, commit: run.commit_ref, startedAt: run.started_at, endedAt: run.ended_at }
+                : { missingSource: true },
+            };
+            sources.push(source);
+            events.push({
+              id: `source:${link.source_type}:${link.source_id}`,
+              evidenceId: row.id,
+              evidenceName: row.name,
+              kind: 'run',
+              action: 'run_terminal',
+              title: source.title,
+              description: run
+                ? `运行 ${run.id} 以 ${run.outcome ?? run.status} 结束，提交 ${run.commit_ref}`
+                : `运行 ${link.source_id} 当前不可读取`,
+              timestamp,
+              status: run ? 'completed' : 'warning',
+              runId: source.runId,
+              mergeId: null,
+              approvalId: null,
+            });
+            continue;
+          }
+
+          if (link.source_type === 'merge_succeeded') {
+            const merge = db
+              .prepare(
+                `SELECT id, approval_id, status, source_branch, target_branch, merge_commit, created_at, finished_at
+                 FROM merges WHERE id = ?`
+              )
+              .get<{
+                id: string;
+                approval_id: string | null;
+                status: string;
+                source_branch: string | null;
+                target_branch: string;
+                merge_commit: string | null;
+                created_at: string;
+                finished_at: string | null;
+              }>(link.source_id);
+            const timestamp = merge?.finished_at ?? merge?.created_at ?? link.created_at;
+            const source: EvidenceSourceLink = {
+              type: link.source_type,
+              sourceId: link.source_id,
+              title: merge ? `合并 · ${merge.status}` : '合并来源',
+              status: merge?.status ?? null,
+              timestamp,
+              runId: null,
+              mergeId: merge?.id ?? link.source_id,
+              approvalId: merge?.approval_id ?? null,
+              details: merge
+                ? {
+                    sourceBranch: merge.source_branch,
+                    targetBranch: merge.target_branch,
+                    mergeCommit: merge.merge_commit,
+                  }
+                : { missingSource: true },
+            };
+            sources.push(source);
+            events.push({
+              id: `source:${link.source_type}:${link.source_id}`,
+              evidenceId: row.id,
+              evidenceName: row.name,
+              kind: 'merge',
+              action: 'merge_succeeded',
+              title: source.title,
+              description: merge
+                ? `合并 ${merge.id} 合入 ${merge.target_branch}，提交 ${merge.merge_commit ?? '未记录'}`
+                : `合并 ${link.source_id} 当前不可读取`,
+              timestamp,
+              status: merge?.status === 'succeeded' ? 'completed' : 'warning',
+              runId: null,
+              mergeId: source.mergeId,
+              approvalId: source.approvalId,
+            });
+            continue;
+          }
+
+          const approvalId = link.source_id.replace(/:r\d+$/, '');
+          const approval = db
+            .prepare(
+              `SELECT id, run_id, title, status, revision, decision_comment, decided_by, decided_at, created_at
+               FROM approvals WHERE id = ?`
+            )
+            .get<{
+              id: string;
+              run_id: string | null;
+              title: string;
+              status: string;
+              revision: number;
+              decision_comment: string | null;
+              decided_by: string | null;
+              decided_at: string | null;
+              created_at: string;
+            }>(approvalId);
+          const merge = db
+            .prepare('SELECT id FROM merges WHERE approval_id = ? ORDER BY created_at DESC, id DESC LIMIT 1')
+            .get<{ id: string }>(approvalId);
+          const timestamp = approval?.decided_at ?? approval?.created_at ?? link.created_at;
+          const source: EvidenceSourceLink = {
+            type: link.source_type,
+            sourceId: link.source_id,
+            title: approval ? `审批 · ${approval.status}` : '审批来源',
+            status: approval?.status ?? null,
+            timestamp,
+            runId: approval?.run_id ?? null,
+            mergeId: merge?.id ?? null,
+            approvalId,
+            details: approval
+              ? {
+                  revision: Number(approval.revision),
+                  title: approval.title,
+                  decidedBy: approval.decided_by,
+                  decisionComment: approval.decision_comment,
+                }
+              : { missingSource: true },
+          };
+          sources.push(source);
+          events.push({
+            id: `source:${link.source_type}:${link.source_id}`,
+            evidenceId: row.id,
+            evidenceName: row.name,
+            kind: 'approval',
+            action: 'approval_decided',
+            title: source.title,
+            description: approval
+              ? `审批 ${approval.id} revision ${approval.revision}：${approval.status}`
+              : `审批 ${approvalId} 当前不可读取`,
+            timestamp,
+            status: approval ? 'completed' : 'warning',
+            runId: source.runId,
+            mergeId: source.mergeId,
+            approvalId,
+          });
+        }
+
+        const stateEvents = db
+          .prepare(
+            `SELECT id, event_type, actor_type, actor_id, payload_json, created_at
+             FROM evidence_state_events
+             WHERE aggregate_id = ?
+             ORDER BY created_at, id`
+          )
+          .all<{
+            id: number;
+            event_type: string;
+            actor_type: string;
+            actor_id: string | null;
+            payload_json: string;
+            created_at: string;
+          }>(row.id);
+
+        for (const stateEvent of stateEvents) {
+          const payload = JSON.parse(stateEvent.payload_json) as Record<string, unknown>;
+          const title =
+            stateEvent.event_type === 'evidence.created'
+              ? '存证生成'
+              : stateEvent.event_type === 'evidence.verified'
+                ? `存证核验 · ${String(payload.to ?? '')}`
+                : stateEvent.event_type === 'evidence.archived'
+                  ? '存证归档'
+                  : stateEvent.event_type;
+          events.push({
+            id: `evidence:${row.id}:${stateEvent.id}`,
+            evidenceId: row.id,
+            evidenceName: row.name,
+            kind: 'evidence',
+            action: stateEvent.event_type,
+            title,
+            description:
+              stateEvent.event_type === 'evidence.created'
+                ? `由 ${stateEvent.actor_type}:${stateEvent.actor_id ?? 'system'} 登记，服务端计算 SHA-256`
+                : stateEvent.event_type === 'evidence.verified'
+                  ? `${stateEvent.actor_type}:${stateEvent.actor_id ?? 'system'} 将状态改为 ${String(payload.to ?? '')}`
+                  : stateEvent.event_type === 'evidence.archived'
+                    ? `${stateEvent.actor_type}:${stateEvent.actor_id ?? 'system'} 归档存证，正文与哈希保留`
+                    : `${stateEvent.actor_type}:${stateEvent.actor_id ?? 'system'} ${stateEvent.event_type}`,
+            timestamp: stateEvent.created_at,
+            status: 'completed',
+            runId: row.run_id,
+            mergeId: null,
+            approvalId: null,
+          });
+        }
+
+        if (stateEvents.length === 0) {
+          const fallback = JSON.parse(row.chain_json) as EvidenceChainStep[];
+          for (const step of fallback) {
+            events.push({
+              id: `chain:${row.id}:${step.id}`,
+              evidenceId: row.id,
+              evidenceName: row.name,
+              kind: 'evidence',
+              action: 'evidence.chain_step',
+              title: step.title,
+              description: step.description,
+              timestamp: step.timestamp,
+              status: step.status === 'warning' ? 'warning' : step.status === 'pending' ? 'pending' : 'completed',
+              runId: row.run_id,
+              mergeId: null,
+              approvalId: null,
+            });
+          }
+        }
+
+        items.push({
+          evidence: {
+            id: row.id,
+            name: row.name,
+            type: row.type,
+            status: row.status,
+            branch: row.branch,
+            commit: row.commit_ref,
+            hash: row.sha256,
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+            archivedAt: row.archived_at,
+          },
+          sources,
+        });
+      }
+
+      events.sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id));
+      return { goalId, items, events, total: items.length };
+    },
+
+    detectMissingForGoal(goalId: string) {
+      if (!db.prepare('SELECT 1 FROM goals WHERE id = ?').get(goalId)) throw notFound('目标', goalId);
+      const tasks = db
+        .prepare(
+          `SELECT id, number, title, status, owner_name, branch
+           FROM tasks
+           WHERE goal_id = ? AND status = '已完成'
+           ORDER BY created_at, id`
+        )
+        .all<{
+          id: string;
+          number: string;
+          title: string;
+          status: string;
+          owner_name: string;
+          branch: string;
+        }>(goalId);
+
+      const items: MissingEvidenceItem[] = [];
+      for (const task of tasks) {
+        const presentTypes = db
+          .prepare('SELECT DISTINCT type FROM evidence WHERE task_id = ? ORDER BY type')
+          .all<{ type: EvidenceType }>(task.id)
+          .map((row) => row.type);
+        // 期望的类型只来自该任务真实发生过的流程事件，不为无运行/无合并/无审批的任务编造交付物。
+        const expectedTypes: EvidenceType[] = [];
+        if (db.prepare('SELECT 1 FROM runs WHERE task_id = ? LIMIT 1').get(task.id)) {
+          expectedTypes.push('运行报告');
+        }
+        if (db.prepare("SELECT 1 FROM merges WHERE task_id = ? AND status = 'succeeded' LIMIT 1").get(task.id)) {
+          expectedTypes.push('代码Diff');
+        }
+        if (
+          db
+            .prepare("SELECT 1 FROM approvals WHERE task_id = ? AND status IN ('已批准', '已拒绝', '已驳回') LIMIT 1")
+            .get(task.id)
+        ) {
+          expectedTypes.push('审批记录');
+        }
+        const missingTypes = expectedTypes.filter((type) => !presentTypes.includes(type));
+        if (missingTypes.length === 0) continue;
+        items.push({
+          taskId: task.id,
+          taskNumber: task.number,
+          taskTitle: task.title,
+          taskStatus: task.status,
+          ownerName: task.owner_name,
+          branch: task.branch,
+          expectedTypes,
+          presentTypes,
+          missingTypes,
+        });
+      }
+      return { goalId, items, total: items.length, checkedTaskCount: tasks.length };
+    },
 
     verify(
       id: string,
