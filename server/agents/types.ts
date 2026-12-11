@@ -52,6 +52,38 @@ export interface AgentStartOptions {
   protocolPreference?: string;
 }
 
+export type AgentEnvInjectionAdapterId = 'codex-cli' | 'claude-code';
+
+export interface AgentEnvInjectionRequest {
+  adapterId: AgentEnvInjectionAdapterId;
+  baseEnv: NodeJS.ProcessEnv;
+  callerEnv: Record<string, string>;
+  model?: string;
+  taskId?: string;
+  platform?: NodeJS.Platform;
+}
+
+export type AgentEnvInjection =
+  | {
+      kind: 'codex-cli';
+      env: Record<string, string>;
+      codexHome: string;
+      codexConfigToml: string;
+    }
+  | {
+      kind: 'claude-code';
+      env: Record<string, string>;
+      settingSources: string[];
+    };
+
+/**
+ * 纯数据注入边界：实现不得启动 CLI、写文件或读取 Agent 的真实 home。
+ * 网关配置由 createEnvInjector() 闭包持有，forRun() 只做 env/config 数据生成。
+ */
+export interface AgentEnvInjector {
+  forRun(request: AgentEnvInjectionRequest): AgentEnvInjection;
+}
+
 export interface AgentCapabilities {
   headless: boolean;
   customGateway: boolean;
