@@ -29,7 +29,11 @@ export interface EvidenceVerification {
   integrityChecked: boolean;
 }
 
-export type EvidenceDto = Omit<EvidenceFile, 'size' | 'taskGroupCompleteness'> & {
+/** 009 起数据库允许「审批记录」；前端 EvidenceFile['type'] 的补齐归 FE-07，服务端先在本模块扩展。 */
+export type EvidenceType = EvidenceFile['type'] | '审批记录';
+
+export type EvidenceDto = Omit<EvidenceFile, 'size' | 'taskGroupCompleteness' | 'type'> & {
+  type: EvidenceType;
   size: string | null;
   taskGroupCompleteness: string | null;
   runId: string | null;
@@ -47,7 +51,7 @@ interface EvidenceRow {
   goal_id: string | null;
   run_id: string | null;
   name: string;
-  type: EvidenceFile['type'];
+  type: EvidenceType;
   status: EvidenceStatus;
   branch: string;
   commit_ref: string;
@@ -67,7 +71,7 @@ export interface CreateEvidenceInput {
   taskId: string;
   runId: string;
   name: string;
-  type: EvidenceFile['type'];
+  type: EvidenceType;
   content: string;
   branch?: string;
   /** 客户端可选传入，用于和服务端计算值比对；不一致返回 40002 */
