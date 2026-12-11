@@ -157,7 +157,19 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
     '/api/v1/tasks/:id/commits',
     handleAsync(async (req) => svc.taskCommits(req.params.id, readIntegerQuery(req, 'limit', 1, 200, 50)))
   );
-  r.get('/api/v1/tasks/:id/deliverables', handle((req) => svc.taskDeliverables(req.params.id)));
+  r.get(
+    '/api/v1/tasks/:id/deliverables',
+    handle((req) => {
+      const q = readPageQuery(
+        req,
+        { updatedAt: 'updated_at', createdAt: 'created_at', status: 'status', name: 'name' },
+        'updatedAt'
+      );
+      const page = svc.taskDeliverables(req.params.id, q);
+      const hasPageQuery = ['page', 'pageSize', 'sort', 'order'].some((field) => req.query[field] !== undefined);
+      return hasPageQuery ? page : { items: page.items, total: page.total };
+    })
+  );
 
   r.post(
     '/api/v1/tasks',
@@ -192,12 +204,12 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
   );
   r.patch(
     '/api/v1/tasks/:id/state',
-    handle((req) => {
+    handleAsync(async (req) => {
       const c = new Checker(body(req));
       const action = c.oneOf('action', TASK_USER_ACTIONS, { required: true })!;
       const note = c.str('note', { max: 2000 });
       c.done();
-      return svc.applyTaskAction(
+      return await svc.applyTaskAction(
         req.params.id,
         { action, note, expectedVersion: readExpectedVersion(req) },
         LOCAL_USER
