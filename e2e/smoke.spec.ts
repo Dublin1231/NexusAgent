@@ -89,6 +89,8 @@ test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新�
   await returned.getByTestId('approval-resubmit-btn').click();
   await expect(returned).toHaveCount(0);
   await page.getByRole('button', { name: /E2E 发布审批/ }).first().click();
+  await page.getByTestId('approval-command-toggle').click();
+  await expect(page.getByTestId('approval-command-text')).toBeVisible();
   await page.getByTestId('approval-approve-btn').click();
   await expect.poll(async () => (await api(request, 'GET', `/api/v1/approvals/${approval.id}`)).status).toBe('已批准');
   const detail = await api(request, 'GET', `/api/v1/approvals/${approval.id}`);

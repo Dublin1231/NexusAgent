@@ -59,10 +59,10 @@ async function findGoal(ctx: ApiCtx, prompt: string) {
   return goal;
 }
 
-async function createApproval(ctx: ApiCtx, taskId?: string) {
+async function createApproval(ctx: ApiCtx, taskId?: string, type = '敏感发布') {
   return api(ctx, 'POST', '/api/v1/approvals', {
     title: `E2E 审批 ${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    type: '敏感发布',
+    type,
     actionSummary: '合并 work/integration 到 main',
     commitHash: SHA,
     ...(taskId ? { taskId } : {}),
@@ -229,7 +229,8 @@ test.describe('AC-12 / AC-13 / AC-14：审批决策与多入口同步', () => {
   test('AC-14 顶栏下拉批准后，另一入口（收件箱）≤ 1 秒同步为已批准', async ({ page, context, request }) => {
     const ctx: ApiCtx = { request, base: srv.base };
     const project = await createProject(ctx);
-    const approval = await createApproval(ctx);
+    // 顶栏快速批准只对普通风险开放；高风险需进入收件箱展开原文后批准。
+    const approval = await createApproval(ctx, undefined, '外部通知');
 
     const other = await context.newPage();
     await other.goto(`${srv.base}/?autostart=1`);
@@ -312,6 +313,9 @@ test.describe('BE-326：运行触发审批 → 决策回传挂起 hooks', () => 
       await expect(page.getByText('影响范围评估')).toBeVisible();
       await expect(page.getByText(/rm -rf dist/).first()).toBeVisible();
       await expect(page.getByText('批量删除').first()).toBeVisible();
+      await page.getByTestId('approval-command-toggle').click();
+      await expect(page.getByTestId('approval-command-text')).toBeVisible();
+      await expect(page.getByTestId('approval-command-text')).toContainText('rm -rf dist');
       await page.getByTestId('approval-approve-btn').click();
 
       await expect.poll(async () => (await api(ctx, 'GET', `/api/v1/runs/${run.id}`)).status, { timeout: 15_000 }).toBe(
@@ -334,6 +338,7 @@ test.describe('BE-326：运行触发审批 → 决策回传挂起 hooks', () => 
     try {
       await openInbox(page);
       await page.getByRole('button').filter({ hasText: approval.title }).first().click();
+      page.once('dialog', (dialog) => dialog.accept());
       await page.getByTestId('approval-reject-btn').click();
 
       await expect.poll(async () => (await api(ctx, 'GET', `/api/v1/runs/${run.id}`)).status, { timeout: 15_000 }).toBe(

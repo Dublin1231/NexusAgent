@@ -162,10 +162,12 @@ async function checkChatPanels(
   await openNewTabCard(page, 'changes');
   await expect(page.getByTestId('panel-view-changes')).toBeVisible();
   if (real) {
-    await expect(
-      page.locator(`[data-testid="changes-file-row"][data-file-path="${data.diffName}"]`)
-    ).toBeVisible();
-    await expect(page.getByTestId('changes-revert-all-btn')).toHaveCount(0);
+    // real setup 没有 worktree 变更记录；空态是这里唯一可证实的真实状态。
+    await expect(page.getByTestId('changes-empty')).toBeVisible();
+    await expect(page.getByTestId('changes-empty')).toHaveText('该任务暂无变更文件');
+    await expect(page.getByTestId('changes-file-row')).toHaveCount(0);
+    await expect(page.getByTestId('changes-revert-all-btn')).toBeVisible();
+    await expect(page.getByTestId('changes-revert-all-btn')).toBeDisabled();
     await expect(page.getByTestId('changes-file-revert-btn')).toHaveCount(0);
     await expect(page.getByTestId('revert-confirm-dialog')).toHaveCount(0);
   } else {
