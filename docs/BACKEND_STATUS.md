@@ -487,14 +487,14 @@ curl.exe -s -N --max-time 3 -H $H `
 
 ## 八、仍使用 demo 数据的前端页面
 
-real 模式已接入：项目、目标、任务、审批、存证、预算、模型来源（含自定义厂商）、执行者。以下仍为本地/演示数据：
+real 模式已接入：项目、目标、任务、审批、存证、预算、模型来源（含自定义厂商）、执行者、运行页。以下仍为本地/演示数据：
 
 | 页面/区域 | 现状 | 证据 |
 | :--- | :--- | :--- |
-| 运行页 `RunsModule` | `INITIAL_RUNS`；暂停/终止/下发指令仍是本地状态 | `src/context/PlatformContext.tsx:456`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
+| 运行页 `RunsModule` | demo 仍用 `INITIAL_RUNS`；real 已接列表/步骤/日志/终止/排队（FE-04a），steer、暂停/继续、发起新运行、保存为存证仍禁用 | `src/stores/runsStore.ts`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
 | 编排页 `WorkflowsModule` | `INITIAL_WORKFLOWS`；新建/发布/试运行本地模拟 | `src/context/PlatformContext.tsx:459`；`docs/FRONTEND_MOCK_GAPS.md` §6 |
 | 智能体模块 | `INITIAL_AGENTS`；能力/模型配置为演示目录 | `src/context/PlatformContext.tsx:463` |
-| 收件箱通知 | 审批已 real，但 `notifications` 仍是 `INITIAL_NOTIFICATIONS` | `src/context/PlatformContext.tsx:478` |
+| 收件箱通知 | 审批已 real；通知后端已落库（BE-507a），但前端 `notifications` 仍是 `INITIAL_NOTIFICATIONS` | `src/context/PlatformContext.tsx:478`；`server/services/notificationService.ts` |
 | 设置-预授权/工作树/好友/归档/钩子 | 组件内 `useState` 本地状态 | `src/components/modules/SettingsExtendedPanels.tsx` |
 | 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/context/PlatformContext.tsx:408-410` |
 | 空间/私信 | `INITIAL_SPACE_CHANNELS` / `INITIAL_DM_THREADS` | `src/components/modules/ChatModule.tsx:151-152` |
@@ -519,13 +519,13 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 7. **Goal threadStatus 自动转换**：running / pending_approval / idle 的自动推进未实现。
 8. **Run 暂停/恢复/待人工干预/steer**：未实现；Run 只有排队、运行、完成、终止路径。
 9. **真实 AI 拆分/派发**：`classifyGoal`（BE-330 起在 `server/orchestrator/splitPlanner.ts`）与 `buildDispatchPlan` 是规则判定，非 AI；状态事件 payload 字段为 `ruleSource: 'rule'`（原 `isDemoRule: true` 已随 BE-330 替换）；预计用量 `usageMultiplier` 在无真实历史估算前恒为 `null`（“暂无法估算”），不再用步骤数冒充倍数。
-10. **独立 Change 表 / change.goal_id**：~~OQ-13 要求 task/run/evidence/change 均带 `goal_id`；当前 tasks/runs/evidence/artifacts 有 `goal_id`，没有独立 `changes` 表，变更仍由前端派生。~~ 501b（M1-1，`408c1a3`）已写入 `changes` 表并落 `goal_id`；剩余为 BE-502 合并状态更新。
-11. **真实模型网关/登录态**：~~Magpie 子进程、动态端口、健康检查、登录态检测均未接入~~ 402a（M1-1，`408c1a3`）已实现 GatewayManager 生命周期与数据目录 ACL（fake ProcessManager 验证）；402b 仍待真实 Magpie 资源（`SHA256SUMS` 为空，返回 `MANIFEST_EMPTY`）、真实 procguard Job 树、生产 ACL、生产接入，以及端口改为 `:0` 加 `gateway.json` 消除选端口竞争窗口；登录态检测仍未接。资源固定与 SHA256 校验已实现（BE-401，`server/gateway/magpieVerify.ts`），但尚无生产调用方，启动流程未接。
+10. **独立 Change 表 / change.goal_id**：~~OQ-13 要求 task/run/evidence/change 均带 `goal_id`；当前 tasks/runs/evidence/artifacts 有 `goal_id`，没有独立 `changes` 表，变更仍由前端派生。~~ 501b（M1-1，`408c1a3`）已写入 `changes` 表并落 `goal_id`；502（M1-2，`eb99710`）已补上合并成功后任务完成与 worktree/changes 状态更新。
+11. **真实模型网关/登录态**：~~Magpie 子进程、动态端口、健康检查、登录态检测均未接入~~ 402a（M1-1，`408c1a3`）已实现 GatewayManager 生命周期与数据目录 ACL（fake ProcessManager 验证）；403a/404a（M1-2，`eb99710`）已实现厂商同步客户端、待同步重试与网关/连通测试路由；402b 仍待真实 Magpie 资源（`SHA256SUMS` 为空，返回 `MANIFEST_EMPTY`）、真实 procguard Job 树、生产 ACL、生产接入，以及端口改为 `:0` 加 `gateway.json` 消除选端口竞争窗口；生产动态地址与 Admin Key 注册、生产启停仍归 402b，登录态检测仍未接。资源固定与 SHA256 校验已实现（BE-401，`server/gateway/magpieVerify.ts`），但尚无生产调用方，启动流程未接。
 12. **执行者删除接口**：~~`DELETE /api/v1/executors/:id` 未实现；real 前端删除按钮禁用。~~ 509a（M1-1，`408c1a3`）已实现执行者软删除，前端接入随 FE-08。
-13. **模型来源连接测试**：`POST /api/v1/model-providers/:id/test` 未实现；real 前端明确提示未接入。
+13. **模型来源连接测试**：~~`POST /api/v1/model-providers/:id/test` 未实现；real 前端明确提示未接入。~~ 404a（M1-2，`eb99710`）已实现连接测试路由，FE-08 接入前 real 前端仍可提示未接入。
 14. **会话后端**：BE-504 已实现 `conversationService.ts`/`conversationRoutes.ts`（列表搜索/置顶/归档、seq 游标分页、白名单元数据更新），但路由未在 `server/app.ts` 注册，生产端点仍 404；real 消息 POST、token 级流式事件仍未实现；SSE 只推领域状态事件。
-15. **工作流/智能体/通知后端**：real bootstrap 返回空数组，没有对应 CRUD/查询接口。
-16. **目标上下文/子智能体/变更/回滚**：501b（M1-1，`408c1a3`）已实现运行结束快照、`changes` 表写入、`change.updated` 与 `changeRoutes` 注册；~~路由未在 `server/app.ts` 注册，生产端点仍 404~~。`GET /goals/:id/context`、`GET /goals/:id/subagents` 与 BE-502 合并状态更新仍未实现；501b 目前只在 `succeeded` 时自动快照，与 ARCHITECTURE「运行结束快照」的写法有差异，记为待决。
+15. **工作流/智能体/通知后端**：工作流与智能体 real bootstrap 仍返回空数组，没有对应 CRUD/查询接口；~~通知无落库/查询后端~~ 507a（M1-2，`eb99710`）已实现通知落库、查询与 read-all。
+16. **目标上下文/子智能体/变更/回滚**：501b（M1-1，`408c1a3`）已实现运行结束快照、`changes` 表写入、`change.updated` 与 `changeRoutes` 注册；~~路由未在 `server/app.ts` 注册，生产端点仍 404~~。`GET /goals/:id/context`、`GET /goals/:id/subagents` 仍未实现；~~BE-502 合并状态更新仍未实现~~ 502（M1-2，`eb99710`）已补上任务完成与 worktree/changes 状态更新；501b 目前只在 `succeeded` 时自动快照，与 ARCHITECTURE「运行结束快照」的写法有差异，记为待决。
 17. **运行日志/暂停恢复接口**：~~`GET /runs/:id/logs`~~ 508a（M1-1，`408c1a3`）已实现 `GET /runs`（分页对象）、`/runs/:id/steps`、`/logs`、`/events/:seq` 与排队位；`POST /runs/:id/resume`（S-13 门禁、VR-208/212 条件、`42230` 正反测试）与 `PATCH /runs/:id/state` 仍未实现，`run_steps` 承载审批请求和错误事件也归 508b。
 18. **预授权规则与低危自动放行**：只有审批单和类型枚举；预授权规则仍是前端本地设置。
 19. **SSE 客户端重连策略**：服务端心跳/续传已实现；客户端退避与最大重试次数未定。
@@ -549,8 +549,8 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | OQ-09 Magpie | 部分符合 | 资源已固定到 `resources/magpie/0.1.4651/` 并实现 SHA256 校验（BE-401），但校验尚未接入启动流程；无版本矩阵、无升级流程，网关子进程仍未接入。 |
 | OQ-10 本地鉴权 | 已接受折中 | 回环 + token + 同源校验；token 同时写入 HTML meta 供前端 header 使用（`server/app.ts:168-185`、`src/services/realDataApi.ts:24-27`），HttpOnly cookie 仍保留；未绑定 OS 用户。2026-11-25 已在 OQ-10 记录“已接受折中”。 |
 | OQ-11 Agent 范围 | 部分符合 | 首批目标仍是 Codex CLI + Claude Code；当前只有适配器接口和 Fake，真实两者未接入。 |
-| OQ-12 Mock 替换节奏 | 部分符合 | real 已接项目/目标/任务/审批/存证/预算/模型来源/执行者；运行、编排、智能体、通知、会话消息仍未接。 |
-| OQ-13 Goal 建模 | 部分符合 | `goals` 主键为 `conv-*`，tasks/runs/evidence/artifacts 有 `goal_id`；没有独立 `changes` 表，change.goal_id 未落库。 |
+| OQ-12 Mock 替换节奏 | 部分符合 | real 已接项目/目标/任务/审批/存证/预算/模型来源/执行者/运行页；编排、智能体、通知前端、会话消息仍未接。 |
+| OQ-13 Goal 建模 | 部分符合 | `goals` 主键为 `conv-*`，tasks/runs/evidence/artifacts/changes 均有 `goal_id`；合并状态更新已由 BE-502 补齐。 |
 | OQ-14 驳回语义 | 符合 | `已驳回`、重新提交、revision+1、历史快照、`已拒绝` 终态均已实现并有测试。 |
 
 ---
@@ -669,7 +669,28 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 **遗留（非阻断）**
 
 - 前端 SSE 类型还没有 `change.updated`，BE-501b 的后端事件前端暂不消费。
-- `GET /runs` 已从数组改为分页对象，FE-04 未适配前不能直接切换。
+- ~~`GET /runs` 已从数组改为分页对象，FE-04 未适配前不能直接切换。~~ FE-04a（M1-2，`eb99710`）已完成分页对象适配。
 - 402b、508b、509b 的待办见上表；501b 快照触发时机待决。
 - 501a 旧遗留不变：`assertSafeRelativePath` 不做 Windows 反斜杠归一化；`revert-incomplete` 在 `update-ref` 之后抛出前未调用 `syncWorktreeState`。
-- BE-502 合并状态更新仍未做。
+- ~~BE-502 合并状态更新仍未做。~~ 502（M1-2，`eb99710`）已补上任务完成与 worktree/changes 状态更新。
+
+---
+
+## 十六、2026-12-11 M1-2：BE-502 / BE-507 / BE-403 / BE-404 / FE-04 / FE-01
+
+| 项 | 结果 |
+| :--- | :--- |
+| 合入方式 | `merge/m1-2` 以 `--ff-only` 合入 main，代码接线 HEAD `eb99710`，集成分支 HEAD `2e045f3`；源分支 `feat/be-403` @ `62c3e9c`、`feat/be-507` @ `6c8e642` / `eb1288c`、`feat/be-404` @ `566cc70`、`feat/fe-04` @ `7320324`、`feat/fe-01` @ `34516c4` / `c5786ce`、`feat/be-502` @ `74e31bc` / `92457c0` / `64c37c1`；文档提交号为本次收口提交（本提交） |
+| BE-502 | ✅ 已完成：脏目标、目标前进、merge-tree 冲突预检；三来源 hooks；合并审批；`--no-ff`/squash；冲突三选项与解除后重试；合并前后 HEAD 记录与重读；任务完成及 worktree/changes 状态更新 |
+| BE-507 | 507a 已合入：Inbox 聚合/排序/等待时长、`inbox.updated` 防抖、通知落库/查询/read-all、S-02 分类解除、S-13 条件筛选与 `42230` 门禁、`POST /tasks/:id/unblock`；507b 待办：S-13 的真实续接执行归 BE-508b |
+| BE-403 | 403a 已合入：厂商新建/修改/删除事务提交后同步 Magpie，密钥随 `provider_secrets` 更新，网关失败记录待同步并可重试，AC-23 脱敏覆盖接口/日志/SSE/数据库/待同步快照；403b 待办：生产动态网关地址与 Admin Key 注册，依赖 BE-402b |
+| BE-404 | 404a 已合入：`GET /gateway`、`POST /gateway/start|stop`、`POST /model-providers/:id/test` 路由与契约测试；404b 待办：生产启停依赖 BE-402b，当前 `server/app.ts` 以 `gateway: null` 注册 |
+| FE-04 | 04a 已合入：real 运行列表/详情/分页、步骤时间线与原始事件、只读日志、用量来源、终止、排队位/取消/提到队首、steer 能力查询与门禁展示；04b 待办：real 下 steer、暂停/继续、发起新运行、保存为存证仍禁用或提示未接入 |
+| FE-01 | 01a 已合入：项目列表/打开/刷新/归档、最近项目按 `last_opened_at`、app-state 引导、预算胶囊三态与明细、S-07 预算预填、断线提示；01b 待办：real 下登录态检测仍禁用并标注「未接入」 |
+| 验证 | `NEXUS_SQLITE_DRIVER=node:sqlite npm test`：612 tests / 605 pass / 0 fail / 7 skipped；`npm run build:procguard` EXIT 0；文档改动只检查 `git diff --check`、UTF-8 无 BOM 与原换行 |
+
+**遗留（非阻断）**
+
+- `inbox.updated` 防抖定时器在数据库关闭后仍会触发，报 `The database connection is not open`；当前 `createInboxRouter()` 返回的 `stop()` 未接入应用关闭流程。
+- real 下网关路由以 `gateway: null` 运行，`GET /gateway` 如实返回未配置，启停返回 `42201`，待 BE-402b。
+- `change.updated` 尚未进入前端 `STREAM_EVENT_TYPES`，见第九节第 21 条，M1-1 已记录，本节不重复。

@@ -124,3 +124,4 @@
 - [2026-12-10] 提交前 `git status --short` 只允许出现本单白名单文件的改动，并且 `git diff --check` 要通过；提交后和 push 前必须为空 —— FIX-S2 指出原口径和「提交非空改动」本身矛盾
 - [2026-12-10] 进程存活或残留判断必须按 pid + createdAt 身份做，不能只用 `isPidAlive` / `process.kill(pid,0)`；断链按父子 createdAt 判定 —— BE-P2ID、FIX-S2，P2 根 PID 与父 PID 复用造成误报
 - [2026-12-10] H:/NexusAgent-wt/_logs/ 与 H:/NexusAgent-wt/_relay/ 永久不碰：任何单子（含清理单）不得删除、移动或改写其中已有的文件和目录；执行方只允许在 _logs/ 下新建本单前缀的日志文件；_relay/ 是转发器自身（relay.py、viewer.py、state.json、config.json、handoff.md、notice*.txt 等），只读也不需要。清理单对 H:/NexusAgent-wt 的预期写「只剩 _logs 和 _relay」（另加核实不过而保留的项）。本条优先于上方删除授权条 —— 用户 2026-12-10 18:31 决定
+- [2026-12-11] 第二驱动的环境变量取值固定为 node:sqlite（server/config.ts 只接受 auto / better-sqlite3 / node:sqlite），跑第二驱动前先把 "NEXUS_SQLITE_DRIVER=<值>" 写进日志第一行再跑测试；提示词、HANDOFF 一律写 node:sqlite —— M1-2 be-502 用错值 node-sqlite，72 条测试在启动阶段失败（m1-2-be502-verify.log:1311、1321）
