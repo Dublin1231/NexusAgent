@@ -3,7 +3,7 @@ import type { ValidationFieldError } from '../../src/shared/apiContracts';
 import { validationFailed } from '../errors';
 import type { ConversationService, PatchGoalInput } from '../services/conversationService';
 import { body, readExpectedVersion } from '../validation';
-import { handle } from './handler';
+import { handle, handleAsync } from './handler';
 
 const PATCH_GOAL_FIELDS = new Set(['title', 'pinned', 'archivedAt', 'archived_at', 'expectedVersion']);
 const THREAD_STATUSES = new Set(['idle', 'running', 'pending_approval', 'done']);
@@ -114,7 +114,7 @@ export function createConversationRouter(service: ConversationService): express.
 
   r.post(
     '/api/v1/conversations/:id/messages',
-    handle((req) => {
+    handleAsync(async (req) => {
       const b = body(req);
       const content = b.content;
       if (typeof content !== 'string' || content.trim() === '') {
@@ -123,7 +123,14 @@ export function createConversationRouter(service: ConversationService): express.
       if (content.trim().length > 8000) {
         throw validationFailed([{ field: 'content', rule: 'max:8000', message: 'content 最多 8000 个字符' }]);
       }
-      return service.appendUserMessage(req.params.id, content.trim());
+      let runId: string | undefined;
+      if ('runId' in b) {
+        if (typeof b.runId !== 'string' || b.runId.trim() === '') {
+          throw validationFailed([{ field: 'runId', rule: 'type:string', message: 'runId 必须是非空字符串' }]);
+        }
+        runId = b.runId.trim();
+      }
+      return service.sendUserMessage(req.params.id, content.trim(), { runId });
     })
   );
 

@@ -11,7 +11,7 @@ import {
 import { RunEventValidator } from '../agents/runEventValidator';
 import { getEventHub } from '../events/eventHub';
 import { appendStateEvent, redactPayload, redactText } from '../events/stateEvents';
-import { DomainError, notFound } from '../errors';
+import { DomainError, invalidTransition, notFound } from '../errors';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { newId, nowIso } from '../ids';
 import { createRunEventSink, type ProjectedRunUsage } from '../orchestrator/runEventSink';
@@ -988,6 +988,37 @@ export function createRunService(deps: {
 
     /** 供审批决策路径回传（runId + callId 定位挂起会话）：批准 → allow；已拒绝 → deny+interrupt；驳回 → deny（保留会话） */
     resolvePendingApproval,
+
+    /**
+     * 运行中 steer 入口（BE-504b）。
+     * - run 不存在：40400；
+     * - run 不在运行中：40003；
+     * - 适配器不支持 steer：42230（由调用方按 FR-CHAT-06 降级为下一轮）。
+     */
+    async steer(id: string, text: string): Promise<{ runId: string; delivery: 'steer' }> {
+      budget.assertNotPaused('运行中追加指令');
+      const run = getRow(id);
+      if (run.status !== '运行中') {
+        throw invalidTransition('运行', run.status, '追加指令');
+      }
+      const session = activeSessions.get(id);
+      if (!session) {
+        throw new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, `运行会话不可用，无法追加指令：${id}`);
+      }
+      try {
+        await session.steer(text);
+      } catch (err) {
+        if (err instanceof AgentAdapterError && err.code === 'AGENT_UNSUPPORTED') {
+          throw new DomainError(
+            ApiStatusCode.CAPABILITY_GATE_FAILED,
+            '该执行者暂不支持运行中追加指令，将在本次运行结束后作为新一轮执行'
+          );
+        }
+        throw err;
+      }
+      diagnostic(id, 'run.steer', { chars: text.length });
+      return { runId: id, delivery: 'steer' as const };
+    },
 
     /** 测试用：等待某个运行的编排协程结束 */
     async waitFor(id: string) {

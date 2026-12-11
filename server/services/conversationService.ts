@@ -1,6 +1,7 @@
 import type { SqlDatabase } from '../db/driver';
 import type { ChatMessage, Conversation, GoalDivisionMode } from '../../src/types/platform';
-import { invalidTransition, notFound, validationFailed, versionConflict } from '../errors';
+import { ApiStatusCode } from '../../src/shared/apiContracts';
+import { DomainError, invalidTransition, notFound, validationFailed, versionConflict } from '../errors';
 import { newId, nowIso } from '../ids';
 import type { GoalDto, Page } from './domainService';
 
@@ -50,6 +51,25 @@ export interface AppendUserMessageResult {
   seq: number;
   /** 当前只落库；实际执行由 RunSupervisor 在下一轮读取 */
   delivery: 'next_turn';
+}
+
+export interface SendUserMessageInput {
+  runId?: string;
+}
+
+export interface SendUserMessageResult extends Omit<AppendUserMessageResult, 'delivery'> {
+  /** steer：已实时写入当前运行；next_turn：落库，等本次运行结束后作为新一轮执行 */
+  delivery: 'steer' | 'next_turn';
+  runId: string | null;
+  /** next_turn 时给前端的提示；steer 或没有活跃运行时为 null */
+  notice: string | null;
+}
+
+export interface ConversationServiceDeps {
+  /** 运行中 steer 入口；未注入时消息一律按下一轮处理 */
+  steerRun?: (runId: string, text: string) => Promise<unknown>;
+  /** 预算拦截；与其它写接口保持一致，paused 时抛 40904 */
+  assertNotPaused?: (action: string) => void;
 }
 
 export interface PatchGoalInput {
@@ -113,7 +133,7 @@ function messageRowToDto(r: MessageRow): ConversationMessage {
  * 会话（goals 1:1）读写。domainService 的行映射与追加消息是私有实现，
  * 且其列表不覆盖搜索/归档、消息为全量返回，因此这里直接使用同一张表做投影与 seq 游标分页。
  */
-export function createConversationService(db: SqlDatabase) {
+export function createConversationService(db: SqlDatabase, deps: ConversationServiceDeps = {}) {
   function goalTaskIds(goalId: string): string[] {
     return db
       .prepare('SELECT id FROM tasks WHERE goal_id = ? ORDER BY created_at, id')
@@ -121,7 +141,23 @@ export function createConversationService(db: SqlDatabase) {
       .map((r) => r.id);
   }
 
-  function goalRowToDto(r: GoalRow): ConversationDto {
+  /** 一次 IN 查询取回整页目标的任务 ID，避免 listGoals 逐行查询（504a 遗留 N+1）。 */
+  function goalTaskIdsFor(goalIds: string[]): Map<string, string[]> {
+    const result = new Map<string, string[]>(goalIds.map((id) => [id, []]));
+    if (goalIds.length === 0) return result;
+    const placeholders = goalIds.map(() => '?').join(', ');
+    const rows = db
+      .prepare(
+        `SELECT goal_id, id FROM tasks
+          WHERE goal_id IN (${placeholders})
+          ORDER BY created_at, id`
+      )
+      .all<{ goal_id: string; id: string }>(...goalIds);
+    for (const row of rows) result.get(row.goal_id)?.push(row.id);
+    return result;
+  }
+
+  function goalRowToDto(r: GoalRow, preloadedTaskIds?: string[]): ConversationDto {
     return {
       id: r.id,
       projectId: r.project_id,
@@ -136,7 +172,7 @@ export function createConversationService(db: SqlDatabase) {
       threadStatus: r.thread_status,
       goalKind: r.goal_kind,
       goalAutoClassified: r.goal_auto_classified === 1,
-      goalTaskIds: goalTaskIds(r.id),
+      goalTaskIds: preloadedTaskIds ?? goalTaskIds(r.id),
       splitSuggestionDismissed: r.split_suggestion_dismissed === 1,
       messages: [],
       version: Number(r.version),
@@ -148,6 +184,53 @@ export function createConversationService(db: SqlDatabase) {
     const row = db.prepare('SELECT * FROM goals WHERE id = ?').get<GoalRow>(goalId);
     if (!row) throw notFound('目标', goalId);
     return row;
+  }
+
+  /**
+   * 追加用户消息到目标线程并递增 seq；不做运行中 steer。
+   * 已归档目标拒绝写入，消息只保证下一轮读取时可见。
+   */
+  function appendUserMessageToGoal(goalId: string, content: string): AppendUserMessageResult {
+    return db.transaction(() => {
+      const goal = db
+        .prepare('SELECT id, archived_at FROM goals WHERE id = ?')
+        .get<{ id: string; archived_at: string | null }>(goalId);
+      if (!goal) throw notFound('目标', goalId);
+      if (goal.archived_at) throw invalidTransition('目标', '已归档', '追加消息');
+
+      const now = nowIso();
+      const seq =
+        Number(
+          db
+            .prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM goal_messages WHERE goal_id = ?')
+            .get<{ s: number }>(goalId)?.s ?? 0
+        ) + 1;
+      const message: ChatMessage = {
+        id: newId('msg'),
+        senderType: 'user',
+        timestamp: now,
+        content,
+      };
+      db.prepare(
+        `INSERT INTO goal_messages
+           (id, goal_id, seq, sender_type, message_json, created_at, kind, ref_type, ref_id, payload_json)
+         VALUES (?, ?, ?, 'user', ?, ?, 'text', NULL, NULL, '{}')`
+      ).run(message.id, goalId, seq, JSON.stringify(message), now);
+      db.prepare('UPDATE goals SET updated_at = ?, version = version + 1 WHERE id = ?').run(now, goalId);
+
+      return {
+        message: {
+          ...message,
+          seq,
+          kind: 'text',
+          refType: null,
+          refId: null,
+          payload: {},
+        },
+        seq,
+        delivery: 'next_turn' as const,
+      };
+    });
   }
 
   return {
@@ -183,8 +266,9 @@ export function createConversationService(db: SqlDatabase) {
       const rows = db
         .prepare(`${baseSql} ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ? OFFSET ?`)
         .all<GoalRow>(...params, q.pageSize, (q.page - 1) * q.pageSize);
+      const taskIdsByGoal = goalTaskIdsFor(rows.map((row) => row.id));
       return {
-        items: rows.map(goalRowToDto),
+        items: rows.map((row) => goalRowToDto(row, taskIdsByGoal.get(row.id) ?? [])),
         total,
         page: q.page,
         pageSize: q.pageSize,
@@ -213,51 +297,93 @@ export function createConversationService(db: SqlDatabase) {
       };
     },
 
-    /**
-     * 追加用户消息到目标线程并递增 seq；不做运行中 steer。
-     * 已归档目标拒绝写入，消息只保证下一轮读取时可见。
-     */
     appendUserMessage(goalId: string, content: string): AppendUserMessageResult {
-      return db.transaction(() => {
-        const goal = db
-          .prepare('SELECT id, archived_at FROM goals WHERE id = ?')
-          .get<{ id: string; archived_at: string | null }>(goalId);
-        if (!goal) throw notFound('目标', goalId);
-        if (goal.archived_at) throw invalidTransition('目标', '已归档', '追加消息');
+      return appendUserMessageToGoal(goalId, content);
+    },
 
-        const now = nowIso();
-        const seq =
-          Number(
-            db
-              .prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM goal_messages WHERE goal_id = ?')
-              .get<{ s: number }>(goalId)?.s ?? 0
-          ) + 1;
-        const message: ChatMessage = {
-          id: newId('msg'),
-          senderType: 'user',
-          timestamp: now,
-          content,
-        };
-        db.prepare(
-          `INSERT INTO goal_messages
-             (id, goal_id, seq, sender_type, message_json, created_at, kind, ref_type, ref_id, payload_json)
-           VALUES (?, ?, ?, 'user', ?, ?, 'text', NULL, NULL, '{}')`
-        ).run(message.id, goalId, seq, JSON.stringify(message), now);
-        db.prepare('UPDATE goals SET updated_at = ?, version = version + 1 WHERE id = ?').run(now, goalId);
+    /**
+     * POST /conversations/:id/messages 的 real 语义：
+     * - 目标有运行中的 run 且执行者支持 steer → 实时写入当前运行；
+     * - 否则消息落库，等本次运行结束后作为下一轮执行（FR-CHAT-06）。
+     * 显式传入 runId 但该运行不存在时返回 40400，而不是静默降级。
+     */
+    async sendUserMessage(
+      goalId: string,
+      content: string,
+      input: SendUserMessageInput = {}
+    ): Promise<SendUserMessageResult> {
+      deps.assertNotPaused?.('发送消息');
 
+      let target: { id: string; status: string } | undefined;
+      if (input.runId) {
+        target = db
+          .prepare(
+            `SELECT r.id, r.status
+               FROM runs r
+               LEFT JOIN tasks t ON t.id = r.task_id
+              WHERE r.id = ? AND COALESCE(r.goal_id, t.goal_id) = ?`
+          )
+          .get<{ id: string; status: string }>(input.runId, goalId);
+        if (!target) throw notFound('运行', input.runId);
+      } else {
+        target = db
+          .prepare(
+            `SELECT r.id, r.status
+               FROM runs r
+               LEFT JOIN tasks t ON t.id = r.task_id
+              WHERE COALESCE(r.goal_id, t.goal_id) = ?
+                AND r.status IN ('运行中', '待人工干预', '等待中')
+              ORDER BY CASE r.status
+                         WHEN '运行中' THEN 0
+                         WHEN '待人工干预' THEN 1
+                         ELSE 2
+                       END,
+                       r.queued_at DESC, r.id DESC
+              LIMIT 1`
+          )
+          .get<{ id: string; status: string }>(goalId);
+      }
+
+      const appended = appendUserMessageToGoal(goalId, content);
+      if (!target) {
+        return { ...appended, delivery: 'next_turn', runId: null, notice: null };
+      }
+      if (target.status !== '运行中') {
         return {
-          message: {
-            ...message,
-            seq,
-            kind: 'text',
-            refType: null,
-            refId: null,
-            payload: {},
-          },
-          seq,
-          delivery: 'next_turn' as const,
+          ...appended,
+          delivery: 'next_turn',
+          runId: target.id,
+          notice: '该运行当前不在执行中，消息将在本次运行结束后作为新一轮执行。',
         };
-      });
+      }
+      if (!deps.steerRun) {
+        return {
+          ...appended,
+          delivery: 'next_turn',
+          runId: target.id,
+          notice: '该执行者暂不支持运行中追加指令，将在本次运行结束后作为新一轮执行。',
+        };
+      }
+
+      try {
+        await deps.steerRun(target.id, content);
+        return { ...appended, delivery: 'steer', runId: target.id, notice: null };
+      } catch (err) {
+        if (
+          err instanceof DomainError &&
+          (err.code === ApiStatusCode.CAPABILITY_GATE_FAILED ||
+            err.code === ApiStatusCode.INVALID_STATE_TRANSITION ||
+            err.code === ApiStatusCode.NOT_FOUND)
+        ) {
+          return {
+            ...appended,
+            delivery: 'next_turn',
+            runId: target.id,
+            notice: '该执行者暂不支持运行中追加指令，将在本次运行结束后作为新一轮执行。',
+          };
+        }
+        throw err;
+      }
     },
 
     /** 只更新白名单字段；provider_id/model/mode 等创建后不可变字段不在输入类型内 */
