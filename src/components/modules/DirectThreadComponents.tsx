@@ -720,6 +720,7 @@ export const DirectThreadSidebar: React.FC<DirectThreadSidebarProps> = ({
                               )}
                               <button
                                 type="button"
+                                data-testid={`sidebar-goal-${goal.id}`}
                                 onClick={() => onSelectConversation(goal.id)}
                                 className={`flex-1 min-w-0 px-2 py-1.5 rounded-[8px] flex items-center gap-2 text-left text-[12.5px] transition-colors cursor-pointer ${
                                   active

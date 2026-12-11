@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
-import { createApp, attachErrorHandler } from '../server/app';
+import { createApp, attachErrorHandler, stopRuntimeServices } from '../server/app';
 import { loadServerConfig } from '../server/config';
 import { openDatabase } from '../server/db/driver';
 import { runMigrations } from '../server/db/migrate';
@@ -65,10 +65,11 @@ async function startJourneyServer(): Promise<JourneyServer> {
     db,
     worktreesRoot: path.join(dataDir, 'worktrees'),
     fakeAdapter: {
-      stepDelayMs: 200,
+      stepDelayMs: 500,
       capabilities: { approvalControl: true, worktreeCompatible: true, processTreeKill: true },
     },
   });
+  const { inboxRouter, evidenceAutoRegistrar, conversationCards } = created;
   const dist = path.resolve('dist');
   created.app.use(express.static(dist, { index: false }));
   created.app.get('*', (req, res, next) => {
@@ -87,14 +88,14 @@ async function startJourneyServer(): Promise<JourneyServer> {
   return {
     base: `http://127.0.0.1:${port}`,
     async close() {
+      await created.runs.drain();
+      await created.removalScheduler.stop();
       created.stopPruneSchedule();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
-        server.closeAllConnections?.();
-        setTimeout(resolve, 2000).unref();
       });
-      await created.removalScheduler.stop().catch(() => undefined);
-      db.close();
+      stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards, db });
       fs.rmSync(dataDir, { recursive: true, force: true });
     },
   };
@@ -195,11 +196,18 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     await expect(card).toBeVisible();
     const confirm = card.getByRole('button', { name: /确认派发/ });
     await expect(confirm).toBeVisible();
+    const goal = (await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`)).items.find(
+      (item: any) => item.title === prompt
+    );
+    expect(goal, '刷新前应能从服务端查到刚创建的派发目标').toBeTruthy();
 
     // 服务端持久化派发卡：刷新页面后仍能从 bootstrap 恢复同一目标视图。
     await page.reload();
     await expect(page.getByTestId('sidebar-project-groups')).toBeVisible();
-    await page.getByRole('button', { name: prompt, exact: true }).click();
+    const sidebarGoal = page.getByTestId(`sidebar-goal-${goal.id}`);
+    await expect(sidebarGoal).toHaveCount(1);
+    await expect(sidebarGoal).toContainText(prompt);
+    await sidebarGoal.click();
     await expect(page.getByTestId('goal-overview-panel')).toBeVisible();
     await expect(page.getByTestId('router-dispatch-card')).toBeVisible();
     await expect(page.getByTestId('router-dispatch-card')).not.toContainText('已派发');
@@ -224,10 +232,10 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
       })
       .not.toBeNull();
 
-    const goal = (await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`)).items.find(
+    const dispatchedGoal = (await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`)).items.find(
       (item: any) => item.title === prompt
     );
-    const taskIds: string[] = goal.goalTaskIds;
+    const taskIds: string[] = dispatchedGoal.goalTaskIds;
     await expect
       .poll(
         async () => {
@@ -260,6 +268,10 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     await splitCard.getByTestId('split-accept-btn').click();
     const card = page.getByTestId('router-dispatch-card');
     await expect(card).toBeVisible();
+    const uiGoal = (await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`)).items.find(
+      (item: any) => item.title === prompt
+    );
+    expect(uiGoal, '排队用例应能查到界面创建的派发目标').toBeTruthy();
     const fillerGoalIds: string[] = [];
     for (let index = 0; index < 4; index += 1) {
       const goal = await api(ctx, 'POST', '/api/v1/goals', {
@@ -272,21 +284,17 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
       });
       fillerGoalIds.push(goal.goal.id);
       const queued = await api(ctx, 'POST', `/api/v1/goals/${goal.goal.id}/dispatch`, {});
-      expect(queued.queuePosition).toBe(index < 4 ? index : index - 4);
+      expect(queued.queuePosition).toBe(0);
     }
+    await expect
+      .poll(async () => {
+        const runs = await api(ctx, 'GET', '/api/v1/runs?page=1&pageSize=100');
+        return runs.items.filter((run: any) => run.status === '运行中').length;
+      })
+      .toBe(4);
     await card.getByRole('button', { name: /确认派发/ }).click();
     await expect(card).toContainText('排队中 · 第 1 位');
 
-    await expect
-      .poll(async () => {
-        const runs = await api(ctx, 'GET', '/api/v1/runs?page=1&pageSize=20');
-        return runs.items.filter((run: any) => run.status === '运行中').length;
-      })
-      .toBeGreaterThanOrEqual(1);
-
-    const uiGoal = (await api(ctx, 'GET', `/api/v1/goals?projectId=${project.id}`)).items.find(
-      (item: any) => item.title === prompt
-    );
     const allGoalIds = [uiGoal.id, ...fillerGoalIds];
     await expect
       .poll(
