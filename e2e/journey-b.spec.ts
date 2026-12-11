@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test';
+﻿import { test, expect, type APIRequestContext } from '@playwright/test';
 import express from 'express';
 import fs from 'fs';
 import os from 'os';
@@ -167,12 +167,15 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     const { dir, project } = await openProject(ctx);
     await page.goto(`${srv.base}/?autostart=1`);
 
-    const prompt = `E2E 旅程B 派发 ${Date.now()}`;
+    const prompt = `重构 E2E 派发链路并补测试，然后更新文档 ${Date.now()}`;
     const composer = page.getByTestId('start-page-composer-input');
     await expect(composer).toBeVisible();
     await composer.fill(prompt);
     await composer.press('Enter');
 
+    const splitCard = page.getByTestId('split-suggestion-card');
+    await expect(splitCard).toBeVisible();
+    await splitCard.getByTestId('split-accept-btn').click();
     const card = page.getByTestId('router-dispatch-card');
     await expect(card).toBeVisible();
     const confirm = card.getByRole('button', { name: /确认派发/ });
@@ -205,17 +208,28 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     const { dir, project } = await openProject(ctx);
     await page.goto(`${srv.base}/?autostart=1`);
 
-    const prompt = `E2E 旅程B 排队 ${Date.now()}`;
+    const prompt = `重构 E2E 排队链路并补测试，然后更新文档 ${Date.now()}`;
     const composer = page.getByTestId('start-page-composer-input');
     await expect(composer).toBeVisible();
     await composer.fill(prompt);
     await composer.press('Enter');
 
+    const splitCard = page.getByTestId('split-suggestion-card');
+    await expect(splitCard).toBeVisible();
+    await splitCard.getByTestId('split-accept-btn').click();
     const card = page.getByTestId('router-dispatch-card');
     await expect(card).toBeVisible();
     for (let index = 0; index < 4; index += 1) {
-      const queued = await api(ctx, 'POST', `/api/v1/goals/${index + 1}/dispatch`, {});
-      expect(queued.queuePosition).toBeGreaterThanOrEqual(0);
+      const goal = await api(ctx, 'POST', '/api/v1/goals', {
+        projectId: project.id,
+        prompt: `E2E 排队目标 ${index + 1} ${Date.now()}`,
+        providerId: 'codex',
+        model: 'gpt-5.3-codex',
+        divisionMode: 'collab',
+        autoDispatch: false,
+      });
+      const queued = await api(ctx, 'POST', `/api/v1/goals/${goal.goal.id}/dispatch`, {});
+      expect(queued.queuePosition).toBe(index < 4 ? index : index - 4);
     }
     await card.getByRole('button', { name: /确认派发/ }).click();
     await expect(card).toContainText('排队中 · 第 1 位');
