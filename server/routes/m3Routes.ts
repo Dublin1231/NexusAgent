@@ -326,7 +326,7 @@ export function createM3Router(d: M3Deps): express.Router {
   );
   r.post(
     '/api/v1/runs',
-    handle((req) => {
+    handleAsync(async (req) => {
       const c = new Checker(body(req));
       const input = {
         taskId: c.str('taskId', { required: true, pattern: ID_PATTERN })!,
@@ -337,7 +337,19 @@ export function createM3Router(d: M3Deps): express.Router {
         c.errors.push({ field: 'priority', rule: 'int:-10..10', message: 'priority 必须是 -10..10 的整数' });
       }
       c.done();
-      return d.runs.start({ ...input, priority: pr as number | undefined }, LOCAL_USER);
+      const precheck = await d.dispatcher.precheckTaskById(input.taskId, {
+        priority: pr as number | undefined,
+        commit: input.commit,
+        skipBudgetCheck: true,
+      });
+      return d.runs.start(
+        {
+          ...input,
+          priority: pr as number | undefined,
+          willExecuteCommand: precheck.summary.executor.willExecuteCommand,
+        },
+        LOCAL_USER
+      );
     })
   );
   r.post('/api/v1/runs/:id/terminate', handle((req) => d.runs.terminate(req.params.id, LOCAL_USER)));

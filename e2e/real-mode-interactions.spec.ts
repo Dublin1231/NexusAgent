@@ -1,13 +1,21 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
 const TOKEN = 'e2e-token-placeholder';
 const H = { 'x-nexus-local-token': TOKEN };
-const SHA = 'a1b2c3d';
 const DIFF_CONTENT =
   '--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n line0\n-old\n+new\n';
+
+function initGitRepo(dir: string): string {
+  execFileSync('git', ['init', '--quiet', dir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.name', 'Nexus E2E'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.email', 'nexus-e2e@example.invalid'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '--quiet', '-m', 'init'], { stdio: 'ignore' });
+  return execFileSync('git', ['-C', dir, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+}
 
 async function api(
   request: APIRequestContext,
@@ -80,6 +88,7 @@ async function setupRealGoal(
 ) {
   const projDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-e2e-interact-'));
   const projectName = path.basename(projDir);
+  const commit = initGitRepo(projDir);
   await api(request, 'POST', '/api/v1/projects/open', { path: projDir });
 
   await page.goto(url);
@@ -103,7 +112,7 @@ async function setupRealGoal(
   expect(goal).toBeTruthy();
 
   const taskId = goal.goalTaskIds[0];
-  const run = await api(request, 'POST', '/api/v1/runs', { taskId, commit: SHA });
+  const run = await api(request, 'POST', '/api/v1/runs', { taskId, commit });
   await expect
     .poll(async () => (await api(request, 'GET', `/api/v1/runs/${run.id}`)).status)
     .toBe('已完成');

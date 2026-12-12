@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
+import { execFileSync } from 'child_process';
 import { openDatabase } from '../db/driver';
 import { runMigrations } from '../db/migrate';
 import { appendStateEvent, redactPayload, redactText } from '../events/stateEvents';
@@ -171,9 +172,26 @@ test('BE-308b 存证哈希：含短 key 存证按脱敏后内容计算 SHA-256�
   const dir = makeTempDir('nexus-ev-redact-');
   const srv = await startTestServer({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', NEXUS_ADAPTER: 'fake' });
   try {
-    await srv.api('/api/v1/projects/open', { method: 'POST', json: { path: dir } });
-    const task = (await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '存证脱敏核验' } })).body.data;
-    const runRes = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: task.id, commit: 'a1b2c3d' } });
+    execFileSync('git', ['init', '--quiet', dir], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'config', 'user.name', 'State Events Test'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'config', 'user.email', 'state@example.invalid'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '--quiet', '-m', 'init'], { stdio: 'ignore' });
+    const project = await srv.api('/api/v1/projects/open', { method: 'POST', json: { path: dir } });
+    assert.equal(project.status, 200, JSON.stringify(project.body));
+    const goal = await srv.api('/api/v1/goals', {
+      method: 'POST',
+      json: {
+        projectId: project.body.data.id,
+        prompt: '只读存证脱敏核验文档',
+        divisionMode: 'single',
+        providerId: 'codex',
+        model: 'gpt-5.3-codex',
+      },
+    });
+    assert.equal(goal.status, 200, JSON.stringify(goal.body));
+    const task = { id: goal.body.data.goal.goalTaskIds[0] };
+    const commit = execFileSync('git', ['-C', dir, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+    const runRes = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: task.id, commit } });
     assert.equal(runRes.status, 200);
     await srv.runs.waitFor(runRes.body.data.id);
 
