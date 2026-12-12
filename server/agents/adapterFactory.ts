@@ -1,4 +1,5 @@
 import { createLogger, type StructuredLogger } from '../logging';
+import type { AgentAuthMode } from '../config';
 import { createClaudeCodeAdapter } from './claude/claudeAdapter';
 import { createCodexCliAdapter } from './codex/codexAdapter';
 import { FakeAgentAdapter, type FakeAgentAdapterOptions } from './fakeAgentAdapter';
@@ -15,6 +16,10 @@ export interface AdapterFactoryOptions {
   dataDir?: string;
   logger?: StructuredLogger;
   envInjector?: AgentEnvInjector;
+  codexAuthMode?: AgentAuthMode;
+  claudeAuthMode?: AgentAuthMode;
+  /** 显式托管 CODEX_HOME；Codex 适配器构造时校验 */
+  codexHome?: string;
 }
 
 /**
@@ -36,11 +41,21 @@ export function createAdapterFactory(options: AdapterFactoryOptions): AdapterFac
       return null;
     }
     case 'codex-cli': {
-      return () => createCodexCliAdapter({ envInjector: options.envInjector });
+      return () =>
+        createCodexCliAdapter({
+          envInjector: options.envInjector,
+          authMode: options.codexAuthMode ?? 'gateway',
+          ...(options.codexHome ? { codexHome: options.codexHome } : {}),
+        });
     }
     case 'claude-code': {
       const { dataDir, envInjector } = options;
-      return () => createClaudeCodeAdapter({ dataDir, envInjector });
+      return () =>
+        createClaudeCodeAdapter({
+          dataDir,
+          envInjector,
+          authMode: options.claudeAuthMode ?? 'gateway',
+        });
     }
   }
 }

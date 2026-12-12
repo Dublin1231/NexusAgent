@@ -9,6 +9,7 @@ import { buildAgentEnv } from '../../process/envWhitelist';
 import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../../process/errors';
 import { safeRunId } from '../../process/pidFile';
 import { resolveNativeExecutable } from '../../process/resolveExecutable';
+import type { AgentAuthMode } from '../../config';
 import {
   collectProcessTreePids,
   isPidAlive,
@@ -52,6 +53,7 @@ const DEFAULT_SETUP_GRACE_MS = 15_000;
 const DEFAULT_JOB_INFO_TIMEOUT_MS = 10_000;
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const DEFAULT_CONFIRM_KILL_MS = 15_000;
+const CLI_SHARED_CODEX_HOME_SEGMENT = 'cli-shared';
 
 export type CodexSpawnFn = (
   command: string,
@@ -89,6 +91,7 @@ export interface CodexCliAdapterOptions {
   capabilitiesPath?: string;
   rawCapabilities?: Record<string, unknown>;
   codexHome?: string;
+  authMode?: AgentAuthMode;
   gatewayBaseUrl?: string;
   modelProvider?: string;
   gatewayEnvKey?: string;
@@ -113,6 +116,7 @@ export interface CodexCliAdapterOptions {
   confirmKillMs?: number;
   skipModelCheck?: boolean;
   envInjector?: AgentEnvInjector;
+  detectFn?: (opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv }) => Promise<AgentDetectResult>;
 }
 
 export interface CodexProcguardJobInfo {
@@ -325,6 +329,25 @@ export function resolveManagedCodexHome(options: {
 }
 
 /**
+ * cli 模式的固定共享托管目录：默认 <LOCALAPPDATA>\NexusAgent\codex-home\cli-shared。
+ * 显式 NEXUS_CODEX_HOME 仍走 resolveManagedCodexHome 的全量校验。
+ */
+export function resolveCliCodexHome(options: {
+  explicitCodexHome?: string;
+  baseEnv?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+}): string {
+  return resolveManagedCodexHome({
+    explicitCodexHome: options.explicitCodexHome,
+    taskId: CLI_SHARED_CODEX_HOME_SEGMENT,
+    baseEnv: options.baseEnv,
+    platform: options.platform,
+    homeDir: options.homeDir,
+  });
+}
+
+/**
  * S2 / AGENTS.md 2026-11-26：禁止配置 elevated 与对 %USERPROFILE% 及其祖先配置 deny 路径。
  */
 export function assertNoForbiddenCodexConfig(options: {
@@ -415,6 +438,59 @@ export function buildManagedCodexConfigToml(params: {
     'supports_websockets = false',
     '',
   ].join('\n');
+}
+
+/** cli 模式固定配置：只用 CLI 自身登录态，不写 provider / base_url / env_key / model。 */
+export function buildCliCodexConfigToml(): string {
+  return [
+    '[windows]',
+    'sandbox = "unelevated"',
+    '',
+    '[sandbox_workspace_write]',
+    'exclude_tmpdir_env_var = true',
+    '',
+  ].join('\n');
+}
+
+/** 内容不同才写；同目录临时文件 + rename，不触碰同目录其他文件。 */
+function writeCliCodexConfigToml(codexHome: string, content: string): void {
+  const target = path.join(codexHome, 'config.toml');
+  try {
+    if (fs.readFileSync(target, 'utf8') === content) return;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  const temp = path.join(codexHome, `.config.toml.${process.pid}.${Date.now()}.tmp`);
+  fs.writeFileSync(temp, content, 'utf8');
+  fs.renameSync(temp, target);
+}
+
+function stripCodexCliSecrets(env: Record<string, string | undefined>): void {
+  for (const key of Object.keys(env)) {
+    if (/^openai_(api_key|base_url)$/i.test(key) || /^magpie_api_key$/i.test(key)) {
+      delete env[key];
+    }
+  }
+}
+
+export function buildCodexCliChildEnv(params: {
+  codexHome: string;
+  callerEnv: Record<string, string>;
+  baseEnv: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+}): NodeJS.ProcessEnv {
+  const explicit: Record<string, string> = {
+    ...params.callerEnv,
+    CODEX_HOME: params.codexHome,
+    NO_PROXY: '127.0.0.1,localhost',
+    no_proxy: '127.0.0.1,localhost',
+  };
+  const cleanBase: NodeJS.ProcessEnv = { ...params.baseEnv };
+  stripCodexCliSecrets(explicit);
+  stripCodexCliSecrets(cleanBase);
+  const childEnv = buildAgentEnv(explicit, cleanBase, params.platform);
+  stripCodexCliSecrets(childEnv);
+  return childEnv;
 }
 
 /**
@@ -1255,7 +1331,7 @@ export class CodexAgentSession implements AgentSession {
 
   async initializeSession(params: {
     workdir: string;
-    model: string;
+    model?: string;
     prompt: string;
     resumeSessionRef?: string;
     setupReadyFile?: string | null;
@@ -1267,17 +1343,18 @@ export class CodexAgentSession implements AgentSession {
     this.sendNotification('initialized');
 
     const threadMethod = params.resumeSessionRef ? 'thread/resume' : 'thread/start';
+    const modelParam = params.model ? { model: params.model } : {};
     const threadParams = params.resumeSessionRef
       ? {
           threadId: params.resumeSessionRef,
           cwd: params.workdir,
-          model: params.model,
+          ...modelParam,
           approvalPolicy: 'untrusted',
           sandbox: 'workspace-write',
         }
       : {
           cwd: params.workdir,
-          model: params.model,
+          ...modelParam,
           approvalPolicy: 'untrusted',
           sandbox: 'workspace-write',
         };
@@ -1486,8 +1563,29 @@ export class CodexCliAdapter implements AgentAdapter {
 
   private readonly statusMap: CapabilityStatusMap;
   private readonly registry: AdapterRegistry;
+  private readonly authMode: AgentAuthMode;
+  private readonly cliCodexHome: string | null;
 
   constructor(private readonly opts: CodexCliAdapterOptions = {}) {
+    const platform = opts.platform ?? process.platform;
+    const baseEnv = opts.baseEnv ?? process.env;
+    this.authMode = opts.authMode ?? 'gateway';
+    const explicitHome = opts.codexHome?.trim();
+    if (explicitHome) {
+      resolveManagedCodexHome({
+        explicitCodexHome: explicitHome,
+        baseEnv,
+        platform,
+      });
+    }
+    this.cliCodexHome =
+      this.authMode === 'cli'
+        ? resolveCliCodexHome({
+            explicitCodexHome: explicitHome,
+            baseEnv,
+            platform,
+          })
+        : null;
     this.registry = new AdapterRegistry({
       capabilitiesPath: opts.capabilitiesPath ?? DEFAULT_CAPABILITIES_PATH,
       rawCapabilities: opts.rawCapabilities,
@@ -1511,12 +1609,26 @@ export class CodexCliAdapter implements AgentAdapter {
     return out;
   }
 
+  private detectEnv(): NodeJS.ProcessEnv | undefined {
+    if (this.cliCodexHome) {
+      return { ...(this.opts.baseEnv ?? process.env), CODEX_HOME: this.cliCodexHome };
+    }
+    const explicitHome = this.opts.codexHome?.trim();
+    if (explicitHome) {
+      return { ...(this.opts.baseEnv ?? process.env), CODEX_HOME: explicitHome };
+    }
+    return this.opts.baseEnv;
+  }
+
   async detect(opts?: { timeoutMs?: number }): Promise<AgentDetectResult> {
-    const res = await detectAgent(this.id, {
-      timeoutMs: opts?.timeoutMs,
-      platform: this.opts.platform,
-      env: this.opts.baseEnv,
-    });
+    const env = this.detectEnv();
+    const res = this.opts.detectFn
+      ? await this.opts.detectFn({ timeoutMs: opts?.timeoutMs, env })
+      : await detectAgent(this.id, {
+          timeoutMs: opts?.timeoutMs,
+          platform: this.opts.platform,
+          env,
+        });
     return {
       installed: res.installed,
       ...(res.executablePath ? { executablePath: res.executablePath } : {}),
@@ -1595,17 +1707,20 @@ export class CodexCliAdapter implements AgentAdapter {
       platform,
     });
 
-    let codexHome: string | null = this.opts.envInjector
-      ? null
-      : resolveManagedCodexHome({
-          explicitCodexHome: opts.codexHome ?? opts.env.CODEX_HOME ?? this.opts.codexHome,
-          taskId: opts.task.taskId,
-          baseEnv,
-          platform,
-        });
+    const cliMode = this.authMode === 'cli';
+    let codexHome: string | null = cliMode
+      ? this.cliCodexHome
+      : this.opts.envInjector
+        ? null
+        : resolveManagedCodexHome({
+            explicitCodexHome: opts.codexHome ?? opts.env.CODEX_HOME ?? this.opts.codexHome,
+            taskId: opts.task.taskId,
+            baseEnv,
+            platform,
+          });
 
-    const model = opts.task.model ?? this.opts.defaultModel;
-    if (!model || !model.trim()) {
+    const model = (opts.task.model ?? this.opts.defaultModel ?? '').trim();
+    if (!cliMode && !model) {
       throw new AgentAdapterError(
         'AGENT_START_FAILED',
         'Codex createSession 必须指定 task.model 或 adapter defaultModel（用于 /v1/models 启动前校验）'
@@ -1625,7 +1740,7 @@ export class CodexCliAdapter implements AgentAdapter {
       adapterId: 'codex-cli',
       baseEnv,
       callerEnv: opts.env,
-      model,
+      model: model || undefined,
       taskId: opts.task.taskId,
       platform,
     });
@@ -1636,14 +1751,33 @@ export class CodexCliAdapter implements AgentAdapter {
           `Codex envInjector 返回了不匹配的注入类型：${injection.kind}`
         );
       }
-      codexHome = injection.codexHome;
+      if (!cliMode) codexHome = injection.codexHome;
     }
     if (!codexHome) {
       throw new AgentAdapterError('AGENT_START_FAILED', 'Codex 缺少托管 CODEX_HOME');
     }
 
+    if (cliMode) {
+      const loginEnv = { ...baseEnv, CODEX_HOME: codexHome };
+      const probe = this.opts.detectFn
+        ? await this.opts.detectFn({ env: loginEnv })
+        : await detectAgent(this.id, { platform, env: loginEnv });
+      if (!probe.installed) {
+        throw new AgentAdapterError(
+          'AGENT_NOT_INSTALLED',
+          `Codex CLI 未安装或不可用${probe.detail ? `：${probe.detail}` : ''}`
+        );
+      }
+      if (probe.loginState !== 'detected') {
+        throw new AgentAdapterError(
+          'AGENT_START_FAILED',
+          `Codex CLI 未登录（当前登录态：${probe.loginState}）。请先执行：$env:CODEX_HOME='${codexHome}'; codex login`
+        );
+      }
+    }
+
     // 3. S3：启动子进程前零消耗校验 GET /v1/models
-    if (!this.opts.skipModelCheck) {
+    if (!cliMode && !this.opts.skipModelCheck) {
       await verifyModelInGateway({
         gatewayBaseUrl,
         model,
@@ -1654,20 +1788,31 @@ export class CodexCliAdapter implements AgentAdapter {
 
     // 4. 写入托管 CODEX_HOME/config.toml
     fs.mkdirSync(codexHome, { recursive: true });
-    const configToml =
-      injection?.kind === 'codex-cli'
-        ? injection.codexConfigToml
-        : buildManagedCodexConfigToml({
-            model,
-            gatewayBaseUrl,
-            modelProvider,
-            envKey: gatewayEnvKey,
-          });
-    fs.writeFileSync(path.join(codexHome, 'config.toml'), configToml, 'utf8');
+    if (cliMode) {
+      writeCliCodexConfigToml(codexHome, buildCliCodexConfigToml());
+    } else {
+      const configToml =
+        injection?.kind === 'codex-cli'
+          ? injection.codexConfigToml
+          : buildManagedCodexConfigToml({
+              model,
+              gatewayBaseUrl,
+              modelProvider,
+              envKey: gatewayEnvKey,
+            });
+      fs.writeFileSync(path.join(codexHome, 'config.toml'), configToml, 'utf8');
+    }
 
     // 5. 构建子进程隔离 env（清 OPENAI_API_KEY / OPENAI_BASE_URL，设 NO_PROXY/no_proxy 与假 key）
     let childEnv: NodeJS.ProcessEnv;
-    if (injection?.kind === 'codex-cli') {
+    if (cliMode) {
+      childEnv = buildCodexCliChildEnv({
+        codexHome,
+        callerEnv: opts.env,
+        baseEnv,
+        platform,
+      });
+    } else if (injection?.kind === 'codex-cli') {
       childEnv = injection.env;
     } else {
       const stripOpenAiEnv = (obj: Record<string, string | undefined>) => {
@@ -1797,7 +1942,7 @@ export class CodexCliAdapter implements AgentAdapter {
     }
 
     const decoder = createCodexProtocolDecoder('app-server', {
-      defaultModel: model,
+      ...(model ? { defaultModel: model } : {}),
       clock: this.opts.clock,
     });
     if (decoder.getState().protocol !== 'app-server') {
@@ -1829,7 +1974,7 @@ export class CodexCliAdapter implements AgentAdapter {
     try {
       await session.initializeSession({
         workdir: opts.task.workdir,
-        model,
+        model: model || undefined,
         prompt: opts.task.prompt,
         resumeSessionRef: opts.resumeSessionRef,
         setupReadyFile,

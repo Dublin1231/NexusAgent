@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   ClaudeCodeAdapter,
   ClaudeCodeSession,
+  clearClaudeGatewayEnv,
   type ClaudeSdkQueryFn,
   type ClaudeUserInputMessage,
 } from '../agents/claude/claudeAdapter';
@@ -806,4 +807,130 @@ test('R4 fail-closed：Windows 下缺失 nexus-procguard.exe 拒绝降级拉起�
     );
     assert.equal(spawned, 0);
   });
+});
+
+test('RA-1A Claude cli：清除 ANTHROPIC_*，不调用网关校验，detect 与运行环境一致', async () => {
+  await withTempDir(async (dir) => {
+    const guard = path.join(dir, 'nexus-procguard.exe');
+    fs.writeFileSync(guard, 'MZ');
+
+    const detectEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    let fetchCount = 0;
+    let captured: { command: string; args: readonly string[]; env?: NodeJS.ProcessEnv } | null = null;
+    const adapter = new ClaudeCodeAdapter({
+      authMode: 'cli',
+      dataDir: path.join(dir, 'data'),
+      procguardPath: guard,
+      executablePath: process.execPath,
+      detectFn: async (opts) => {
+        detectEnvs.push(opts?.env);
+        return { installed: true, loginState: 'detected' };
+      },
+      fetchFn: (async () => {
+        fetchCount += 1;
+        throw new Error('cli 模式不应调用 /v1/models');
+      }) as unknown as typeof fetch,
+      spawnFn: ((command: string, args: readonly string[], spawnOpts: { env?: NodeJS.ProcessEnv }) => {
+        captured = { command, args, env: spawnOpts?.env };
+        throw new Error('spawn blocked by test');
+      }) as any,
+    });
+
+    const detected = await adapter.detect();
+    assert.equal(detected.installed, true);
+    assert.equal(detected.loginState, 'detected');
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: {
+            taskId: 't-claude-cli',
+            goalId: 'g-1',
+            prompt: 'read',
+            workdir: dir,
+            model: 'claude-sonnet-4-5',
+            permission: '只读',
+          },
+          env: {
+            ANTHROPIC_BASE_URL: 'https://bad.invalid',
+            ANTHROPIC_API_KEY: 'real-key',
+            ANTHROPIC_AUTH_TOKEN: 'real-token',
+          },
+          hooks: { onPermissionRequest: async () => ({ behavior: 'allow' }) },
+        }),
+      (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_START_FAILED'
+    );
+
+    assert.equal(fetchCount, 0, 'cli 模式不得调用网关模型校验');
+    assert.ok(captured, 'createSession 应走到子进程拉起');
+    const capturedEnv = (captured as { env?: NodeJS.ProcessEnv }).env ?? {};
+    assert.equal(capturedEnv.ANTHROPIC_BASE_URL, undefined);
+    assert.equal(capturedEnv.ANTHROPIC_API_KEY, undefined);
+    assert.equal(capturedEnv.ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.ok(detectEnvs.length >= 2, 'detect 与登录预检都应经过 detectFn');
+    for (const env of detectEnvs) {
+      assert.equal(env?.ANTHROPIC_BASE_URL, undefined);
+      assert.equal(env?.ANTHROPIC_API_KEY, undefined);
+      assert.equal(env?.ANTHROPIC_AUTH_TOKEN, undefined);
+    }
+  });
+});
+
+test('RA-1A Claude cli 未登录：零消耗失败且提示 claude auth login', async () => {
+  await withTempDir(async (dir) => {
+    const guard = path.join(dir, 'nexus-procguard.exe');
+    fs.writeFileSync(guard, 'MZ');
+
+    let spawnCount = 0;
+    let fetchCount = 0;
+    const adapter = new ClaudeCodeAdapter({
+      authMode: 'cli',
+      dataDir: path.join(dir, 'data'),
+      procguardPath: guard,
+      executablePath: process.execPath,
+      detectFn: async () => ({ installed: true, loginState: 'not_detected' }),
+      fetchFn: (async () => {
+        fetchCount += 1;
+        throw new Error('未登录不得触发网关校验');
+      }) as unknown as typeof fetch,
+      spawnFn: ((..._args: unknown[]) => {
+        spawnCount += 1;
+        throw new Error('未登录不得拉起子进程');
+      }) as any,
+    });
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: {
+            taskId: 't-claude-cli-login',
+            goalId: 'g-1',
+            prompt: 'read',
+            workdir: dir,
+            model: 'claude-sonnet-4-5',
+            permission: '只读',
+          },
+          env: {},
+          hooks: { onPermissionRequest: async () => ({ behavior: 'allow' }) },
+        }),
+      (err: unknown) =>
+        err instanceof AgentAdapterError &&
+        err.code === 'AGENT_START_FAILED' &&
+        /claude auth login/.test(err.message) &&
+        /not_detected/.test(err.message)
+    );
+    assert.equal(spawnCount, 0);
+    assert.equal(fetchCount, 0);
+  });
+});
+
+test('RA-1A clearClaudeGatewayEnv：大小写不敏感地清除网关变量', () => {
+  const env: Record<string, string | undefined> = {
+    ANTHROPIC_BASE_URL: 'https://bad.invalid',
+    anthropic_api_key: 'key',
+    Anthropic_Auth_Token: 'token',
+    KEEP_ME: 'yes',
+  };
+  clearClaudeGatewayEnv(env);
+  assert.deepEqual(env, { KEEP_ME: 'yes' });
 });

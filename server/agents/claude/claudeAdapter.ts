@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { resolveDataDir } from '../../config';
+import { resolveDataDir, type AgentAuthMode } from '../../config';
 import { buildAgentEnv } from '../../process/envWhitelist';
 import {
   AgentProcessTreeLeakError,
@@ -140,6 +140,7 @@ export type ClaudeSdkQueryFn = (params: {
 
 export interface ClaudeCodeAdapterOptions {
   dataDir?: string;
+  authMode?: AgentAuthMode;
   processManager?: ProcessManager;
   procguardPath?: string;
   capabilitiesPath?: string;
@@ -149,7 +150,7 @@ export interface ClaudeCodeAdapterOptions {
   sdkQueryFn?: ClaudeSdkQueryFn;
   platform?: NodeJS.Platform;
   spawnFn?: SpawnLike;
-  detectFn?: (opts?: { timeoutMs?: number }) => Promise<AgentDetectResult>;
+  detectFn?: (opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv }) => Promise<AgentDetectResult>;
   killConfirmMs?: number;
   gatewayCheckTimeoutMs?: number;
   clock?: () => string;
@@ -297,6 +298,13 @@ export function prepareClaudeExplicitEnv(
   }
 
   return out;
+}
+
+/** cli 模式：子进程与登录探测都不得携带网关地址或任何 API key / auth token。 */
+export function clearClaudeGatewayEnv(env: Record<string, string | undefined>): void {
+  deleteEnvCaseInsensitive(env, 'ANTHROPIC_BASE_URL');
+  deleteEnvCaseInsensitive(env, 'ANTHROPIC_API_KEY');
+  deleteEnvCaseInsensitive(env, 'ANTHROPIC_AUTH_TOKEN');
 }
 
 export function buildModelsUrl(baseUrl: string): string {
@@ -1336,14 +1344,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   private readonly fetchFn: typeof fetch;
   private readonly sdkQueryFn?: ClaudeSdkQueryFn;
   private readonly executablePath?: string;
-  private readonly detectFn?: (opts?: { timeoutMs?: number }) => Promise<AgentDetectResult>;
+  private readonly detectFn?: (opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv }) => Promise<AgentDetectResult>;
   private readonly killConfirmMs: number;
   private readonly gatewayCheckTimeoutMs: number;
   private readonly clock?: () => string;
   private readonly envInjector?: AgentEnvInjector;
+  private readonly authMode: AgentAuthMode;
 
   constructor(options: ClaudeCodeAdapterOptions = {}) {
     this.platform = options.platform ?? process.platform;
+    this.authMode = options.authMode ?? 'gateway';
     this.dataDir = options.dataDir ?? resolveDataDir(process.env, this.platform);
     this.procguardPath = options.procguardPath ?? DEFAULT_PROCGUARD_PATH;
     this.spawnFn = options.spawnFn ?? (nodeSpawn as SpawnLike);
@@ -1393,13 +1403,22 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   async detect(opts?: { timeoutMs?: number }): Promise<AgentDetectResult> {
+    const env =
+      this.authMode === 'cli'
+        ? (() => {
+            const out = { ...process.env };
+            clearClaudeGatewayEnv(out);
+            return out;
+          })()
+        : undefined;
     if (this.detectFn) {
-      return this.detectFn(opts);
+      return this.detectFn({ ...opts, env });
     }
     const entry = await detectAgent('claude-code', {
       timeoutMs: opts?.timeoutMs,
       platform: this.platform,
       registry: this.registry,
+      ...(env ? { env } : {}),
     });
     return {
       installed: entry.installed,
@@ -1433,20 +1452,43 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         `Claude envInjector 返回了不匹配的注入类型：${injection.kind}`
       );
     }
-    const explicitEnv =
+    const cliMode = this.authMode === 'cli';
+    const explicitEnv: Record<string, string> =
       injection?.kind === 'claude-code'
-        ? injection.env
+        ? { ...injection.env }
         : prepareClaudeExplicitEnv(opts.env ?? {});
-    const gatewayBaseUrl = readEnvCaseInsensitive(explicitEnv, 'ANTHROPIC_BASE_URL');
+    if (cliMode) clearClaudeGatewayEnv(explicitEnv);
+    const gatewayBaseUrl = cliMode
+      ? undefined
+      : readEnvCaseInsensitive(explicitEnv, 'ANTHROPIC_BASE_URL');
 
     // S3：启动前零消耗校验 GET /v1/models
-    if (isNonEmptyString(gatewayBaseUrl)) {
+    if (!cliMode && isNonEmptyString(gatewayBaseUrl)) {
       await verifyGatewayModels(
         this.fetchFn,
         gatewayBaseUrl,
         opts.task.model,
         this.gatewayCheckTimeoutMs
       );
+    }
+
+    const childEnv = buildAgentEnv(explicitEnv, process.env, this.platform);
+    if (cliMode) {
+      const probe = this.detectFn
+        ? await this.detectFn({ env: childEnv })
+        : await detectAgent('claude-code', { platform: this.platform, env: childEnv });
+      if (!probe.installed) {
+        throw new AgentAdapterError(
+          'AGENT_NOT_INSTALLED',
+          `Claude Code 未安装或不可用${probe.detail ? `：${probe.detail}` : ''}`
+        );
+      }
+      if (probe.loginState !== 'detected') {
+        throw new AgentAdapterError(
+          'AGENT_START_FAILED',
+          `Claude Code 未登录（当前登录态：${probe.loginState}）。请先执行：claude auth login`
+        );
+      }
     }
 
     // 校验 extra args 并解析原生 claude.exe（不走 .cmd shim，禁止 shell:true）
@@ -1469,7 +1511,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // 若调用方注入了 Agent SDK query() 且未强制 stream-json，走 SDK 路径（经 procguard spawnClaudeCodeProcess）
     const useSdk = Boolean(this.sdkQueryFn) && opts.protocolPreference !== 'stream-json';
     if (useSdk && this.sdkQueryFn) {
-      const childEnv = buildAgentEnv(explicitEnv, process.env, this.platform);
       return createSdkSession({
         sdkQueryFn: this.sdkQueryFn,
         nativeExecutable,

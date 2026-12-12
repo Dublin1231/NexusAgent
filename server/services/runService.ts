@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { resolveClaudeAuthMode } from '../config';
 import type { SqlDatabase } from '../db/driver';
 import type { AdapterFactory } from '../agents/adapterFactory';
 import {
@@ -168,7 +169,7 @@ const toDto = (r: any, queuePosition: number | null): RunDto => ({
 
 /**
  * 运行编排骨架：排队拿槽位 → 适配器 start → 消费事件（逐条校验、落 run_events）→ 产物/存证绑定运行与提交 → 结束。
- * 本阶段只允许注入 FakeAgentAdapter（NEXUS_ADAPTER=fake）；没有真实子进程、worktree、Job Object。
+ * 适配器由 adapterFactory 按 NEXUS_ADAPTER 注入（fake / codex-cli / claude-code；none/auto 返回 null），本层不判断具体实现。
  */
 export function createRunService(deps: {
   db: SqlDatabase;
@@ -815,9 +816,12 @@ export function createRunService(deps: {
         db.prepare('UPDATE runs SET executor_id = ? WHERE id = ? AND executor_id IS NULL').run(resolvedExecutor.executor.id, runId);
       }
       const permission = resolvedExecutor.issue ? '只读' : resolvedExecutor.executor?.permission ?? '只读';
-      // Dispatcher 的零消耗校验读 process.env.ANTHROPIC_BASE_URL；会话创建必须收到同一个值，否则两边网关口径分叉
+      // gateway 模式下 Dispatcher 的零消耗校验读 process.env.ANTHROPIC_BASE_URL；会话创建必须收到同一个值，否则两边网关口径分叉
       const adapterEnv: Record<string, string> = {};
-      if (process.env.ANTHROPIC_BASE_URL !== undefined) {
+      if (
+        resolveClaudeAuthMode(process.env) === 'gateway' &&
+        process.env.ANTHROPIC_BASE_URL !== undefined
+      ) {
         adapterEnv.ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL;
       }
       const session = await adapter.createSession({
@@ -1142,7 +1146,10 @@ export function createRunService(deps: {
     ): RunDto {
       const adapterFactory = deps.adapterFactory;
       if (!adapterFactory) {
-        throw new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, '当前没有可用的 Agent 适配器（真实适配器尚未接入；FakeAgentAdapter 仅在 NEXUS_ADAPTER=fake 时启用）');
+        throw new DomainError(
+          ApiStatusCode.AGENT_UNAVAILABLE,
+          '当前没有可用的 Agent 适配器（NEXUS_ADAPTER=none 或 auto 未选择；fake / codex-cli / claude-code 由 adapterFactory 注入）'
+        );
       }
       const adapterId = adapterFactory().id;
       budget.assertNotPaused('启动运行');

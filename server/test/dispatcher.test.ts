@@ -567,6 +567,44 @@ test('Dispatcher：进程环境中的 ANTHROPIC_BASE_URL 与 Claude 会话创建
   }
 });
 
+test('Dispatcher RA-1A：NEXUS_CODEX_AUTH_MODE=cli 跳过网关模型校验且仍可派发', async () => {
+  const localAppData = fs.mkdtempSync(path.join(os.homedir(), 'nexus-ra1a-dispatch-'));
+  const adapter = new BlockingAdapter('codex-cli');
+  let fetchCount = 0;
+  const rig = createRig({
+    adapter,
+    env: {
+      NEXUS_CODEX_AUTH_MODE: 'cli',
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: path.join(localAppData, 'user'),
+    },
+    detect: async () => ({ installed: true, loginState: 'detected' }),
+    fetchFn: (async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify({ data: [{ id: 'm-stub' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch,
+  });
+  try {
+    const { goalId } = seedGoal(rig.db, { providerId: 'codex-cli' });
+    const out = await rig.dispatcher.dispatchGoal(goalId, ACTOR, {
+      willExecuteCommand: false,
+    });
+    assert.ok(out.runId);
+    await waitUntil(() => adapter.createSessionCalls === 1, 'Codex cli 会话创建');
+    assert.equal(fetchCount, 0, 'cli 模式不得请求 /v1/models');
+    adapter.sessions.forEach((s) => s.complete());
+    await rig.runs.waitFor(out.runId!);
+    assert.equal(rig.runs.get(out.runId!).status, '已完成');
+  } finally {
+    adapter.sessions.forEach((s) => s.complete());
+    await rig.close();
+    fs.rmSync(localAppData, { recursive: true, force: true });
+  }
+});
+
 test('Dispatcher：非 Git 项目与未登录执行者在队列前被 42210 拦截', async () => {
   const adapter = new BlockingAdapter('claude-code');
   const rig = createRig({
