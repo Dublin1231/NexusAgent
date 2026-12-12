@@ -184,7 +184,7 @@ export interface UsageDeltaPayload {
   cachedInputTokens?: number;
   outputTokens: number;
   source: 'agent_event' | 'gateway' | 'estimate' | string;
-  /** 正常结束时如以权威累计（如 Claude result.modelUsage）做差额校正，可置 true */
+  /** 本条 payload 始终是增量；true 表示按权威终值（如 Claude result.modelUsage）对已发增量做补差 */
   isFinalAdjustment?: boolean;
   costUsd?: number;
 }

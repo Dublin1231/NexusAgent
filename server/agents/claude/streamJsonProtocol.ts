@@ -123,6 +123,7 @@ export function createClaudeCoreDecoder(
   const pendingPermissions = new Map<string, PendingPermission>();
 
   let deltaUsageCount = 0;
+  const emittedUsageByModel = new Map<string, ClaudeTokenCounts>();
   let sumDeltas = emptyClaudeTokenCounts();
   let finalModelUsage: Record<string, ClaudeModelUsageEntry> = {};
   let finalTotal: ClaudeTokenCounts | null = null;
@@ -416,8 +417,6 @@ export function createClaudeCoreDecoder(
       case 'message_delta': {
         const bucket = parseClaudeUsageBucket(ev.usage);
         if (!bucket) return;
-        deltaUsageCount += 1;
-        sumDeltas = addClaudeTokenCounts(sumDeltas, bucket);
 
         let model = resolveEffectiveModel();
         if (!isNonEmptyString(model)) {
@@ -432,6 +431,12 @@ export function createClaudeCoreDecoder(
             );
           }
         }
+        deltaUsageCount += 1;
+        sumDeltas = addClaudeTokenCounts(sumDeltas, bucket);
+        emittedUsageByModel.set(
+          model,
+          addClaudeTokenCounts(emittedUsageByModel.get(model) ?? emptyClaudeTokenCounts(), bucket)
+        );
 
         eventsOut.push(
           emit('usage.delta', at, {
@@ -728,25 +733,121 @@ export function createClaudeCoreDecoder(
     }
 
     // 2. 用量口径（ARCHITECTURE §8.1 + types.ts isFinalAdjustment + BE-313 usage_mismatch 约束）：
-    //    - 被中断时以 message_delta 的累加值为准，不用 result 覆盖（仅记录于 state.usageReconciliation）；
-    //    - 非中断结束且存在权威 result.modelUsage 时，发射 isFinalAdjustment=true 校正事件；
-    //      若此前已收到流式 message_delta（deltaUsageCount > 0），则核对 sum(增量) 与最终值，不一致时记 usage_mismatch 诊断，不凭空补发差额。
+    //    - usage.delta 永远是增量；被中断时以已发 message_delta 为准，不补发 final；
+    //    - 非中断结束时，按 canonical 模型分别计算 result.modelUsage − 已发增量；
+    //      字段差额下限为 0，正常差额作为 isFinalAdjustment=true 补发，负数差额记 usage_mismatch；
+    //    - 没有流式增量时，final 就是全量，保留 costUsd；已有增量时 final 不携带累计 costUsd。
     if (!isInterrupted && parsedEntries.length > 0) {
-      for (const { modelName, entry } of parsedEntries) {
-        eventsOut.push(
-          emit('usage.delta', at, {
-            model: modelName,
-            inputTokens: entry.inputTokens,
-            cachedInputTokens: entry.cachedInputTokens,
-            outputTokens: entry.outputTokens,
-            source: 'agent_event',
-            isFinalAdjustment: true,
-            ...(entry.costUsd !== undefined ? { costUsd: entry.costUsd } : {}),
-            ...(entry.cacheCreationInputTokens > 0
-              ? { cacheCreationInputTokens: entry.cacheCreationInputTokens }
-              : {}),
-          })
+      const emittedByCanonical = new Map<string, ClaudeTokenCounts>();
+      for (const [emittedModel, emitted] of emittedUsageByModel) {
+        let target = parsedEntries.find(
+          ({ modelName, entry }) => modelName === emittedModel || entry.canonicalModel === emittedModel
         );
+        if (!target) {
+          const effectiveModel = resolveEffectiveModel();
+          if (effectiveModel) {
+            target = parsedEntries.find(
+              ({ modelName, entry }) =>
+                modelName === effectiveModel || entry.canonicalModel === effectiveModel
+            );
+          }
+        }
+        if (!target) {
+          target = parsedEntries[0];
+          addDiagnostic(
+            diagOut,
+            'usage_mismatch',
+            `未在 result.modelUsage 中找到已发增量模型 ${emittedModel}，已归入 ${target.entry.canonicalModel ?? target.modelName}`,
+            {
+              lineNumber,
+              rawType: 'result',
+              raw: {
+                emittedModel,
+                fallbackModel: target.entry.canonicalModel ?? target.modelName,
+                emitted,
+              },
+            }
+          );
+        }
+        const canonicalModel = target.entry.canonicalModel ?? target.modelName;
+        emittedByCanonical.set(
+          canonicalModel,
+          addClaudeTokenCounts(
+            emittedByCanonical.get(canonicalModel) ?? emptyClaudeTokenCounts(),
+            emitted
+          )
+        );
+      }
+
+      for (const { modelName, entry } of parsedEntries) {
+        const canonicalModel = entry.canonicalModel ?? modelName;
+        const emitted = emittedByCanonical.get(canonicalModel) ?? emptyClaudeTokenCounts();
+        const adjustment: ClaudeTokenCounts = {
+          inputTokens: Math.max(0, entry.inputTokens - emitted.inputTokens),
+          cachedInputTokens: Math.max(0, entry.cachedInputTokens - emitted.cachedInputTokens),
+          cacheCreationInputTokens: Math.max(
+            0,
+            entry.cacheCreationInputTokens - emitted.cacheCreationInputTokens
+          ),
+          outputTokens: Math.max(0, entry.outputTokens - emitted.outputTokens),
+        };
+        const hasNegativeAdjustment =
+          deltaUsageCount > 0 &&
+          (entry.inputTokens < emitted.inputTokens ||
+            entry.cachedInputTokens < emitted.cachedInputTokens ||
+            entry.cacheCreationInputTokens < emitted.cacheCreationInputTokens ||
+            entry.outputTokens < emitted.outputTokens);
+        if (hasNegativeAdjustment) {
+          addDiagnostic(
+            diagOut,
+            'usage_mismatch',
+            `模型 ${canonicalModel} 的流式增量超过权威终值，负数差额按 0 补发`,
+            {
+              lineNumber,
+              rawType: 'result',
+              raw: {
+                model: canonicalModel,
+                final: {
+                  inputTokens: entry.inputTokens,
+                  cachedInputTokens: entry.cachedInputTokens,
+                  cacheCreationInputTokens: entry.cacheCreationInputTokens,
+                  outputTokens: entry.outputTokens,
+                },
+                emitted: {
+                  inputTokens: emitted.inputTokens,
+                  cachedInputTokens: emitted.cachedInputTokens,
+                  cacheCreationInputTokens: emitted.cacheCreationInputTokens,
+                  outputTokens: emitted.outputTokens,
+                },
+                adjustment,
+              },
+            }
+          );
+        }
+
+        const adjustmentTotal =
+          adjustment.inputTokens +
+          adjustment.cachedInputTokens +
+          adjustment.cacheCreationInputTokens +
+          adjustment.outputTokens;
+        if (deltaUsageCount === 0 || adjustmentTotal > 0) {
+          eventsOut.push(
+            emit('usage.delta', at, {
+              model: canonicalModel,
+              inputTokens: adjustment.inputTokens,
+              cachedInputTokens: adjustment.cachedInputTokens,
+              outputTokens: adjustment.outputTokens,
+              source: 'agent_event',
+              isFinalAdjustment: true,
+              ...(deltaUsageCount === 0 && entry.costUsd !== undefined
+                ? { costUsd: entry.costUsd }
+                : {}),
+              ...(adjustment.cacheCreationInputTokens > 0
+                ? { cacheCreationInputTokens: adjustment.cacheCreationInputTokens }
+                : {}),
+            })
+          );
+        }
       }
 
       if (deltaUsageCount > 0 && finalTotal) {
