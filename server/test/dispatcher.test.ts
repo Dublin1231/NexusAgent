@@ -251,6 +251,42 @@ function codexRegistryWithProcessTreeKill(
   return new AdapterRegistry({ rawCapabilities: raw });
 }
 
+function codexRegistryWithHistoricalWorktree(): AdapterRegistry {
+  const raw = JSON.parse(fs.readFileSync(CAPABILITIES_JSON, 'utf8')) as Record<string, any>;
+  const worktree = raw['codex-cli'].capabilities.worktreeCompatible;
+  raw['codex-cli'].capabilities.worktreeCompatible = {
+    ...worktree,
+    status: 'verified (elevated, ~/.codex)',
+    variants: {
+      ...worktree.variants,
+      managed_unelevated: {
+        status: 'unverified',
+        evidence: 'DISPATCHER_TEST_INJECTED',
+      },
+    },
+  };
+  return new AdapterRegistry({ rawCapabilities: raw });
+}
+
+function historicalCodexCapabilitiesPath(): string {
+  const raw = JSON.parse(fs.readFileSync(CAPABILITIES_JSON, 'utf8')) as Record<string, any>;
+  const worktree = raw['codex-cli'].capabilities.worktreeCompatible;
+  raw['codex-cli'].capabilities.worktreeCompatible = {
+    ...worktree,
+    status: 'verified (elevated, ~/.codex)',
+    variants: {
+      ...worktree.variants,
+      managed_unelevated: {
+        status: 'unverified',
+        evidence: 'DISPATCHER_TEST_INJECTED',
+      },
+    },
+  };
+  const capabilitiesPath = path.join(os.tmpdir(), 'nexus-ra3-historical-capabilities.json');
+  fs.writeFileSync(capabilitiesPath, JSON.stringify(raw, null, 2), 'utf8');
+  return capabilitiesPath;
+}
+
 test('Dispatcher：第 5 个运行排队并显示排位；promote/cancel-queue 生效', async () => {
   const adapter = new BlockingAdapter('fake');
   const rig = createRig({ adapter, limit: 4 });
@@ -434,10 +470,11 @@ test('Dispatcher：注入 processTreeKill=unverified 时 Codex 命令执行任�
   }
 });
 
-test('Dispatcher：真实 capabilities.json 下 Codex 只读命令任务放行，可写任务仍被 42230 拦截', async () => {
+test('Dispatcher：注入历史 codex 能力快照时只读命令任务放行，可写任务仍被 42230 拦截', async () => {
   const codex = new BlockingAdapter('codex-cli');
   const rig = createRig({
     adapter: codex,
+    registry: codexRegistryWithHistoricalWorktree(),
     detect: async () => ({ installed: true, loginState: 'detected' }),
     fetchFn: modelsFetch(['m-stub']),
   });
@@ -695,8 +732,12 @@ test('RunService：owner_id 为空/不存在/已归档时权限回退只读', as
 });
 
 test('RunService：可写执行者交给 Codex 时门禁拦截，运行落为 failed 而非裸崩溃', async () => {
-  const adapter = new CodexCliAdapter({ platform: 'win32', baseEnv: process.env });
-  const rig = createRig({ adapter });
+  const adapter = new CodexCliAdapter({
+    platform: 'win32',
+    baseEnv: process.env,
+    capabilitiesPath: historicalCodexCapabilitiesPath(),
+  });
+  const rig = createRig({ adapter, registry: codexRegistryWithHistoricalWorktree() });
   try {
     const { taskIds } = seedGoal(rig.db, { providerId: 'codex-cli', ownerId: 'exec-codex-writable' });
     seedExecutor(rig.db, 'exec-codex-writable', '可写');

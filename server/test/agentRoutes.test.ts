@@ -5,10 +5,29 @@ import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { createAgentRouter } from '../routes/agentRoutes';
-import { createAdapterRegistry, CAPABILITY_GATE_ERROR_CODE } from '../agents/registry';
+import {
+  AdapterRegistry,
+  createAdapterRegistry,
+  CAPABILITY_GATE_ERROR_CODE,
+  DEFAULT_CAPABILITIES_PATH,
+} from '../agents/registry';
 import { startTestServer, TEST_TOKEN } from './helpers';
 
 const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
+
+function historicalCapabilityRegistry(): AdapterRegistry {
+  const raw = JSON.parse(fs.readFileSync(DEFAULT_CAPABILITIES_PATH, 'utf8'));
+  raw['codex-cli'].capabilities.worktreeCompatible.status = 'verified (elevated, ~/.codex)';
+  raw['codex-cli'].capabilities.worktreeCompatible.variants.managed_unelevated = {
+    status: 'unverified',
+    evidence: 'AGENT_ROUTES_TEST_INJECTED',
+  };
+  raw['claude-code'].capabilities.processTreeKill = {
+    status: 'verified (caveat: historical pre-RA2)',
+    evidence: 'AGENT_ROUTES_TEST_INJECTED',
+  };
+  return new AdapterRegistry({ rawCapabilities: raw });
+}
 
 test('agentRoutes：沿用本机鉴权（无 token 返回 401）与统一响应包络', async () => {
   const srv = await startTestServer(REAL);
@@ -39,10 +58,19 @@ test('agentRoutes：沿用本机鉴权（无 token 返回 401）与统一响应�
   }
 });
 
-test('agentRoutes：GET /api/v1/agents/:id/capabilities 返回 registry 字段并如实标注未验证项', async () => {
-  const srv = await startTestServer(REAL);
+test('agentRoutes：GET /api/v1/agents/:id/capabilities 返回注入历史能力快照的字段与门禁', async () => {
+  const app = express();
+  app.use(createAgentRouter({ registry: historicalCapabilityRegistry() }));
+  const server: Server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const { port } = server.address() as AddressInfo;
+  const api = async (pathname: string) => {
+    const response = await fetch(`http://127.0.0.1:${port}${pathname}`);
+    return { status: response.status, body: (await response.json()) as any };
+  };
   try {
-    const codexRes = await srv.api('/api/v1/agents/codex-cli/capabilities');
+    const codexRes = await api('/api/v1/agents/codex-cli/capabilities');
     assert.equal(codexRes.status, 200, JSON.stringify(codexRes.body));
     assert.equal(codexRes.body.code, 0);
     assert.equal(codexRes.body.message, 'OK');
@@ -72,12 +100,12 @@ test('agentRoutes：GET /api/v1/agents/:id/capabilities 返回 registry 字段�
     assert.equal(codex.gates.readCommand.code, null);
 
     // 别名 codex 解析与 codex-cli 一致
-    const aliasRes = await srv.api('/api/v1/agents/codex/capabilities');
+    const aliasRes = await api('/api/v1/agents/codex/capabilities');
     assert.equal(aliasRes.status, 200);
     assert.equal(aliasRes.body.data.adapterId, 'codex-cli');
 
     // claude-code 全项 verified
-    const claudeRes = await srv.api('/api/v1/agents/claude-code/capabilities');
+    const claudeRes = await api('/api/v1/agents/claude-code/capabilities');
     assert.equal(claudeRes.status, 200);
     assert.equal(claudeRes.body.code, 0);
     const claude = claudeRes.body.data;
@@ -88,17 +116,17 @@ test('agentRoutes：GET /api/v1/agents/:id/capabilities 返回 registry 字段�
     assert.match(claude.capabilityStatus.processTreeKill.rawStatus ?? '', /caveat/);
 
     // 未知适配器 404
-    const unknownRes = await srv.api('/api/v1/agents/non-existent/capabilities');
+    const unknownRes = await api('/api/v1/agents/non-existent/capabilities');
     assert.equal(unknownRes.status, 404);
     assert.equal(unknownRes.body.code, 40400);
     assert.equal(unknownRes.body.data, null);
 
     // 非法 id 422
-    const invalidRes = await srv.api('/api/v1/agents/bad$id/capabilities');
+    const invalidRes = await api('/api/v1/agents/bad$id/capabilities');
     assert.equal(invalidRes.status, 422);
     assert.equal(invalidRes.body.code, 40002);
   } finally {
-    await srv.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
