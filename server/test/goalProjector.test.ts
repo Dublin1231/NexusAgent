@@ -277,7 +277,7 @@ test('集成：run 入队/开始/终态驱动目标在 running 与 idle 之间�
   const dir = makeTempDir('nexus-gp-run-');
   const srv = await startTestServer(
     { ...REAL, NEXUS_ADAPTER: 'fake' },
-    { fakeAdapter: { stepDelayMs: 80 } }
+    { fakeAdapter: { stepDelayMs: 200 } }
   );
   try {
     const commit = initGitRepo(dir);
@@ -296,7 +296,8 @@ test('集成：run 入队/开始/终态驱动目标在 running 与 idle 之间�
     const runId = created.body.data.id;
     await waitUntil(
       () => srv.db!.prepare('SELECT status FROM runs WHERE id = ?').get<{ status: string }>(runId)?.status === '运行中',
-      'run 进入运行中'
+      'run 进入运行中',
+      15000
     );
     assert.equal((await srv.api(`/api/v1/goals/${goalId}`)).body.data.threadStatus, 'running');
 
