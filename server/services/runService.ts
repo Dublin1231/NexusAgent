@@ -576,7 +576,8 @@ export function createRunService(deps: {
     fields: Record<string, unknown>,
     eventType: string,
     payload: Record<string, unknown> = {},
-    actor: Actor = SYSTEM
+    actor: Actor = SYSTEM,
+    inTransaction?: () => void
   ) {
     db.transaction(() => {
       const sets = Object.keys(fields).map((k) => `${k} = ?`);
@@ -592,6 +593,7 @@ export function createRunService(deps: {
         actorId: actor.id,
         payload,
       });
+      inTransaction?.();
       const goalId = goalIdForRun(id);
       if (goalId) projectGoal(db, goalId);
     });
@@ -1039,7 +1041,27 @@ export function createRunService(deps: {
             worktree_id: worktreeId,
           },
           'run.started',
-          { adapterId: adapter.id, branch: worktreeBranch }
+          { adapterId: adapter.id, branch: worktreeBranch },
+          SYSTEM,
+          () => {
+            const startedAt = nowIso();
+            const startedRun = getRow(runId);
+            const promoted = db
+              .prepare(
+                `UPDATE tasks
+                 SET status = '进行中', started_at = COALESCE(started_at, ?), version = version + 1, updated_at = ?
+                 WHERE id = ? AND status = '待开始'`
+              )
+              .run(startedAt, startedAt, startedRun.task_id);
+            if (Number(promoted.changes) !== 1) return;
+            appendStateEvent(db, 'task_state_events', {
+              aggregateId: startedRun.task_id,
+              eventType: 'task.status_changed',
+              actorType: SYSTEM.type,
+              actorId: SYSTEM.id,
+              payload: { from: '待开始', to: '进行中', action: 'run_started', runId },
+            });
+          }
         );
       }
       sessionEstablished = true;
