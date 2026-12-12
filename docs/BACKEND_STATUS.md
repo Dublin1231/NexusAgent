@@ -516,7 +516,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 - `server/app.ts:348` 仍以 `createGatewayRouter({ gateway: null, catalog })` 注册网关路由；`GET /gateway` 如实返回未配置，启停返回 `42201`，不能把 GatewayManager 的单测当成生产已接线。
 - `server/app.ts:274-275` 的 real bootstrap 中 `workflows` 与 `agents` 均为空数组；`server/app.ts:323` 的 `createAgentRouter` 只注册 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:69-129`），不存在 `GET /api/v1/agents`、`POST /api/v1/agents` 等智能体 CRUD。
 - `server/services/runService.ts:37` 的 `TIMEOUT_CLASS` 固定为 `coding`；`RunTimeoutTracker` 已实际执行，但 goals/tasks 尚无 `timeout_class` 字段，不能按 chat/coding/long 动态选档。
-- `server/services/runService.ts:1374-1392` 的 `terminate()` 当前只取消排队或把数据库中的运行状态改为「已终止」，并作废挂起审批；运行中的适配器会话要等到事件循环下一条事件才在 `runService.ts:1131-1133` 调用 `session.stop('user', 5000)`。终止的 HTTP 入口是 `POST /api/v1/runs/:id/terminate`（`server/routes/m3Routes.ts:355`）；`PATCH /api/v1/runs/:id/state` 属于 **MVP 不做（暂停/恢复已暂缓）**，不是遗漏接口。
+- `server/services/runService.ts:1374-1392` 的 `terminate()` 当前只取消排队或把数据库中的运行状态改为「已终止」，并作废挂起审批；运行中的适配器会话要等到事件循环下一条事件才在 `runService.ts:1131-1133` 调用 `session.stop('user', 5000)`。终止的 HTTP 入口是 `POST /api/v1/runs/:id/terminate`（`server/routes/m3Routes.ts:355`）；`PATCH /api/v1/runs/:id/state` 属于 **MVP 不做（暂停/恢复已暂缓，`docs/PRD.md:108`、`:323`、`:533`、`:548`）**，不是遗漏接口。
 
 | # | 项目 | 2026-12-12 结论 | 证据 / 仍缺什么 |
 | :---: | :--- | :--- | :--- |
@@ -527,7 +527,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | 5 | 预算用量的网关侧采集 | 部分实现 | 运行事件侧入账与 `runs` 汇总已实现（`server/services/usageService.ts`、`server/test/rb2a-usage-cost-parity.test.ts:115`）；网关 token 采集与真实价格表仍未接。 |
 | 6 | 发送消息 / 运行指令拦截 | 已实现 | `POST /api/v1/conversations/:id/messages` 已实现发送消息、运行中 steer 与无能力时下一轮降级（`server/services/conversationService.ts:864-938`），并调用预算门禁 `assertNotPaused('发送消息')`；独立 `/runs/:id/steer` 不是当前契约。 |
 | 7 | Goal threadStatus 自动转换 | 已实现 | `server/services/goalProjector.ts:13-56` 根据运行/审批/任务状态投影 running / pending_approval / idle，并写状态事件。 |
-| 8 | Run 暂停 / 恢复 / 待人工干预 / steer | MVP 不做（暂停/恢复已暂缓） | PRD FR-RUN-08 与 S-06 明确暂停/继续不在 MVP，real 模式应隐藏；`PATCH /runs/:id/state` 不实现。中断运行续接是另一能力，已由 `POST /runs/:id/resume` 与 S-13 门禁实现（`server/test/be508b-resume.test.ts:973`）。用户终止使用 `POST /runs/:id/terminate`。 |
+| 8 | Run 暂停 / 恢复 / 待人工干预 / steer | MVP 不做（暂停/恢复已暂缓） | PRD `:108`、`:323`（FR-RUN-08）、`:533`、`:548`（S-06）明确暂停/继续不在 MVP，real 模式应隐藏；`PATCH /runs/:id/state` 不实现。中断运行续接是另一能力，已由 `POST /runs/:id/resume` 与 S-13 门禁实现（`server/test/be508b-resume.test.ts:973`）。用户终止使用 `POST /runs/:id/terminate`。 |
 | 9 | 真实 AI 拆分 / 派发 | 真实未实现 | `server/orchestrator/splitPlanner.ts` 仍是规则判定，`ruleSource: 'rule'`，`usageMultiplier: null`（`server/test/splitPlanner.test.ts:40`）；没有 AI 拆分器。 |
 | 10 | 独立 Change 表 / `change.goal_id` | 已实现 | `changes` 表、快照与 `change.updated` 已落库；合并成功后任务、worktree、changes 状态已更新（`server/services/changeService.ts`、`server/test/be501b-snapshot.test.ts`、`server/test/be502-merge.test.ts`）。 |
 | 11 | 真实模型网关 / 登录态 | 部分实现 | GatewayManager、Magpie 校验、厂商同步与路由单测存在；生产仍以 `gateway: null` 注册（`server/app.ts:348`）。缺真实 Magpie 资源、生产启停与登录态探测。 |
