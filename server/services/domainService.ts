@@ -97,6 +97,7 @@ export type ApprovalDto = ApprovalItem & {
   decidedAt: string | null;
   actionKind: string | null;
   commandText: string | null;
+  ruleId: string | null;
 };
 
 export interface Page<T> {
@@ -252,6 +253,7 @@ interface ApprovalRow {
   reason: string;
   validity_note: string;
   commit_hash: string;
+  rule_id: string | null;
   revision: number;
   action_kind: string | null;
   command_text: string | null;
@@ -288,6 +290,7 @@ function approvalRowToDto(r: ApprovalRow): ApprovalDto {
     decidedAt: r.decided_at,
     actionKind: r.action_kind ?? null,
     commandText: r.command_text ?? null,
+    ruleId: r.rule_id ?? null,
   };
 }
 
