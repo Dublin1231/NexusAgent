@@ -679,7 +679,7 @@ test(
       );
       const readResult = await runStep('只读任务', {
         goalId: readGoal.goalId,
-        dispatchBody: { willExecuteCommand: false },
+        dispatchBody: { willExecuteCommand: !fake },
       });
       assert.equal(readResult.run.outcome, 'succeeded', '只读任务运行未成功');
       assert.equal(git(repoDir, ['status', '--porcelain']), '', '只读任务后夹具仓库出现改动');
