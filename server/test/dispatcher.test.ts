@@ -251,7 +251,7 @@ function codexRegistryWithProcessTreeKill(
   return new AdapterRegistry({ rawCapabilities: raw });
 }
 
-function codexRegistryWithHistoricalWorktree(): AdapterRegistry {
+function historicalCodexCapabilities(): Record<string, any> {
   const raw = JSON.parse(fs.readFileSync(CAPABILITIES_JSON, 'utf8')) as Record<string, any>;
   const worktree = raw['codex-cli'].capabilities.worktreeCompatible;
   raw['codex-cli'].capabilities.worktreeCompatible = {
@@ -265,26 +265,11 @@ function codexRegistryWithHistoricalWorktree(): AdapterRegistry {
       },
     },
   };
-  return new AdapterRegistry({ rawCapabilities: raw });
+  return raw;
 }
 
-function historicalCodexCapabilitiesPath(): string {
-  const raw = JSON.parse(fs.readFileSync(CAPABILITIES_JSON, 'utf8')) as Record<string, any>;
-  const worktree = raw['codex-cli'].capabilities.worktreeCompatible;
-  raw['codex-cli'].capabilities.worktreeCompatible = {
-    ...worktree,
-    status: 'verified (elevated, ~/.codex)',
-    variants: {
-      ...worktree.variants,
-      managed_unelevated: {
-        status: 'unverified',
-        evidence: 'DISPATCHER_TEST_INJECTED',
-      },
-    },
-  };
-  const capabilitiesPath = path.join(os.tmpdir(), 'nexus-ra3-historical-capabilities.json');
-  fs.writeFileSync(capabilitiesPath, JSON.stringify(raw, null, 2), 'utf8');
-  return capabilitiesPath;
+function codexRegistryWithHistoricalWorktree(): AdapterRegistry {
+  return new AdapterRegistry({ rawCapabilities: historicalCodexCapabilities() });
 }
 
 test('Dispatcher：第 5 个运行排队并显示排位；promote/cancel-queue 生效', async () => {
@@ -735,7 +720,7 @@ test('RunService：可写执行者交给 Codex 时门禁拦截，运行落为 fa
   const adapter = new CodexCliAdapter({
     platform: 'win32',
     baseEnv: process.env,
-    capabilitiesPath: historicalCodexCapabilitiesPath(),
+    rawCapabilities: historicalCodexCapabilities(),
   });
   const rig = createRig({ adapter, registry: codexRegistryWithHistoricalWorktree() });
   try {
