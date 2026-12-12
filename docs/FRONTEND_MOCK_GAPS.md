@@ -220,7 +220,7 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 工作树根目录 | demo 本地值 `.nexus/worktrees`；real 由后端数据目录/worktrees 配置决定，页面不展示可编辑假值 | `SettingsExtendedPanels.tsx:1536-1547`；`server/app.ts:221-225` | 无用户配置 API | 无设置读写接口；real 只读说明 |
+| 工作树根目录 | demo 本地值 `.nexus/worktrees`；real 由后端数据目录/worktrees 配置决定，页面不展示可编辑假值 | `SettingsExtendedPanels.tsx:1536-1547`；`server/app.ts:222-226` | 无用户配置 API | 无设置读写接口；real 只读说明 |
 | 分支前缀 | demo 本地值 `work/`；real 使用后端 worktree 命名规则 | `SettingsExtendedPanels.tsx:1549-1560`；`server/worktree/worktreeService.ts` | 无用户配置 API | 无设置读写接口；real 只读说明 |
 | 自动清理 | demo 本地开关；real 由 worktree 保留天数与启动/删除调度策略决定 | `SettingsExtendedPanels.tsx:1577-1585`；`server/worktree/worktreeStartupCleanup.ts:48` | 无用户配置 API | 无设置读写接口；real 只读说明 |
 | 最大并行 | demo 本地值；real 由后端 `settingsService.worktreeMaxParallel` 控制槽位 | `SettingsExtendedPanels.tsx:1562-1575`；`server/services/settingsService.ts:5-17` | 后端设置键已有，无通用设置读写 API | 无设置读写接口；real 不展示可编辑假值 |

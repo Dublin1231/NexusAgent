@@ -92,7 +92,7 @@ Windows 本机未出现 `better-sqlite3` 安装失败，因此没有需要抄录
 | Evidence | 6 条未覆盖合法转换全部通过 | `server/test/m3Api.test.ts` |
 | 审批 actor | AGENT / SYSTEM 直接调用 service 创建、决策、重新提交均返回 `40300` | `server/test/stateMachinesApi.test.ts` |
 | 幂等 | tasks / approvals / evidence / executors 同键不同请求体返回 `40901` | `server/test/domainApi.test.ts`、`server/test/m3Api.test.ts` |
-| 并发 | 未设置时默认上限 4，第 5 个排队；`runQueueTimeoutMs` 接入 `settingsService`，未设置不超时 | `server/test/m3Api.test.ts:152-186`；`server/app.ts:104`；`server/services/runService.ts:174` |
+| 并发 | 未设置时默认上限 4，第 5 个排队；`runQueueTimeoutMs` 接入 `settingsService`，未设置不超时 | `server/test/m3Api.test.ts:152-186`；`server/app.ts:251`；`server/services/runService.ts:214,764` |
 | SSE 清理 | 启动时执行一次 `pruneDisk()`，之后每小时执行；定时器 `unref()`；测试注入定时器 | `server/events/eventHub.ts:155-160`；`server/app.ts:145`；`server/test/streamApi.test.ts:106-145` |
 
 ### D. 文档同步
@@ -254,7 +254,7 @@ curl.exe -s -H $H http://127.0.0.1:4393/api/v1/approvals/<APPROVAL_ID>
 - 非法状态转换：统一返回 `40003 INVALID_STATE_TRANSITION`（HTTP 409），不是 `40002`。
 - `40002` 仅用于参数校验失败，例如缺 `expectedVersion`、缺驳回意见、非法枚举值。
 - 审批 actor：仅 USER；AGENT/SYSTEM 在 service 层被拒绝，已有测试。
-- ~~Goal 的 `threadStatus`（running / pending_approval / idle）自动转换：未实现~~。按 `rc-mainline@3f99517`，`server/services/goalProjector.ts:13-56` 已由运行/审批/任务状态自动投影，并有 `server/test/goalProjector.test.ts` 覆盖。
+- ~~Goal 的 `threadStatus`（running / pending_approval / idle）自动转换：未实现~~。按 `rc-mainline@3f99517`，`server/services/goalProjector.ts:12-57` 已由运行/审批/任务状态自动投影，并有 `server/test/goalProjector.test.ts` 覆盖。
 
 ---
 
@@ -394,7 +394,7 @@ curl.exe -s -N --max-time 3 -H $H `
 - Approval 驳回 → 重新提交保留历史版本：`server/test/domainApi.test.ts` 的“approvals：驳回 → 已驳回 → 发起人重新提交（复用原单、revision+1、保留历史）”。
 - Evidence 6 条未覆盖合法转换：`server/test/m3Api.test.ts` 的“evidence：补齐 6 条合法转换”。
 - Run：`server/services/runService.ts` 负责排队、运行、完成、终止与中断续接；测试覆盖 Fake 完整跑通、乱序/重复结束/未知事件、非 0 退出码、缺结束事件、排队取消、已结束再终止 `40003`。待人工干预与运行中 steer 已由审批/会话链路覆盖；暂停/继续按 PRD FR-RUN-08 与 S-06 明确不属于 MVP，real 模式应隐藏该控件。
-- Goal：创建、拆分、拆分决策状态机已实现；`threadStatus` 由 `server/services/goalProjector.ts:13-56` 自动转换，`server/test/goalProjector.test.ts` 覆盖 running / pending_approval / idle。
+- Goal：创建、拆分、拆分决策状态机已实现；`threadStatus` 由 `server/services/goalProjector.ts:12-57` 自动转换，`server/test/goalProjector.test.ts` 覆盖 running / pending_approval / idle。
 - 非法转换统一 `40003`（HTTP 409），`40002` 仅参数校验；与 OQ C-01 一致。
 
 ### 2. 乐观锁与幂等
@@ -441,7 +441,7 @@ curl.exe -s -N --max-time 3 -H $H `
 
 **结论：主领域没有回落到演示数据；legacy Gemini SDK/路由与模型来源演示字段已移除。**
 
-- real `/api/v1/bootstrap` 只返回落库数据，未接领域为空数组：`server/app.ts:263-283`（`workflows` / `agents` 在 `:274-275`）。
+- real `/api/v1/bootstrap` 只返回落库数据，未接领域为空数组：`server/app.ts:263-284`（`workflows` / `agents` 在 `:274-275`）。
 - legacy Gemini SDK 与 `/api/gemini/*` 路由已随 BE-510a（M1-6 `06577b5`）移除，不再挂载 `42201` 兜底：`server/app.ts`；`package.json`。
 - real `GET /api/v1/model-providers` 不返回演示账号、`loggedIn:true`、`64288`、演示厂商：`server/test/realModeHonesty.test.ts`。
 - real 前端 `sendMessage` 只追加用户消息，不生成伪造助手回复；demo 追加“对话后端未接入”系统提示。
@@ -465,7 +465,7 @@ curl.exe -s -N --max-time 3 -H $H `
 - 默认上限 4、第 5 个排队：`server/test/m3Api.test.ts:152-167`。
 - 优先级/排队/同优先级先到先得、取消、槽位超时、上限实时调整：`server/test/units.test.ts`。
 - 运行集成：上限 2 时第 3 个排队、排队中终止、已结束再终止 `40003`：`server/test/m3Api.test.ts:130-150`。
-- `runQueueTimeoutMs` 读取 `settingsService`，未设置不超时：`server/app.ts:104`、`server/services/runService.ts:174`、`server/test/m3Api.test.ts:169-186`。
+- `runQueueTimeoutMs` 读取 `settingsService`，未设置不超时：`server/app.ts:251`、`server/services/runService.ts:214,764`、`server/test/m3Api.test.ts:169-186`。
 - 已实现全局运行槽位（`SlotService` 上限来自 `settingsService.worktreeMaxParallel`，真实与 Fake 运行共用）；未实现的是按 worktree/进程单独计量的资源配额，不是“槽位只包住 Fake 运行”。
 
 ### 9. FakeAgentAdapter
@@ -514,20 +514,20 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 本轮指定项的直接证据：
 
 - `server/app.ts:348` 仍以 `createGatewayRouter({ gateway: null, catalog })` 注册网关路由；`GET /gateway` 如实返回未配置，启停返回 `42201`，不能把 GatewayManager 的单测当成生产已接线。
-- `server/app.ts:274-275` 的 real bootstrap 中 `workflows` 与 `agents` 均为空数组；`server/app.ts:323` 的 `createAgentRouter` 只注册 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:69-129`），不存在 `GET /api/v1/agents`、`POST /api/v1/agents` 等智能体 CRUD。
+- `server/app.ts:274-275` 的 real bootstrap 中 `workflows` 与 `agents` 均为空数组；`server/app.ts:323` 的 `createAgentRouter` 只注册 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:75-132`），不存在 `GET /api/v1/agents`、`POST /api/v1/agents` 等智能体 CRUD。
 - `server/services/runService.ts:37` 的 `TIMEOUT_CLASS` 固定为 `coding`；`RunTimeoutTracker` 已实际执行，但 goals/tasks 尚无 `timeout_class` 字段，不能按 chat/coding/long 动态选档。
 - `server/services/runService.ts:1374-1392` 的 `terminate()` 当前只取消排队或把数据库中的运行状态改为「已终止」，并作废挂起审批；运行中的适配器会话要等到事件循环下一条事件才在 `runService.ts:1131-1133` 调用 `session.stop('user', 5000)`。终止的 HTTP 入口是 `POST /api/v1/runs/:id/terminate`（`server/routes/m3Routes.ts:355`）；`PATCH /api/v1/runs/:id/state` 属于 **MVP 不做（暂停/恢复已暂缓，`docs/PRD.md:108`、`:323`、`:533`、`:548`）**，不是遗漏接口。
 
 | # | 项目 | 2026-12-12 结论 | 证据 / 仍缺什么 |
 | :---: | :--- | :--- | :--- |
-| 1 | 真实 Agent 适配器 | 部分实现 | Codex / Claude 适配器、协议解析、能力门禁与显式 `codex-cli` / `claude-code` 工厂已存在（`server/agents/adapterFactory.ts:26-52`）；real 默认 `none`，`auto` 仍是占位（`server/config.ts:108-112`）。仍缺真实 CLI 的完整产品旅程与原生续接实测，见 AC-29。 |
+| 1 | 真实 Agent 适配器 | 部分实现 | Codex / Claude 适配器、协议解析、能力门禁与显式 `codex-cli` / `claude-code` 工厂已存在（`server/agents/adapterFactory.ts:30-61`）；real 默认 `none`，`auto` 仍是占位（`server/config.ts:108-112`）。仍缺真实 CLI 的完整产品旅程与原生续接实测，见 AC-29。 |
 | 2 | Worktree 生命周期 | 已实现 | `server/worktree/worktreeService.ts`、`server/routes/worktreeRoutes.ts`；创建/复用/脏工作区与未合并提交 `40920`/清理/启动恢复均有测试（`server/test/worktree.test.ts:237` 起）。 |
 | 3 | Windows 进程树终止 / Job Object | 已实现 | `server/process/processManager.ts` 经 `tools/procguard` 建立 Job；Codex / Claude 的 `stop()` 走协议中断与 procguard 强杀兜底（`server/agents/codex/codexAdapter.ts:1481`、`server/agents/claude/claudeAdapter.ts:745`）；`server/test/process.test.ts:214` 起覆盖强杀与 0 残留。 |
 | 4 | 运行超时执行 | 部分实现 | `server/process/timeouts.ts` 提供 chat/coding/long 阈值与暂停扣除；`runService.ts:1106-1116` 已接 `RunTimeoutTracker`。缺按任务档位选择，当前固定 coding。 |
 | 5 | 预算用量的网关侧采集 | 部分实现 | 运行事件侧入账与 `runs` 汇总已实现（`server/services/usageService.ts`、`server/test/rb2a-usage-cost-parity.test.ts:115`）；网关 token 采集与真实价格表仍未接。 |
 | 6 | 发送消息 / 运行指令拦截 | 已实现 | `POST /api/v1/conversations/:id/messages` 已实现发送消息、运行中 steer 与无能力时下一轮降级（`server/services/conversationService.ts:864-938`），并调用预算门禁 `assertNotPaused('发送消息')`；独立 `/runs/:id/steer` 不是当前契约。 |
-| 7 | Goal threadStatus 自动转换 | 已实现 | `server/services/goalProjector.ts:13-56` 根据运行/审批/任务状态投影 running / pending_approval / idle，并写状态事件。 |
-| 8 | Run 暂停 / 恢复 / 待人工干预 / steer | MVP 不做（暂停/恢复已暂缓） | PRD `:108`、`:323`（FR-RUN-08）、`:533`、`:548`（S-06）明确暂停/继续不在 MVP，real 模式应隐藏；`PATCH /runs/:id/state` 不实现。中断运行续接是另一能力，已由 `POST /runs/:id/resume` 与 S-13 门禁实现（`server/test/be508b-resume.test.ts:973`）。用户终止使用 `POST /runs/:id/terminate`。 |
+| 7 | Goal threadStatus 自动转换 | 已实现 | `server/services/goalProjector.ts:12-57` 根据运行/审批/任务状态投影 running / pending_approval / idle，并写状态事件。 |
+| 8 | Run 暂停 / 恢复 / 待人工干预 / steer | 部分实现 | 暂停/继续属 **MVP 不做（暂停/恢复已暂缓）**：PRD `:108`、`:323`（FR-RUN-08）、`:533`、`:548`（S-06）明确其不在 MVP，real 模式应隐藏，`PATCH /runs/:id/state` 不实现。运行中 steer 见第 6 条；中断运行续接已由 `POST /runs/:id/resume` 与 S-13 门禁实现（`server/test/be508b-resume.test.ts:973`）。用户终止使用 `POST /runs/:id/terminate`。 |
 | 9 | 真实 AI 拆分 / 派发 | 真实未实现 | `server/orchestrator/splitPlanner.ts` 仍是规则判定，`ruleSource: 'rule'`，`usageMultiplier: null`（`server/test/splitPlanner.test.ts:40`）；没有 AI 拆分器。 |
 | 10 | 独立 Change 表 / `change.goal_id` | 已实现 | `changes` 表、快照与 `change.updated` 已落库；合并成功后任务、worktree、changes 状态已更新（`server/services/changeService.ts`、`server/test/be501b-snapshot.test.ts`、`server/test/be502-merge.test.ts`）。 |
 | 11 | 真实模型网关 / 登录态 | 部分实现 | GatewayManager、Magpie 校验、厂商同步与路由单测存在；生产仍以 `gateway: null` 注册（`server/app.ts:348`）。缺真实 Magpie 资源、生产启停与登录态探测。 |
@@ -650,7 +650,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - 重新批预算的办法：产品负责人在 `%LOCALAPPDATA%\nexus-p2b\call-budget.json` 手工写入新的 limit，必须使用无 BOM 的 UTF-8；带 BOM 会让 `JSON.parse` 失败。S1-tail 合入后 `%LOCALAPPDATA%\nexus-p2b\call-budget.json` 不存在，预算视为耗尽（预期行为）；代码不再读取 `%TEMP%\nexus-p2b\call-budget.json`，该文件暂时保留，由用户自行处理。
 - vr210、vr211 脚本也读新的预算路径，同样按 8/8 被拦（预期行为）。
 - ~~`server/process/errors.ts` 的 `processTreeKill=unverified` 字面量命名容易误导；预算 fail-closed 没有单测；`capabilities.json` 的 `generatedAt` 没更新。~~ 已在 S1-tail（`37e2ccb`）处理：`errors.ts` 注释按现场更正（能力门禁走 `CodexCapabilityGateError` / `42230`，不走 `ProcessTreeUnverifiedError`）；fail-closed 单测见 T1–T7；`generatedAt` 已更新。
-- `GET /api/v1/agents` 在 real 模式仍不存在，会落到统一 `40400`；现有路由只有 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:69-129`），没有智能体 CRUD。
+- `GET /api/v1/agents` 在 real 模式仍不存在，会落到统一 `40400`；现有路由只有 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:75-132`），没有智能体 CRUD。
 - ~~P2 在 `merge-s1` 默认驱动第一轮失败，失败点在强杀之后的 `assertAllDead`（PID 31720 被 CIM 查到，`isPidAlive` 判为已退出），和前两次强杀前的夹具抖动不是同一种失败；整轮重跑通过；建议补充残留进程的身份诊断信息，以便区分 PID 复用和真实残留。~~ 已在 S1-tail（`37e2ccb`）改为有界轮询（3s、每 200ms）并输出 `[CIM-DIAG]` 身份诊断，最终断言仍为 0 残留；合并验证 3 轮未复现。BE-P2ID（`e6555d1`）已经按 pid + createdAt 做身份判定，不再只打印诊断。
 - `ProcessTreeUnverifiedError` 类名不准确：21 处 `throw` 全部来自 procguard、Job 与启动失败，没有一处是能力门禁；以后单独改名。
 - `p2b-vr211-gateway.mjs` 第 330、909 行 `path.resolve(process.env.LOCALAPPDATA || '')`：`LOCALAPPDATA` 未设置时会解析成 cwd，ACL 快照会对错目录；连同 `p2b-lib.mjs:570` 的 Magpie 路径、`scripts/p2/gateway-verify.mjs:24`，合成一张单子统一处理。
