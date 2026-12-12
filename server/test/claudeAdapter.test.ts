@@ -14,6 +14,7 @@ import {
   type ClaudeUserInputMessage,
 } from '../agents/claude/claudeAdapter';
 import { RunEventValidator } from '../agents/runEventValidator';
+import { AdapterRegistry } from '../agents/registry';
 import { AgentAdapterError, type AgentEvent, type PermissionRequest } from '../agents/types';
 import { isPidAlive } from '../process/windowsProcess';
 import { removeTempDirWithRetry } from './helpers';
@@ -268,8 +269,16 @@ if (modeArg === 'replay-cli-fixture') {
   return scriptPath;
 }
 
-test('R1/能力声明：id=claude-code、读取 capabilities.json 与 detect 委托', async () => {
+test('R1/能力声明：id=claude-code、注入历史能力快照与 detect 委托', async () => {
+  const rawCapabilities = JSON.parse(
+    fs.readFileSync(path.join(ROOT, 'server', 'agents', 'capabilities.json'), 'utf8')
+  );
+  rawCapabilities['claude-code'].capabilities.processTreeKill = {
+    status: 'verified (caveat: historical pre-RA2)',
+    evidence: 'TEST#historical',
+  };
   const adapter = new ClaudeCodeAdapter({
+    registry: new AdapterRegistry({ rawCapabilities }),
     detectFn: async () => ({
       installed: true,
       executablePath: 'C:\\mock\\claude.exe',
