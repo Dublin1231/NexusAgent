@@ -1023,6 +1023,7 @@ export const RunsModule: React.FC = () => {
                                 }`}
                               >
                                 <div
+                                  data-testid={`run-step-toggle-${step.id}`}
                                   onClick={() => {
                                     if (canExpand) {
                                       const nextExpanded = !isExpanded;
@@ -1204,7 +1205,11 @@ export const RunsModule: React.FC = () => {
                                               onClick={() => setTerminalRun(selectedRun)}
                                               className="text-[12px] font-medium text-[var(--color-success)] hover:underline flex items-center gap-0.5 cursor-pointer shrink-0"
                                             >
-                                              <span>查看沙箱终端（演示/只读）</span>
+                                              <span>
+                                                {isRealDataMode
+                                                  ? '查看运行日志（只读）'
+                                                  : '查看沙箱终端（演示/只读）'}
+                                              </span>
                                               <ChevronRight className="w-3.5 h-3.5" />
                                             </button>
                                           </div>

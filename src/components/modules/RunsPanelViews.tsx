@@ -183,26 +183,26 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            data-testid="runs-panel-pause-btn"
-            disabled={isRealDataMode}
-            title={isRealDataMode ? '暂停 / 继续未接入' : undefined}
-            onClick={() => onTogglePause(run.id)}
-            className="h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            {isRunning ? (
-              <>
-                <Pause className="w-3 h-3" />
-                <span>{isRealDataMode ? '暂停 · 未接入' : '暂停'}</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-3 h-3" />
-                <span>{isRealDataMode ? '继续 · 未接入' : '继续'}</span>
-              </>
-            )}
-          </button>
+          {!isRealDataMode && (
+            <button
+              type="button"
+              data-testid="runs-panel-pause-btn"
+              onClick={() => onTogglePause(run.id)}
+              className="h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+            >
+              {isRunning ? (
+                <>
+                  <Pause className="w-3 h-3" />
+                  <span>暂停</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3 h-3" />
+                  <span>继续</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Segmented Switch: 概览 | 日志 | 工具调用 | 资源 */}
@@ -496,7 +496,7 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
         )}
       </div>
 
-      {/* Fixed Bottom Action Bar: 沙箱终端 (演示/只读) + ⋯ */}
+      {/* Fixed Bottom Action Bar: 运行日志 / 沙箱终端 + ⋯ */}
       <div
         ref={moreMenuRef}
         className="px-4 py-3 border-t border-[var(--color-border)] bg-[var(--color-panel)]/85 flex items-center gap-2 shrink-0 relative select-none"
@@ -804,23 +804,16 @@ export const RunsFilteredListTabView: React.FC<RunsFilteredListTabViewProps> = (
                   <span>打开详情</span>
                   <ArrowRight className="w-3 h-3" />
                 </button>
-                {(r.status === '运行中' || r.status === '等待中' || r.status === '待人工干预') && (
-                  <button
-                    type="button"
-                    disabled={isRealDataMode}
-                    title={isRealDataMode ? '暂停 / 继续未接入' : undefined}
-                    onClick={() => onTogglePause(r.id)}
-                    className="h-6.5 px-2.5 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[11.5px] font-medium text-[var(--color-text)] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                  >
-                    {isRealDataMode
-                      ? r.status === '运行中'
-                        ? '暂停 · 未接入'
-                        : '继续 · 未接入'
-                      : r.status === '运行中'
-                      ? '暂停'
-                      : '继续'}
-                  </button>
-                )}
+                {!isRealDataMode &&
+                  (r.status === '运行中' || r.status === '等待中' || r.status === '待人工干预') && (
+                    <button
+                      type="button"
+                      onClick={() => onTogglePause(r.id)}
+                      className="h-6.5 px-2.5 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[11.5px] font-medium text-[var(--color-text)] cursor-pointer"
+                    >
+                      {r.status === '运行中' ? '暂停' : '继续'}
+                    </button>
+                  )}
               </div>
             </div>
           ))
