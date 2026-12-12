@@ -603,6 +603,24 @@ test(
             commandText: approval.commandText ?? null,
             version: approval.version,
           });
+          if (approval.actionKind === 'delete') {
+            const worktree = await worktreeOf(taskId);
+            const fixturePath = path.join(worktree, FIXTURE_DELETE);
+            assert.equal(
+              fs.existsSync(fixturePath),
+              true,
+              `删除审批尚未决定时 ${FIXTURE_DELETE} 已不存在：${fixturePath}`
+            );
+            log({
+              kind: 'assertion',
+              step: '删除待审批窗口',
+              taskId,
+              runId,
+              approvalId: approval.id,
+              fixturePath,
+              existsBeforeDecision: true,
+            });
+          }
           const decided = await api(
             'POST',
             `/api/v1/approvals/${approval.id}/decision`,
@@ -764,6 +782,7 @@ test(
         }
       );
 
+      let writeMergeSucceeded = false;
       await t.test(
         '合并写文件任务',
         { skip: fake ? 'fake 不可构造真实 worktree 写文件与合并，仅真实模式覆盖' : false },
@@ -810,8 +829,12 @@ test(
             rawLength: mergedRaw.length,
             content: mergedContent,
           });
+          writeMergeSucceeded = true;
         }
       );
+      if (!fake && !writeMergeSucceeded) {
+        throw new Error('合并写文件任务失败，跳过合并存证等待并直接清理');
+      }
 
       const writeGoal = completed.writeGoal as GoalRef | undefined;
       const deleteGoal = completed.deleteGoal as GoalRef | undefined;
