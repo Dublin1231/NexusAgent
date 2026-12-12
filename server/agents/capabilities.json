@@ -55,7 +55,7 @@
         "note": "强杀进程后重拉 app-server 调用 thread/resume({threadId}) 成功恢复对话记忆；需持久化 threadId（及对应 cwd）。"
       },
       "worktreeCompatible": {
-        "status": "verified (elevated, ~/.codex)",
+        "status": "verified",
         "variants": {
           "elevated_user_home": {
             "status": "verified",
@@ -63,13 +63,13 @@
             "note": "用户全局 ~/.codex（[windows] sandbox = \"elevated\"）下，clean/strict 两套真实 git worktree 中通过 fileChange 写 a.txt 成功，平台在沙箱外快照提交成功（分支 nexus/p2b-codex）。"
           },
           "managed_unelevated": {
-            "status": "unverified",
-            "evidence": "REPORT#vr-210 / REPORT#vr-211",
-            "note": "托管 CODEX_HOME（%LOCALAPPDATA%）+ [windows] sandbox = \"unelevated\" 下尚未在真实 git worktree 中实测文件写入与平台提交。"
+            "status": "verified",
+            "evidence": "REPORT#vr-210-ra2",
+            "note": "RA-2 在托管 CODEX_HOME（%LOCALAPPDATA%）+ [windows] sandbox = unelevated 下经 gateway 认证完成真实 worktree 写入；写入走 commandExecution（审批通过，无提权字段），codex-cli 0.175.0；Agent 自身仍不能 git commit。"
           }
         },
         "evidence": "REPORT#vr-210",
-        "note": "clean/strict 两套真实 git worktree 实测均基于用户全局 ~/.codex（elevated）；托管目录 + unelevated 仍为 unverified。Agent 自身 git commit 仍不可用，提交必须由平台完成。"
+        "note": "elevated 与托管目录 + unelevated 两套真实 git worktree 均已验证；托管 unelevated 经 gateway 认证、commandExecution 写入，平台可完成快照提交；Agent 自身仍不能 git commit，提交必须由平台完成。"
       },
       "supportsNativeResume": true,
       "approvalCallbacksAreLiveOnly": true,
@@ -106,9 +106,9 @@
         "note": "stream_event.message_delta.usage 为增量，result.modelUsage 为权威累计（含 costUSD 与模型名）；assistant.message.usage 实测全 0，中断时 result.usage 漏计未完成步。"
       },
       "processTreeKill": {
-        "status": "verified (caveat: 子进程归属未经 Job 查询确认)",
-        "evidence": "REPORT#vr-212",
-        "note": "spawnClaudeCodeProcess 走 CREATE_SUSPENDED Job（p2b-job-host.ps1 Mode 1 -CtrlPort，mode=suspended-started，非 adopt）：56ms 关闭、residual 0、15 秒双口径均 0、无 .git/index.lock。当次实跑中 2 个 setInterval 进程 inTree=false 且未调 QueryInformationJobObject 做运行时查询；后续零调用 dry-run 与 Git Bash 夹具已由 QueryInformationJobObject(JobObjectBasicProcessIdList/ExtendedLimitInformation) 与 IsProcessInJob 证实 LimitFlags=0x2000（无 BREAKAWAY_OK/SILENT_BREAKAWAY_OK）且断链 cmd.exe/node.exe 仍在 Job 内。"
+        "status": "verified",
+        "evidence": "REPORT#vr-212 / REPORT#vr-212-ra2",
+        "note": "RA-2 产品宿主 product-procguard 实测：Job limitFlags 0x2000、memberCount 10，带标记的进程经运行时 Job 查询确认在 Job 内；Job 关闭后残留 0，15 秒复核与 .git/index.lock 均为 0。"
       },
       "loginDetection": {
         "status": "verified",

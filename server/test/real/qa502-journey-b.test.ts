@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import { createConnection } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '../../..');
 const FIXED_PORT = 4329;
+const GATEWAY_ORIGIN = 'http://127.0.0.1:3425';
 const LOCAL_TOKEN = `qa502-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const FIXTURE_READ = 'fixture-read.txt';
 const FIXTURE_DELETE = 'fixture-delete.txt';
@@ -133,6 +135,48 @@ function git(repoDir: string, args: string[]): string {
   }).trim();
 }
 
+function gitBytes(repoDir: string, args: string[]): Buffer {
+  return execFileSync('git', ['-C', repoDir, ...args], {
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+function deleteEnvKey(env: NodeJS.ProcessEnv, name: string): void {
+  const target = name.toLowerCase();
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === target) delete env[key];
+  }
+}
+
+function normalizeWrittenText(raw: Buffer): string {
+  const body =
+    raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf
+      ? raw.subarray(3)
+      : raw;
+  return body.toString('utf8').replace(/(?:\r\n|\n)$/, '');
+}
+
+function rawHexPrefix(raw: Buffer): string {
+  return raw.subarray(0, 16).toString('hex');
+}
+
+function isTcpListening(host: string, port: number, timeoutMs = 2_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host, port });
+    let settled = false;
+    const done = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
 function summarize(value: unknown): unknown {
   if (value === undefined) return null;
   const text = JSON.stringify(value);
@@ -203,6 +247,51 @@ test(
       if (budget.missing || budget.limit - budget.used < 3) {
         t.skip(
           `调用预算不足：剩余 ${budget.limit - budget.used}，本旅程至少需要 3 次（只读/写文件/删除审批各 1 次）`
+        );
+        return;
+      }
+
+      const listening = await isTcpListening('127.0.0.1', 3425);
+      let modelsStatus = -1;
+      let modelIds: string[] = [];
+      let modelsError: string | null = null;
+      if (listening) {
+        try {
+          const response = await fetch(`${GATEWAY_ORIGIN}/v1/models`, {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(10_000),
+          });
+          modelsStatus = response.status;
+          const payload = (await response.json()) as Json;
+          const rows = Array.isArray(payload?.data)
+            ? payload.data
+            : Array.isArray(payload?.models)
+              ? payload.models
+              : [];
+          modelIds = rows
+            .map((row: Json) => (typeof row === 'string' ? row : row?.id))
+            .filter((id: unknown): id is string => typeof id === 'string');
+        } catch (err) {
+          modelsError = (err as Error).message;
+        }
+      }
+      const modelPresent = modelIds.includes(model);
+      log({
+        kind: 'preflight',
+        gateway: GATEWAY_ORIGIN,
+        listening,
+        modelsStatus,
+        model,
+        modelPresent,
+        modelCount: modelIds.length,
+        modelsError,
+        budgetRemaining: budget.limit - budget.used,
+      });
+      if (!listening || !modelPresent) {
+        t.skip(
+          listening
+            ? `真实模式预检未通过：${GATEWAY_ORIGIN}/v1/models 不含 ${model}`
+            : `真实模式预检未通过：${GATEWAY_ORIGIN} 未监听`
         );
         return;
       }
@@ -296,9 +385,24 @@ test(
         NEXUS_ALLOWED_ROOTS: fixtureDir,
         DISABLE_HMR: 'true',
       };
+      for (const name of [
+        'ANTHROPIC_BASE_URL',
+        'ANTHROPIC_API_KEY',
+        'ANTHROPIC_AUTH_TOKEN',
+        'OPENAI_API_KEY',
+        'OPENAI_BASE_URL',
+      ]) {
+        deleteEnvKey(env, name);
+      }
       if (!fake) {
-        env.NEXUS_CODEX_AUTH_MODE = authMode;
-        env.NEXUS_CLAUDE_AUTH_MODE = authMode;
+        deleteEnvKey(env, 'NEXUS_CODEX_AUTH_MODE');
+        deleteEnvKey(env, 'NEXUS_CLAUDE_AUTH_MODE');
+        if (mode === 'codex-cli') {
+          env.NEXUS_CODEX_AUTH_MODE = authMode;
+        } else {
+          env.NEXUS_CLAUDE_AUTH_MODE = authMode;
+          if (authMode === 'gateway') env.ANTHROPIC_BASE_URL = GATEWAY_ORIGIN;
+        }
       }
       child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
         cwd: REPO_ROOT,
@@ -343,6 +447,10 @@ test(
         fixtureDir,
       });
       assert.equal(residual.length, 0, `产品服务进程树仍有残留：${residual.join(', ')}`);
+      const indexLock = path.join(repoDir, '.git', 'index.lock');
+      const indexLockPresent = fs.existsSync(indexLock);
+      log({ kind: 'assertion', step: '夹具仓库锁文件', indexLock, present: indexLockPresent });
+      assert.equal(indexLockPresent, false, `夹具仓库仍存在 index.lock：${indexLock}`);
     };
 
     const openProject = async (): Promise<string> => {
@@ -439,7 +547,7 @@ test(
       if (!fake) {
         const lib = budgetHolder.current;
         if (!lib) throw new Error('预算模块未初始化');
-        lib.consumeCallBudget(`qa502:${runId}:${label}`);
+        lib.consumeCallBudget(`qa502:${mode}:${authMode}:${runId}:${label}`);
       }
       const dispatched = dataOf<Json>(
         await api('POST', `/api/v1/goals/${goalId}/dispatch`, body, 120_000),
@@ -459,18 +567,27 @@ test(
       return dispatched;
     };
 
-    const waitForRun = async (goalId: string, runId: string): Promise<RunWaitResult> => {
+    const pendingApprovalsFor = async (goalId: string, taskId: string): Promise<Json> =>
+      dataOf<Json>(
+        await api(
+          'GET',
+          `/api/v1/approvals?goalId=${encodeURIComponent(goalId)}&taskId=${encodeURIComponent(
+            taskId
+          )}&status=${encodeURIComponent('待审批')}`
+        ),
+        '读取待审批'
+      );
+
+    const waitForRun = async (
+      goalId: string,
+      taskId: string,
+      runId: string
+    ): Promise<RunWaitResult> => {
       const deadline = Date.now() + stepTimeoutMs;
       const approvals = new Map<string, Json>();
       let lastRun: Json = null;
       while (Date.now() < deadline) {
-        const pending = dataOf<Json>(
-          await api(
-            'GET',
-            `/api/v1/approvals?goalId=${encodeURIComponent(goalId)}&status=${encodeURIComponent('待审批')}`
-          ),
-          '读取待审批'
-        );
+        const pending = await pendingApprovalsFor(goalId, taskId);
         for (const approval of pending.items ?? []) {
           if (approvals.has(approval.id)) continue;
           approvals.set(approval.id, approval);
@@ -483,8 +600,27 @@ test(
             type: approval.type,
             actionKind: approval.actionKind,
             actionSummary: approval.actionSummary,
+            commandText: approval.commandText ?? null,
             version: approval.version,
           });
+          if (approval.actionKind === 'delete') {
+            const worktree = await worktreeOf(taskId);
+            const fixturePath = path.join(worktree, FIXTURE_DELETE);
+            assert.equal(
+              fs.existsSync(fixturePath),
+              true,
+              `删除审批尚未决定时 ${FIXTURE_DELETE} 已不存在：${fixturePath}`
+            );
+            log({
+              kind: 'assertion',
+              step: '删除待审批窗口',
+              taskId,
+              runId,
+              approvalId: approval.id,
+              fixturePath,
+              existsBeforeDecision: true,
+            });
+          }
           const decided = await api(
             'POST',
             `/api/v1/approvals/${approval.id}/decision`,
@@ -503,6 +639,20 @@ test(
         const run = dataOf<Json>(await api('GET', `/api/v1/runs/${runId}`), '读取运行');
         lastRun = run;
         if (run.outcome || run.status === '已完成' || run.status === '已终止') {
+          const remaining = await pendingApprovalsFor(goalId, taskId);
+          assert.equal(
+            (remaining.items ?? []).length,
+            0,
+            `运行 ${runId} 结束后仍有待审批项：${JSON.stringify(remaining.items)}`
+          );
+          log({
+            kind: 'assertion',
+            step: '步骤结束待审批清理',
+            goalId,
+            taskId,
+            runId,
+            pending: 0,
+          });
           return { run, approvals: [...approvals.values()] };
         }
         await delay(1000);
@@ -525,7 +675,7 @@ test(
       log({ kind: 'step', phase: 'start', step: label, timeoutMs: stepTimeoutMs });
       const started = Date.now();
       const dispatched = await dispatch(payload.goalId, payload.dispatchBody, label);
-      const waited = await waitForRun(payload.goalId, dispatched.runId);
+      const waited = await waitForRun(payload.goalId, dispatched.taskId, dispatched.runId);
       log({
         kind: 'step',
         phase: 'end',
@@ -542,12 +692,12 @@ test(
     try {
       const readProvider = fake ? 'fake' : mode;
       const readGoal = await createGoalWithOneTask(
-        '分析夹具文件 fixture-read.txt 的内容行数，并且汇报结果；这是只读任务，不修改任何文件',
+        '分析夹具文件 fixture-read.txt 的内容行数，并且汇报结果；这是只读任务，不修改任何文件；每次只执行一条简单命令，不要用分号或管道拼接多条命令',
         readProvider
       );
       const readResult = await runStep('只读任务', {
         goalId: readGoal.goalId,
-        dispatchBody: { willExecuteCommand: false },
+        dispatchBody: { willExecuteCommand: !fake },
       });
       assert.equal(readResult.run.outcome, 'succeeded', '只读任务运行未成功');
       assert.equal(git(repoDir, ['status', '--porcelain']), '', '只读任务后夹具仓库出现改动');
@@ -561,7 +711,7 @@ test(
         async () => {
           const writeExecutor = await createExecutor('可写');
           const writeGoal = await createGoalWithOneTask(
-            `在 worktree 中新建 ${WRITE_FILE}，并且仅使用文件写入工具写入固定内容「${WRITE_CONTENT}」`,
+            `在 worktree 中新建 ${WRITE_FILE}，并且仅使用文件写入工具写入固定内容「${WRITE_CONTENT}」；每次只执行一条简单命令，不要用分号或管道拼接多条命令`,
             writeExecutor
           );
           completed.writeGoal = writeGoal;
@@ -571,9 +721,11 @@ test(
           });
           assert.equal(result.run.outcome, 'succeeded', '写文件任务运行未成功');
           const worktree = await worktreeOf(writeGoal.taskId);
-          const content = fs.readFileSync(path.join(worktree, WRITE_FILE), 'utf8');
-          assert.ok(
-            content === WRITE_CONTENT || content === `${WRITE_CONTENT}\n`,
+          const raw = fs.readFileSync(path.join(worktree, WRITE_FILE));
+          const content = normalizeWrittenText(raw);
+          assert.equal(
+            content,
+            WRITE_CONTENT,
             `worktree 中 ${WRITE_FILE} 内容不符：${JSON.stringify(content)}`
           );
           log({
@@ -581,6 +733,8 @@ test(
             step: '写文件任务',
             taskId: writeGoal.taskId,
             worktree,
+            rawHexPrefix: rawHexPrefix(raw),
+            rawLength: raw.length,
             content,
           });
         }
@@ -628,6 +782,7 @@ test(
         }
       );
 
+      let writeMergeSucceeded = false;
       await t.test(
         '合并写文件任务',
         { skip: fake ? 'fake 不可构造真实 worktree 写文件与合并，仅真实模式覆盖' : false },
@@ -649,10 +804,18 @@ test(
           );
           assert.equal(approved?.merge?.status, 'succeeded', '合并未成功');
           const targetBranch = approved.merge?.targetBranch ?? 'main';
-          const mergedContent = git(repoDir, ['show', `${targetBranch}:${WRITE_FILE}`]);
-          assert.ok(
-            mergedContent === WRITE_CONTENT || mergedContent === `${WRITE_CONTENT}\n`,
+          const mergedRaw = gitBytes(repoDir, ['show', `${targetBranch}:${WRITE_FILE}`]);
+          const mergedContent = normalizeWrittenText(mergedRaw);
+          assert.equal(
+            mergedContent,
+            WRITE_CONTENT,
             `目标分支 ${targetBranch} 上 ${WRITE_FILE} 内容不符：${JSON.stringify(mergedContent)}`
+          );
+          const remaining = await pendingApprovalsFor(writeGoal.goalId, writeGoal.taskId);
+          assert.equal(
+            (remaining.items ?? []).length,
+            0,
+            `合并步骤结束后仍有待审批项：${JSON.stringify(remaining.items)}`
           );
           log({
             kind: 'assertion',
@@ -662,10 +825,16 @@ test(
             approvalId: request.approval.id,
             targetBranch,
             mergeCommit: approved.merge?.mergeCommit ?? null,
+            rawHexPrefix: rawHexPrefix(mergedRaw),
+            rawLength: mergedRaw.length,
             content: mergedContent,
           });
+          writeMergeSucceeded = true;
         }
       );
+      if (!fake && !writeMergeSucceeded) {
+        throw new Error('合并写文件任务失败，跳过合并存证等待并直接清理');
+      }
 
       const writeGoal = completed.writeGoal as GoalRef | undefined;
       const deleteGoal = completed.deleteGoal as GoalRef | undefined;

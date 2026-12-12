@@ -221,6 +221,32 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 - 验证结论：`9870229`（STATUS=CLEAN）在 better-sqlite3 与 node:sqlite 两种驱动下均为 tests 755 / pass 748 / fail 0 / skipped 7（`m1-6-merge-verify.log:837-845`、`m1-6-merge-verify-nodesqlite-r2.log:843-851`）；build `EXIT=0`（`m1-6-merge-build.log:32`）；e2e 20 passed / 1 skipped（`m1-6-merge-e2e.log:56-59`）。
 - 本收口提交：见 `git log`。
 
+**RA 批次收口（2026-12-12）**
+
+- RA-0：已完成（2026-12-12；无代码提交，基线 `32ae692`）：完成版本、托管 home、登录态与预算核查，并按批准重建 `%LOCALAPPDATA%\nexus-p2b\call-budget.json`。
+- RA-1A：已完成（实现 `50a6880`，合并 `f0ff858`）：增加显式 `gateway|cli` 认证模式。
+- RA-1B：已完成（实现 `ea6c934`，合并 `340cf3a`）：增加 VR-210 托管 `CODEX_HOME` + `unelevated` 变体。
+- RA-1C：已完成（实现 `90e524c`，合并 `29792f4`）：增加 VR-212 Claude Job 成员与 flags 断言。
+- RA-1D：已完成（`674fce9`，合并 `0424d87`）：增加 QA-502 旅程 B 产品 HTTP 驱动。
+- RA-2：已完成（修复 `195c261`，证据 `921ced9`）：VR-210 managed-unelevated gateway 与 VR-212 Claude product-procguard 实测通过。
+- RA-3：已完成（`8d785d4`、`18f2a7a`、`a43836b`、`52ceabb`、`a211c78`）：记录能力证据、加固 QA-502 驱动并走产品审批流。
+- RA-4a：已完成（`3d6c557`）：Codex `commandExecution` APPROVAL 接入产品审批流。
+- RA-4b：已执行，未形成提交：真实 Codex 旅程首轮暴露任务仍停在「待开始」、merge-request 返回 409；问题由 RA-4c 修复。
+- RA-4c：部分完成（`1a81e1a`、`0ab472b`）：修复 run.started 时任务推进，并补删除待审批窗口断言；Codex 旅程 B 4/4 通过，Claude 仍因 PowerShell 命令提取失败。
+- RA-4d：已完成（`8c3a6af`）：Claude PowerShell `input.command` 进入策略与审批；Claude 旅程 B 重跑 4/4 通过。
+
+**RA 遗留与待决**
+
+- approvals 表和 `ApprovalDto` 没有 `ruleId`；PolicyEngine 已产出规则 ID，但审批链路未持久化或暴露。
+- 运行成功且有变更后，平台仍不会自动生成合并审批（`docs/ARCHITECTURE.md:315`）；当前需显式调用 `POST /tasks/:id/merge-request`。
+- 任务在 run.started 时提升为「进行中」并 `version + 1`；前端若携带旧 version 提交会收到 409，需要先刷新。
+- Claude PowerShell 的 `item.started.detail.input` 仍为空对象；真实命令在 `can_use_tool.input.command`，策略与审批侧已提取，但事件展示尚未补齐。
+- Claude `cli` 模式预检会误报 `loggedIn=true`；真实 SDK/headless 会话返回 `Not logged in`。
+- CLI 版本漂移：`server/agents/capabilities.json` 的 Codex/Claude 版本未随本机 `codex-cli 0.175.0`、Claude CLI 2.1.337 更新；本单不改 `capabilities.json`。
+- `POST /api/v1/runs` 直接调用 `runs.start`，绕过 `Dispatcher.precheckGoal`，缺少目标级派发前置校验。
+- 产品运行链路未扣预算；`runService.start` 仅执行 `budget.assertNotPaused`，本单不扩展预算记费。
+- Claude Agent SDK（专有许可）是否允许进入根依赖仍沿用「需要你决定的事」第 5 条；BE-315 的排期取决于该决定。
+
 ---
 
 ## P5b 端到端验收｜C + Y｜M
@@ -228,7 +254,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 | ID | 任务 | 验收 |
 |---|---|---|
 | QA-501 | Playwright（fake adapter）覆盖旅程 A/B/C/D/E；AC-01～AC-28 每条映射到用例 ID（见附录） | 全绿 |
-| QA-502 | 真实 Agent 冒烟脚本 `test:real-agents`：Codex 和 Claude 各跑一遍旅程 B（只读任务 + 写文件任务 + 触发删除审批 + 合并 + 存证核验） | Y 在本机执行，输出贴进 `BACKEND_STATUS.md` |
+| QA-502 | 真实 Agent 冒烟脚本 `test:real-agents`：Codex 和 Claude 各跑一遍旅程 B（只读任务 + 写文件任务 + 触发删除审批 + 合并 + 存证核验） | a 段已完成（gateway，2026-12-12）：Codex 与 Claude 各跑真实五步；Codex 4/4，证据 `C:/Users/35647/AppData/Local/nexus-p2b/qa502/2026-12-12T08-36-54-923Z-005fdb`；Claude 4/4，证据 `C:/Users/35647/AppData/Local/nexus-p2b/qa502/2026-12-12T09-04-48-126Z-977fef`；预算 seq 17-19 / 23-25。b 段未验证（cli）：Claude cli 预检误报已登录；Codex cli 需要用户亲手登录 cli-shared。 |
 | QA-503 | 故障演练：运行中杀后端进程 → 重启恢复；断网 10 秒 → SSE 续传（AC-26）；预算 ¥1 → 软停 | 全部符合 PRD 旅程 E |
 | QA-504 | 安全扫描：日志/响应里的 Key；只监听回环；Origin 伪造请求被拒 | 0 问题 |
 | QA-505 | 你亲手跑一遍（总纲 1.6） | 签字确认 MVP |

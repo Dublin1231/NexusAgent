@@ -1,3 +1,5 @@
+import type { ApprovalActionKind, PolicyLevel } from '../orchestrator/policyRules';
+
 /**
  * 与 docs/ARCHITECTURE.md §5.1、§5.2 一致的适配器抽象（Adapter + Session）与平台归一化事件契约。
  * 接口需同时承载 Codex（app-server / exec-json）与 Claude（Agent SDK / stream-json）两种形态，
@@ -195,6 +197,17 @@ export interface PermissionRequest {
   command?: string;
   paths?: string[];
   urls?: string[];
+  /**
+   * 适配器侧的策略结论。runService 以此为准，并与其本地重算结果取更严的一方；
+   * 未携带时由 runService 自行调用 evaluatePolicy。
+   */
+  policy?: {
+    decision: PolicyLevel;
+    ruleId: string;
+    reason: string;
+    actionKind?: ApprovalActionKind;
+    autoApproved?: boolean;
+  };
   raw: unknown;
 }
 

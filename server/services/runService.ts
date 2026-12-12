@@ -18,6 +18,7 @@ import { newId, nowIso } from '../ids';
 import { createRunEventSink, type ProjectedRunUsage } from '../orchestrator/runEventSink';
 import { buildPrompt } from '../orchestrator/promptBuilder';
 import { evaluatePolicy, type PolicyAction, type PolicyDecision } from '../orchestrator/policyEngine';
+import { POLICY_LEVEL_SEVERITY } from '../orchestrator/policyRules';
 import { resolveExecutor } from '../orchestrator/executorResolver';
 import { ProcessTreeUnverifiedError } from '../process/errors';
 import { RunTimeoutTracker, type RunTimeoutOptions, type TimeoutClass } from '../process/timeouts';
@@ -51,6 +52,11 @@ const FILE_CHANGE_TOOLS = new Set([
 ]);
 
 type ApprovalType = '敏感发布' | '批量删除' | '外部通知' | '高危脚本';
+
+type EffectivePolicy = Pick<
+  PolicyDecision,
+  'decision' | 'ruleId' | 'reason' | 'actionKind' | 'autoApproved'
+>;
 
 interface PendingApproval {
   runId: string;
@@ -89,6 +95,25 @@ function approvalTypeFor(actionKind: PolicyDecision['actionKind']): ApprovalType
   if (actionKind === 'delete') return '批量删除';
   if (actionKind === 'network_write') return '外部通知';
   return '高危脚本';
+}
+
+/** 适配器带来的策略结论优先；同时本地重算，二者取更严的一方。 */
+function resolveEffectivePolicy(
+  carried: PermissionRequest['policy'],
+  evaluated: PolicyDecision | null
+): EffectivePolicy | null {
+  if (!carried) return evaluated;
+  const fromRequest: EffectivePolicy = {
+    decision: carried.decision,
+    ruleId: carried.ruleId,
+    reason: carried.reason,
+    actionKind: carried.actionKind ?? 'command',
+    autoApproved: carried.autoApproved ?? false,
+  };
+  if (!evaluated) return fromRequest;
+  return POLICY_LEVEL_SEVERITY[fromRequest.decision] >= POLICY_LEVEL_SEVERITY[evaluated.decision]
+    ? fromRequest
+    : evaluated;
 }
 
 function actionSummaryFor(req: PermissionRequest): string {
@@ -347,7 +372,7 @@ export function createRunService(deps: {
     run: any;
     callId: string;
     req: PermissionRequest;
-    policy: PolicyDecision | null;
+    policy: EffectivePolicy | null;
     actionKind: PolicyDecision['actionKind'];
     adapterId: string;
     projectName: string;
@@ -551,7 +576,8 @@ export function createRunService(deps: {
     fields: Record<string, unknown>,
     eventType: string,
     payload: Record<string, unknown> = {},
-    actor: Actor = SYSTEM
+    actor: Actor = SYSTEM,
+    inTransaction?: () => void
   ) {
     db.transaction(() => {
       const sets = Object.keys(fields).map((k) => `${k} = ?`);
@@ -567,6 +593,7 @@ export function createRunService(deps: {
         actorId: actor.id,
         payload,
       });
+      inTransaction?.();
       const goalId = goalIdForRun(id);
       if (goalId) projectGoal(db, goalId);
     });
@@ -840,7 +867,7 @@ export function createRunService(deps: {
         hooks: {
           onPermissionRequest: async (req): Promise<PermissionDecision> => {
             const action = toPolicyAction(req, workdir);
-            const policy = action
+            const evaluatedPolicy = action
               ? evaluatePolicy(action, {
                   approvalMode,
                   worktreeRoot: workdir,
@@ -848,6 +875,7 @@ export function createRunService(deps: {
                   platform: process.platform,
                 })
               : null;
+            const policy = resolveEffectivePolicy(req.policy, evaluatedPolicy);
 
             if (policy?.decision === 'ALLOW') {
               projectStep(runId, {
@@ -1013,7 +1041,27 @@ export function createRunService(deps: {
             worktree_id: worktreeId,
           },
           'run.started',
-          { adapterId: adapter.id, branch: worktreeBranch }
+          { adapterId: adapter.id, branch: worktreeBranch },
+          SYSTEM,
+          () => {
+            const startedAt = nowIso();
+            const startedRun = getRow(runId);
+            const promoted = db
+              .prepare(
+                `UPDATE tasks
+                 SET status = '进行中', started_at = COALESCE(started_at, ?), version = version + 1, updated_at = ?
+                 WHERE id = ? AND status = '待开始'`
+              )
+              .run(startedAt, startedAt, startedRun.task_id);
+            if (Number(promoted.changes) !== 1) return;
+            appendStateEvent(db, 'task_state_events', {
+              aggregateId: startedRun.task_id,
+              eventType: 'task.status_changed',
+              actorType: SYSTEM.type,
+              actorId: SYSTEM.id,
+              payload: { from: '待开始', to: '进行中', action: 'run_started', runId },
+            });
+          }
         );
       }
       sessionEstablished = true;

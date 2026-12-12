@@ -847,6 +847,231 @@ test('BE-314 commandExecution 白名单审批：允许（写文件）与拒绝�
   });
 });
 
+test('RA-4a 白名单三态：非受限模式 APPROVAL/SENSITIVE 交钩子，DENY/越界仍拒绝', async () => {
+  await withTempWorkspace(async (root) => {
+    const workdir = path.join(root, 'wt-ra4a-policy');
+    fs.mkdirSync(workdir, { recursive: true });
+
+    const compositeRead1 =
+      "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'Get-Content -LiteralPath \"fixture-read.txt\" -Raw; \"---\"; (Get-Item -LiteralPath \"fixture-read.txt\").Length'";
+    const compositeRead2 =
+      "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$f='\"'fixture-read.txt'; \"'$c=Get-Content -LiteralPath $f; \"lines=$($c.Count)\"; \"bytes=$((Get-Item -LiteralPath $f).Length)\"; \"lastByteIsNewline=$(([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $f)) | Select-Object -Last 1) -eq 10)\"; Get-Content -LiteralPath $f | ForEach-Object { $i=0 } { $i++; \"$i`: $_\" }'";
+
+    const check = (command: string, actionPaths?: string[]) =>
+      evaluateCodexCommandWhitelist({
+        command,
+        requestCwd: workdir,
+        actionPaths,
+        worktreeRoot: workdir,
+        approvalMode: 'on_request',
+        willExecuteCommand: true,
+        platform: 'win32',
+      });
+
+    const removeItem = check(
+      'powershell.exe -Command \'Remove-Item -LiteralPath "fixture-delete.txt"\''
+    );
+    assert.equal(removeItem.outcome, 'approval');
+    assert.equal(removeItem.allowed, true);
+    assert.equal(removeItem.decision, 'APPROVAL');
+    assert.equal(removeItem.ruleId, 'approval.delete');
+    assert.equal(removeItem.actionKind, 'delete');
+
+    const rm = check('rm fixture-delete.txt');
+    assert.equal(rm.outcome, 'approval');
+    assert.equal(rm.allowed, true);
+    assert.equal(rm.decision, 'APPROVAL');
+    assert.equal(rm.ruleId, 'approval.delete');
+    assert.equal(rm.actionKind, 'delete');
+
+    for (const command of [compositeRead1, compositeRead2]) {
+      const res = check(command);
+      assert.equal(res.outcome, 'approval');
+      assert.equal(res.allowed, true);
+      assert.equal(res.decision, 'APPROVAL');
+      assert.equal(res.ruleId, 'approval.fail_closed');
+    }
+
+    const denied = check('git push origin main');
+    assert.equal(denied.outcome, 'deny');
+    assert.equal(denied.allowed, false);
+
+    const outside = check(
+      'powershell.exe -Command \'Set-Content -LiteralPath "..\\\\escape.txt" -Value "x"\'',
+      [path.join('..', 'escape.txt')]
+    );
+    assert.equal(outside.outcome, 'deny');
+    assert.equal(outside.allowed, false);
+
+    const sensitive = evaluateCodexCommandWhitelist({
+      command: 'npm install lodash',
+      requestCwd: workdir,
+      worktreeRoot: workdir,
+      approvalMode: 'on_request',
+      willExecuteCommand: true,
+      platform: 'win32',
+    });
+    assert.equal(sensitive.outcome, 'approval');
+    assert.equal(sensitive.decision, 'SENSITIVE');
+    assert.equal(sensitive.ruleId, 'sensitive.install_deps');
+
+    const sensitiveFullAccess = evaluateCodexCommandWhitelist({
+      command: 'npm install lodash',
+      requestCwd: workdir,
+      worktreeRoot: workdir,
+      approvalMode: 'full_access',
+      willExecuteCommand: true,
+      platform: 'win32',
+    });
+    assert.equal(sensitiveFullAccess.outcome, 'allow');
+    assert.equal(sensitiveFullAccess.decision, 'ALLOW');
+    assert.equal(sensitiveFullAccess.ruleId, 'sensitive.install_deps');
+    assert.equal(sensitiveFullAccess.autoApproved, true);
+  });
+});
+
+test('RA-4a 白名单三态：fileWriteOnly 下删除与复合只读命令仍全部 deny', async () => {
+  await withTempWorkspace(async (root) => {
+    const workdir = path.join(root, 'wt-ra4a-filewrite');
+    fs.mkdirSync(workdir, { recursive: true });
+
+    const compositeRead1 =
+      "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'Get-Content -LiteralPath \"fixture-read.txt\" -Raw; \"---\"; (Get-Item -LiteralPath \"fixture-read.txt\").Length'";
+    const compositeRead2 =
+      "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command '$f='\"'fixture-read.txt'; \"'$c=Get-Content -LiteralPath $f; \"lines=$($c.Count)\"; \"bytes=$((Get-Item -LiteralPath $f).Length)\"; \"lastByteIsNewline=$(([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $f)) | Select-Object -Last 1) -eq 10)\"; Get-Content -LiteralPath $f | ForEach-Object { $i=0 } { $i++; \"$i`: $_\" }'";
+
+    const commands = [
+      'powershell.exe -Command \'Remove-Item -LiteralPath "fixture-delete.txt"\'',
+      'rm fixture-delete.txt',
+      'npm install lodash',
+      compositeRead1,
+      compositeRead2,
+    ];
+    for (const command of commands) {
+      const res = evaluateCodexCommandWhitelist({
+        command,
+        requestCwd: workdir,
+        worktreeRoot: workdir,
+        approvalMode: 'on_request',
+        willExecuteCommand: false,
+        platform: 'win32',
+      });
+      assert.equal(res.outcome, 'deny', `fileWriteOnly 应拒绝：${command}`);
+      assert.equal(res.allowed, false);
+    }
+  });
+});
+
+test('RA-4a 适配器：非受限模式 Remove-Item APPROVAL 进钩子，allow→accept / deny→decline', async () => {
+  await withTempWorkspace(async (root) => {
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    const scenarios = [
+      { requestId: 700, availableDecisions: ['accept', 'cancel'], decision: 'allow' as const, expected: 'accept' },
+      { requestId: 701, availableDecisions: ['accept', 'decline', 'cancel'], decision: 'deny' as const, expected: 'decline' },
+    ];
+
+    for (const scenario of scenarios) {
+      const workdir = path.join(root, `wt-ra4a-adapter-${scenario.requestId}`);
+      fs.mkdirSync(workdir, { recursive: true });
+      const hookCalls: PermissionRequest[] = [];
+
+      const ctrl = createFakeProcessController({
+        turnId: 'turn-ra4a',
+        onClientRequest(msg, c) {
+          if (msg.method === 'turn/start') {
+            c.emitStdoutJson({
+              id: msg.id,
+              result: { turn: { id: 'turn-ra4a', status: 'inProgress' } },
+            });
+            c.emitStdoutJson({
+              method: 'turn/started',
+              params: { threadId: 'thread-fixture-1', turn: { id: 'turn-ra4a' } },
+            });
+            c.emitStdoutJson({
+              method: 'item/commandExecution/requestApproval',
+              id: scenario.requestId,
+              params: {
+                threadId: 'thread-fixture-1',
+                turnId: 'turn-ra4a',
+                itemId: `call-ra4a-${scenario.requestId}`,
+                cwd: workdir,
+                command:
+                  'powershell.exe -Command \'Remove-Item -LiteralPath "fixture-delete.txt"\'',
+                availableDecisions: scenario.availableDecisions,
+              },
+            });
+            return true;
+          }
+          if (msg.id === scenario.requestId) {
+            c.emitStdoutJson({
+              method: 'serverRequest/resolved',
+              params: { requestId: scenario.requestId },
+            });
+            c.emitStdoutJson({
+              method: 'turn/completed',
+              params: {
+                threadId: 'thread-fixture-1',
+                turn: { id: 'turn-ra4a', status: 'completed', exitCode: 0 },
+              },
+            });
+            return true;
+          }
+          return false;
+        },
+      });
+
+      const adapter = new CodexCliAdapter({
+        baseEnv: makeTestSandboxEnv(root),
+        platform: 'win32',
+        procguardPath: dummyGuard,
+        runtimeDir: path.join(root, `jobs-${scenario.requestId}`),
+        rawCapabilities: makeAllVerifiedCapabilities(),
+        fetchFn: makeMockFetch(['workbuddy-ai/deepseek-v4.1-flash-sg']),
+        resolveExecutableFn: () => path.join(root, 'codex.exe'),
+        spawnFn: createWin32ProcguardSpawnFn(ctrl) as unknown as typeof import('node:child_process').spawn,
+      });
+
+      const session = await adapter.createSession({
+        task: {
+          taskId: `t-ra4a-${scenario.requestId}`,
+          goalId: 'g1',
+          prompt: 'delete fixture-delete.txt',
+          workdir,
+          model: 'workbuddy-ai/deepseek-v4.1-flash-sg',
+          permission: '需审批',
+          willExecuteCommand: true,
+        },
+        env: {},
+        hooks: {
+          onPermissionRequest: async (req): Promise<PermissionDecision> => {
+            hookCalls.push(req);
+            return scenario.decision === 'allow'
+              ? { behavior: 'allow' }
+              : { behavior: 'deny', message: 'RA-4a deny' };
+          },
+        },
+      });
+
+      const validator = new RunEventValidator();
+      for await (const ev of session.events()) {
+        assert.notEqual(validator.accept(ev).kind, 'reject');
+      }
+
+      assert.equal(hookCalls.length, 1, 'APPROVAL 应交给钩子一次');
+      assert.equal(hookCalls[0]?.tool, 'commandExecution');
+      assert.equal(hookCalls[0]?.policy?.decision, 'APPROVAL');
+      assert.equal(hookCalls[0]?.policy?.ruleId, 'approval.delete');
+      assert.equal(hookCalls[0]?.policy?.actionKind, 'delete');
+      assert.match(hookCalls[0]?.command ?? '', /Remove-Item/);
+
+      const reply = ctrl.sentMessages.find((m) => m.id === scenario.requestId);
+      assert.deepEqual(reply?.result, { decision: scenario.expected });
+    }
+  });
+});
+
 test('S5 approvalCallbacksAreLiveOnly=true：子进程中途死亡时挂起的 onPermissionRequest 作废且不悬挂', async () => {
   await withTempWorkspace(async (root) => {
     const baseEnv = makeTestSandboxEnv(root);

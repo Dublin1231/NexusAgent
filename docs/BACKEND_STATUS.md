@@ -729,3 +729,13 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | BE-506 | 506a ✅ 已完成：任务列表过滤（`q`、`executorId`/`ownerId`、`goalId`）、`GET /tasks/:id/commits`、`/deliverables`、worktree 字段、受限 `PATCH /tasks/:id/state`；506b 待办：关闭旧的 `PATCH /tasks/:id/status` 用户面、retry 重新派发、工作运行取消要真正终止、commits 按 `base_commit` 截断、deliverables 分页和归档口径 |
 | BE-508 | 508b ✅ 已完成：`POST /runs/:id/resume`、S-13 门禁（real 注入 `assertRunResumeAllowed`，demo 和未注入时 fail-closed）、`42230` 正反测试、先排队取得槽位再建会话、`run_steps` 承载审批请求和结果以及错误步骤；508c 待办：真实 Codex thread / Claude session 原生续接实测（需要真实 CLI 调用；P2b 预算已用完，需产品负责人重新批预算） |
 | 验证 | M1-4 全量验证已通过：`m1-4-merge-verify.log`、`m1-4-merge-verify-nodesqlite.log`、`m1-4-merge-e2e.log`；本单只改文档，只检查 `git diff --check`、UTF-8 无 BOM 与 LF 换行，不重跑 npm / 测试 |
+
+---
+
+## 十九、2026-12-12 RA-4c / RA-4d 后端同步
+
+| 项 | 结果 |
+| :--- | :--- |
+| runService 任务推进 | `1a81e1a` 在 run.started 时把任务从「待开始」推进为「进行中」，设置 `started_at`、`version + 1` 并写 `task.status_changed`；任务已在进行中时不重复推进，start_failed 时保持「待开始」。tests 覆盖 run、resume 与启动失败三类路径。 |
+| Claude PowerShell 提取 | `8c3a6af` 将 `PowerShell` / `powershell` / `pwsh` 与 `Bash` 同归为命令工具，从 `input.command` 生成策略输入与审批 actionKind；缺失或非字符串 command 继续 fail-closed。`ra4d-claude-powershell.test.ts` 覆盖真实请求映射、删除审批、Bash/PowerShell 同语义对照与拒绝路径。 |
+| 验证 | `ra-4c-test-default.log`、`ra-4c-test-nodesqlite.log`、`ra-4d-test-default.log`、`ra-4d-test-nodesqlite.log` 均 `EXIT=0`；Claude 旅程 B 重跑 4/4 通过。 |

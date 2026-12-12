@@ -34,6 +34,20 @@ function makeCapEntry(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function historicalCapabilityRegistry() {
+  const raw = JSON.parse(fs.readFileSync(DEFAULT_CAPABILITIES_PATH, 'utf8'));
+  raw['codex-cli'].capabilities.worktreeCompatible.status = 'verified (elevated, ~/.codex)';
+  raw['codex-cli'].capabilities.worktreeCompatible.variants.managed_unelevated = {
+    status: 'unverified',
+    evidence: 'TEST#historical',
+  };
+  raw['claude-code'].capabilities.processTreeKill = {
+    status: 'verified (caveat: historical pre-RA2)',
+    evidence: 'TEST#historical',
+  };
+  return createAdapterRegistry({ rawCapabilities: raw });
+}
+
 test('capabilities.json：codex-cli 与 claude-code 的三个新字段类型正确且取值合法', () => {
   const raw = JSON.parse(fs.readFileSync(DEFAULT_CAPABILITIES_PATH, 'utf8'));
 
@@ -60,8 +74,8 @@ test('capabilities.json：codex-cli 与 claude-code 的三个新字段类型正�
   assert.equal(realResumeChecker('claude-code'), true);
 });
 
-test('AdapterRegistry：按 adapterId 查 capabilities / capabilityStatus 与真实 capabilities.json 门禁口径一致', () => {
-  const registry = createAdapterRegistry();
+test('AdapterRegistry：按 adapterId 查 capabilities / capabilityStatus 与注入的历史能力快照门禁口径一致', () => {
+  const registry = historicalCapabilityRegistry();
   assert.deepEqual(registry.listAdapterIds().sort(), ['claude-code', 'codex-cli']);
 
   const claudeCaps = registry.getCapabilities('claude-code');

@@ -732,3 +732,49 @@ node scripts/p2/p2b-vr212-procguard.mjs --agent codex
 | TRAE | `trae / trae-cli` | 未安装 | - | 未在 PATH 中找到 | 未验证 |
 | Kiro | `kiro-cli / kiro` | 未安装 | - | 未在 PATH 中找到 | 未验证 |
 | OpenCode | `opencode` | 未安装 | - | 未在 PATH 中找到 | 未验证 |
+
+---
+
+## RA-2 实测（2026-12-12）
+
+<a id="vr-210-ra2"></a>
+### VR-210 RA-2：托管 `CODEX_HOME` + `unelevated` 真实 worktree
+
+- **变体**：`managed_unelevated`。
+- **认证模式**：`gateway`；托管 home 为 `C:\Users\<REDACTED>\AppData\Local\NexusAgent\codex-home\vr210-gateway`（`%LOCALAPPDATA%` 下，已脱敏）。
+- **CLI 版本**：`codex-cli 0.175.0`（fixture 的 `initialize.result.userAgent` 与 `thread.cliVersion`）。
+- **沙箱**：`thread/start` 返回 `threadSandbox=workspaceWrite`，`windowsSandbox=unelevated`，`excludeTmpdirEnvVar=true`。
+- **写入方式**：Agent 经 `commandExecution` 执行 `Set-Content` 写入；两次命令审批均为 `accept`，无 elevated/提权字段，也没有 `fileChange` 写入。
+- **文件结果**：`a.txt` 原始字节以 `EF BB BF` 开头，内容为 UTF-8 BOM + `hello`。
+- **平台提交**：平台在 Agent 结束后快照提交成功，提交 `ae85d3b5cd76de8256b96a59516a47d0253daf56`，分支 `nexus/p2b-codex`；Agent 自身仍未执行 git 命令。
+- **证据**：`server/agents/codex/fixtures/p2b-vr210-codex-managed-unelevated-gateway.jsonl`。
+
+<a id="vr-212-ra2"></a>
+### VR-212 RA-2：Claude Code 产品宿主 `product-procguard`
+
+- **宿主模式**：`product-procguard`。
+- **认证模式**：`gateway`。`cli` 预检曾返回 `loggedIn=true`，但真实 SDK/headless 会话返回 `Not logged in`；诊断见 `H:/NexusAgent-wt/_logs/ra-3-claude-cli-diag.log`。三个 Anthropic 环境变量在预检与运行两侧均被清除，不是单边清理不一致。
+- **实际可执行文件与版本**：`scripts/p2/claude-sdk-lab/node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe`，版本 `2.1.332`。依据是脚本导入的 `@anthropic-ai/claude-agent-sdk@0.3.332` 包声明 `claudeCodeVersion=2.1.332`，且 fixture 的 `system_init.claude_code_version=2.1.332`。
+- **Job 结果**：`limitFlags=0x2000`，`memberCount=10`；5 个带标记进程（`claude.exe`、`conhost.exe`、两个 `bash.exe`、`conhost.exe`）全部出现在运行时 Job 成员查询中，`rootInJob=true`。
+- **终止结果**：Job 关闭后 `residual=0`；15 秒复核的 tree / tracked / identity / setInterval 残留均为 0；`.git/index.lock=false`。
+- **证据**：`server/agents/claude/fixtures/p2b-vr212-claude.jsonl`。
+
+<a id="vr-qa502-ra4"></a>
+## RA-4 真实旅程 B（2026-12-12）
+
+B1（Codex）与 B2（Claude）均在 `gateway` 模式下通过真实产品 HTTP 驱动执行旅程 B；五步结果如下：
+
+| 步骤 | B1 Codex | B2 Claude |
+|---|---|---|
+| 只读任务 | 通过 | 通过 |
+| 写文件任务 | 通过 | 通过 |
+| 删除命令审批 | 通过，审批 `actionKind=delete` | 通过，审批 `actionKind=delete` |
+| 合并写文件任务 | 通过 | 通过 |
+| 存证核验 | 通过 | 通过 |
+
+- **测试计数**：B1 与 B2 重跑均为 tests 4 / pass 4 / fail 0 / skipped 0。
+- **证据目录**：B1 `C:/Users/35647/AppData/Local/nexus-p2b/qa502/2026-12-12T08-36-54-923Z-005fdb`；B2 `C:/Users/35647/AppData/Local/nexus-p2b/qa502/2026-12-12T09-04-48-126Z-977fef`。
+- **关键提交**：`3d6c557` 接通 Codex `commandExecution` APPROVAL；`1a81e1a` 在 run.started 时推进任务；`0ab472b` 补删除待审批窗口断言；`8c3a6af` 提取 Claude PowerShell 命令。
+- **预算**：Codex seq 17-19，Claude seq 23-25；B1 与 B2 各自执行只读、写文件、删除审批三次真实调用。
+- **删除待审批窗口断言**：`0ab472b` 在审批决策前检查 `fixture-delete.txt` 仍存在。B1 证据 `evidence.jsonl:118-120`、B2 `evidence.jsonl:103-105` 均通过，删除命令未在审批决定前执行。
+- **Shell 对照结论**：`8c3a6af` 将 `PowerShell` / `powershell` / `pwsh` 与 `Bash` 同归为命令工具，从 `input.command` 提取命令交给策略与审批；同语义命令的策略结论与 Bash 一致，缺失或非字符串 command 保持 fail-closed。Claude 首轮因 `PowerShell` 未映射而在删除审批步骤 2/4 失败，修复后重跑 4/4 通过。
