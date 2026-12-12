@@ -130,11 +130,11 @@ test('fixture 回放：sdk-basic.jsonl（Agent SDK 首选路径）pid、流式�
   assert.equal(permRes?.payload.callId, 'call_d189f2c3222f4fc6be8faf69');
   assert.equal(permRes?.payload.decision, 'allow');
 
-  // 用量：2 条 isFinalAdjustment=false 增量 + 1 条 isFinalAdjustment=true 校正，且对账完全一致
+  // 用量：2 条 isFinalAdjustment=false 增量已覆盖终值，结束时不再重复发全量校正
   const deltaUsage = decoded.events.filter((e) => e.type === 'usage.delta' && e.payload.isFinalAdjustment === false);
   const finalUsage = decoded.events.filter((e) => e.type === 'usage.delta' && e.payload.isFinalAdjustment === true);
   assert.equal(deltaUsage.length, 2);
-  assert.equal(finalUsage.length, 1);
+  assert.equal(finalUsage.length, 0);
   assert.equal(decoded.state.usageReconciliation.checked, true);
   assert.equal(decoded.state.usageReconciliation.matched, true);
   assert.deepEqual(decoded.state.usageReconciliation.sumDeltas, {
@@ -377,12 +377,15 @@ test('实时接口测试：canUseTool 挂起/allow/deny 与 interrupt() 抛错�
   const uVal = validateAllEvents(usageEvents);
   assert.equal(uVal.validator.hasEnded, true);
   const deltaEvs = usageEvents.filter((e) => e.type === 'usage.delta');
-  // 只有 1 条流式增量（100/20/50）+ 1 条最终权威校正（120/25/50），绝不把 assistant.message.usage (999999) 入账，也不凭空补发差额 (20/5)
+  // 只有 1 条流式增量（100/20/50）+ 1 条补差增量（20/5/0），绝不把 assistant.message.usage (999999) 入账，也不重复发权威全量
   assert.equal(deltaEvs.length, 2);
   assert.equal(deltaEvs[0].payload.inputTokens, 100);
   assert.equal(deltaEvs[0].payload.isFinalAdjustment, false);
-  assert.equal(deltaEvs[1].payload.inputTokens, 120);
+  assert.equal(deltaEvs[1].payload.inputTokens, 20);
+  assert.equal(deltaEvs[1].payload.cachedInputTokens, 0);
+  assert.equal(deltaEvs[1].payload.outputTokens, 5);
   assert.equal(deltaEvs[1].payload.isFinalAdjustment, true);
+  assert.equal(deltaEvs[1].payload.costUsd, undefined);
   const state = usageDec.getState();
   assert.equal(state.usageReconciliation.checked, true);
   assert.equal(state.usageReconciliation.matched, false);
