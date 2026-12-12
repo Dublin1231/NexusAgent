@@ -237,15 +237,35 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 
 **RA 遗留与待决**
 
-- approvals 表和 `ApprovalDto` 没有 `ruleId`；PolicyEngine 已产出规则 ID，但审批链路未持久化或暴露。
-- 运行成功且有变更后，平台仍不会自动生成合并审批（`docs/ARCHITECTURE.md:315`）；当前需显式调用 `POST /tasks/:id/merge-request`。
+- ~~approvals 表和 `ApprovalDto` 没有 `ruleId`；PolicyEngine 已产出规则 ID，但审批链路未持久化或暴露。~~ 已由 RB-1B（`c0c4140`）解决。
+- ~~运行成功且有变更后，平台仍不会自动生成合并审批（`docs/ARCHITECTURE.md:315`）；当前需显式调用 `POST /tasks/:id/merge-request`。~~ 已由 RB-2b（`b94c5e1`、`4ec1d03`）解决。
 - 任务在 run.started 时提升为「进行中」并 `version + 1`；前端若携带旧 version 提交会收到 409，需要先刷新。
 - Claude PowerShell 的 `item.started.detail.input` 仍为空对象；真实命令在 `can_use_tool.input.command`，策略与审批侧已提取，但事件展示尚未补齐。
 - Claude `cli` 模式预检会误报 `loggedIn=true`；真实 SDK/headless 会话返回 `Not logged in`。
 - CLI 版本漂移：`server/agents/capabilities.json` 的 Codex/Claude 版本未随本机 `codex-cli 0.175.0`、Claude CLI 2.1.337 更新；本单不改 `capabilities.json`。
-- `POST /api/v1/runs` 直接调用 `runs.start`，绕过 `Dispatcher.precheckGoal`，缺少目标级派发前置校验。
-- 产品运行链路未扣预算；`runService.start` 仅执行 `budget.assertNotPaused`，本单不扩展预算记费。
+- ~~`POST /api/v1/runs` 直接调用 `runs.start`，绕过 `Dispatcher.precheckGoal`，缺少目标级派发前置校验。~~ 已由 RB-1C（`be4b166`）解决。
+- Claude final adjustment 双计、SSE costRmb 为空；已由 RB-1D（`39149ec`）和 RB-2a（`994b4e8`）解决。
 - Claude Agent SDK（专有许可）是否允许进入根依赖仍沿用「需要你决定的事」第 5 条；BE-315 的排期取决于该决定。
+
+**RB 批次**
+
+- RB-0：已完成（`3358e29`）：补录 2026-12-12 RA 复盘沉淀的项目规则。
+- RB-1D：已完成（`39149ec`）：Claude 最终用量改为增量调整，避免 final adjustment 重复计入。
+- RB-1B：已完成（`c0c4140`）：迁移 018 持久化审批 `ruleId`，并通过 `ApprovalDto` / API 暴露。
+- RB-1C：已完成（`be4b166`、`3e6d1d2`）：`POST /runs` 先走任务级派发前置校验并统一返回 42210 原因；补足 GoalProjector 集成测试等待超时。
+- RB-2a：已完成（`994b4e8`）：SSE 用量成本改为与 usage 记录同一计算口径，修复 `costRmb` 为空。
+- RB-2b：部分完成（`b94c5e1`、`4ec1d03`）：运行成功、Git 仓库、有 worktree 且有 pending changes 时由 SYSTEM 自动生成合并审批，migration 019 保证每任务最多一张待审批合并单，合并审批被拒或驳回后任务回到「进行中」并可重派发，另补并发去重测试。未交付：自动建单失败路径没有失败注入测试；决定 7 采用收敛条件（见「RB 遗留与待决」a）。
+
+**RB 遗留与待决**
+
+- a) 只读任务成功后，任务一直停在「进行中」，没有终态，需要产品在 M3 QA-501 之前定下来；当前由 `isTaskDispatchable` 的「有成功运行就不可派发，除非之后有更晚的合并被拒或驳回」兜底。
+- b) `POST /runs` 对外行为变化：无适配器时由 42201 改为 42210/`agent_unavailable`；goal-less 返回 42210/`no_goal`；非 Git 返回 42210/`not_git`；命令类任务同样受派发前置校验约束。
+- c) 派发循环中，有存活运行时的 reason 由 `agent_unavailable` 改为 `no_tasks`。
+- d) 唯一冲突兜底靠匹配 SQLite 报错文本，没有跨进程测试。
+- e) 如果历史库已有重复的待审批合并单，migration 019 会失败，没有迁移前清洗。
+- f) `remainingTasks` 对每个任务单独查询（N+1）；自动建单在运行槽位释放前执行。
+- g) 上一批 42 个清理对象被执行策略拒绝，仍然保留。
+- h) 派发前置校验按自由文本推断 `willExecuteCommand`，判不出时按会执行命令处理（fail-closed）。fake 适配器的 `processTreeKill=false`，所以测试夹具必须使用带只读线索的 prompt。用户在界面上写的 prompt，如果不带只读线索，也会按命令类任务受能力门禁约束（只对 fake 和未验证的适配器生效）。
 
 ---
 

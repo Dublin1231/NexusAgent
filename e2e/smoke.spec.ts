@@ -1,11 +1,19 @@
 import { test, expect, type APIRequestContext } from '@playwright/test';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
 const TOKEN = 'e2e-token-placeholder';
 const H = { 'x-nexus-local-token': TOKEN };
-const SHA = 'a1b2c3d';
+
+function initGitRepo(dir: string): string {
+  execFileSync('git', ['init', '--quiet', dir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.name', 'Nexus E2E'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.email', 'nexus-e2e@example.invalid'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '--quiet', '-m', 'init'], { stdio: 'ignore' });
+  return execFileSync('git', ['-C', dir, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+}
 
 /** 收件箱入口在顶栏“待我决策”浮层里（左侧导航没有收件箱） */
 async function openInbox(page: import('@playwright/test').Page) {
@@ -23,6 +31,7 @@ async function api(request: APIRequestContext, method: string, url: string, data
 test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新提交 / 批准（界面）→ 存证核验（界面）', async ({ page, request }) => {
   // 准备：打开一个真实临时目录作为项目（real 模式没有演示数据）
   const projDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-e2e-proj-'));
+  const commit = initGitRepo(projDir);
   await api(request, 'POST', '/api/v1/projects/open', { path: projDir });
 
   page.on('dialog', async (d) => {
@@ -61,7 +70,7 @@ test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新�
   await expect(page.getByTestId('topbar-budget-status')).toContainText('未设置预算');
   const composer = page.getByTestId('start-page-composer-input');
   await expect(composer).toBeVisible();
-  const prompt = `E2E 冒烟目标 ${Date.now()}`;
+  const prompt = `E2E 冒烟 文档整理 ${Date.now()}`;
   await composer.fill(prompt);
   await composer.press('Enter');
   await expect.poll(async () => (await api(request, 'GET', '/api/v1/goals')).total).toBe(1);
@@ -71,10 +80,11 @@ test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新�
 
   // 2. 准备审批与存证：任务、Fake 运行（生成存证）、审批单（只能由用户创建）
   const taskId = goal.goalTaskIds[0];
-  const run = await api(request, 'POST', '/api/v1/runs', { taskId, commit: SHA });
+  const run = await api(request, 'POST', '/api/v1/runs', { taskId, commit });
+  expect(run.willExecuteCommand).toBe(false);
   await expect.poll(async () => (await api(request, 'GET', `/api/v1/runs/${run.id}`)).status).toBe('已完成');
   const approval = await api(request, 'POST', '/api/v1/approvals', {
-    title: 'E2E 发布审批', type: '敏感发布', actionSummary: '合并到 main', commitHash: SHA, taskId,
+    title: 'E2E 发布审批', type: '敏感发布', actionSummary: '合并到 main', commitHash: commit, taskId,
   });
 
   // 3. 审批：退回修改 → 界面显示 已驳回 → 重新提交 → 批准

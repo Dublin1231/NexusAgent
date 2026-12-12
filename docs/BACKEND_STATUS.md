@@ -282,7 +282,7 @@ curl.exe -s -H $H http://127.0.0.1:4393/api/v1/approvals/<APPROVAL_ID>
 
 ### 可复现 curl
 
-> 运行接口只有在 `NEXUS_ADAPTER=fake` 时可用；real 默认 `NEXUS_ADAPTER=none`，`POST /api/v1/runs` 返回 `42201`。
+> 运行接口只有在 `NEXUS_ADAPTER=fake` 时可用；real 默认 `NEXUS_ADAPTER=none`，`POST /api/v1/runs` 走任务级派发前置校验并返回 `42210`，首个 reason 为 `agent_unavailable`。
 
 ```powershell
 $H = 'x-nexus-local-token: <TOKEN>'
@@ -471,7 +471,7 @@ curl.exe -s -N --max-time 3 -H $H `
 **结论：real 模式默认禁用；事件序号、唯一结束事件、非 0 退出码不算成功均有测试。**
 
 - real 默认 `NEXUS_ADAPTER=none`；只有 `fake` 注入适配器：`server/config.ts`、`server/app.ts:103`。
-- real 默认启动运行返回 `42201`：`server/test/m3Api.test.ts`。
+- real 默认启动运行返回 `42210` / `agent_unavailable`：`server/test/m3Api.test.ts`。
 - 事件校验：`server/agents/runEventValidator.ts`；单元与集成测试覆盖乱序、重复结束、未知事件、非 0 退出码、缺结束事件。
 - Fake 确定性、只能启动一次、不支持 steer：`server/test/units.test.ts`。
 

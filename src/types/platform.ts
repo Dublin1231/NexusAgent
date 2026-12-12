@@ -583,6 +583,7 @@ export interface ApprovalItem {
   id: string;
   goalId?: string;
   taskId?: string;
+  ruleId?: string | null;
   /** 运行类审批单绑定的运行 id；用户创建的审批单无此值 */
   runId?: string | null;
   title: string;

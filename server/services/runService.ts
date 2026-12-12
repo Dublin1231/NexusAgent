@@ -25,13 +25,14 @@ import { RunTimeoutTracker, type RunTimeoutOptions, type TimeoutClass } from '..
 import type { WorktreeDto, WorktreeService } from '../worktree';
 import type { Actor } from './actor';
 import type { BudgetService } from './budgetService';
-import { createChangeService, type ChangeService } from './changeService';
+import { createChangeService, type ChangeService, type SnapshotResult } from './changeService';
 import type { EvidenceService } from './evidenceService';
 import { projectGoal } from './goalProjector';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
-import { USAGE_SOURCES, type UsageService, type UsageSource } from './usageService';
+import { USAGE_SOURCES, computeUsageCost, type UsageService, type UsageSource } from './usageService';
 
 const SYSTEM: Actor = { type: 'SYSTEM', id: 'run-orchestrator', name: '运行编排' };
+const AUTO_MERGE_ACTOR: Actor = { type: 'SYSTEM', id: 'merge-auto-requester', name: '平台（自动合并审批）' };
 /** 架构 §7.2 分级超时；goals/tasks 暂无 timeout_class 字段，本批统一按 coding 档 */
 const TIMEOUT_CLASS: TimeoutClass = 'coding';
 /** 预算软停：默认 graceMs，让当前 turn 自然结束后再停（架构 §8.3 的可选项才是 0） */
@@ -215,6 +216,8 @@ export function createRunService(deps: {
   timeoutTrackerFactory?: (options: RunTimeoutOptions) => RunTimeoutTracker;
   /** S-13 续接门禁（W 接线为 inboxRouter.service.assertRunResumeAllowed）；未注入时续接 fail-closed 42230 */
   assertRunResumeAllowed?: (runId: string) => RunResumeGateResult;
+  /** 运行成功且有变更时自动申请合并；未注入时保持原有运行收尾行为 */
+  requestMerge?: (taskId: string, actor: Actor) => Promise<unknown>;
 }) {
   const { db, slots, budget, evidence, worktrees, usage } = deps;
   let changeService = deps.changes ?? null;
@@ -306,6 +309,7 @@ export function createRunService(deps: {
     return stopped;
   }
 
+  let usagePricingRunId: string | null = null;
   const sink = createRunEventSink({
     allocateStepSeq: (runId) => nextStepSeq(runId),
     projectStep: (runId, step) => {
@@ -320,6 +324,27 @@ export function createRunService(deps: {
            ended_at = excluded.ended_at`
       ).run(runId, step.seq, step.kind, step.title, step.status, step.detailJson, step.startedAt, step.endedAt);
     },
+    resolveCostRmb: usage
+      ? (input) => {
+          if (!usagePricingRunId) return null;
+          const row = db
+            .prepare(
+              `SELECT e.provider_id, e.vendor_id
+               FROM runs r
+               LEFT JOIN executors e ON e.id = r.executor_id
+               WHERE r.id = ?`
+            )
+            .get<{ provider_id: string | null; vendor_id: string | null }>(usagePricingRunId);
+          return computeUsageCost(usage.listPricing(), {
+            model: input.model,
+            providerId: row?.provider_id ?? null,
+            vendorId: row?.vendor_id ?? null,
+            inputTokens: input.inputTokens,
+            cachedInputTokens: input.cachedInputTokens,
+            outputTokens: input.outputTokens,
+          }).costRmb;
+        }
+      : undefined,
     emitUsage: usage
       ? (runId: string, u: ProjectedRunUsage) => {
           const row = db
@@ -334,8 +359,8 @@ export function createRunService(deps: {
           const source: UsageSource = (USAGE_SOURCES as readonly string[]).includes(u.source)
             ? (u.source as UsageSource)
             : 'agent_event';
-          db.transaction(() => {
-            const recorded = usage.recordUsage({
+          const recorded = db.transaction(() => {
+            const result = usage.recordUsage({
               id: newId('usage'),
               runId,
               projectId: row?.project_id ?? null,
@@ -358,8 +383,11 @@ export function createRunService(deps: {
                  usage_source = ?,
                  updated_at = ?
                WHERE id = ?`
-            ).run(u.inputTokens, u.outputTokens, recorded.costRmb, recorded.costRmb, source, nowIso(), runId);
+            ).run(u.inputTokens, u.outputTokens, result.costRmb, result.costRmb, source, nowIso(), runId);
+            return result;
           });
+          u.costRmb = recorded.costRmb;
+          u.sseEvent.data.costRmb = recorded.costRmb;
           if (budget.checkAfterUsage().level === 'paused') stopAllForBudget();
         }
       : undefined,
@@ -389,9 +417,9 @@ export function createRunService(deps: {
     db.prepare(
       `INSERT INTO approvals (id, goal_id, task_id, run_id, pending_call_id, action_kind, command_text,
          title, type, requester_actor_type, requester_id, requester_name, project_name, status,
-         action_summary, impacts_json, evidence_summary_json, reason, validity_note, commit_hash,
+         action_summary, impacts_json, evidence_summary_json, reason, validity_note, commit_hash, rule_id,
          revision, version, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AGENT', ?, ?, ?, '待审批', ?, '[]', '[]', ?, '', ?, 1, 1, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AGENT', ?, ?, ?, '待审批', ?, '[]', '[]', ?, '', ?, ?, 1, 1, ?, ?)`
     ).run(
       approvalId,
       run.goal_id,
@@ -408,6 +436,7 @@ export function createRunService(deps: {
       actionSummary,
       reason,
       run.commit_ref,
+      policy?.ruleId ?? null,
       now,
       now
     );
@@ -431,6 +460,7 @@ export function createRunService(deps: {
         commitHash: run.commit_ref,
         revision: 1,
         version: 1,
+        ruleId: policy?.ruleId ?? null,
       }),
       now
     );
@@ -673,7 +703,12 @@ export function createRunService(deps: {
       diagnostic(runId, 'event.unknown', { reason: outcome.reason, sequence: ev.sequence, type: ev.type });
       return 'continue';
     }
-    sink.consume(runId, ev);
+    usagePricingRunId = runId;
+    try {
+      sink.consume(runId, ev);
+    } finally {
+      usagePricingRunId = null;
+    }
     db.transaction(() => {
       db.prepare('INSERT INTO run_events (run_id, sequence, event_type, payload_json, received_at) VALUES (?, ?, ?, ?, ?)').run(
         runId,
@@ -1128,15 +1163,38 @@ export function createRunService(deps: {
       }
     } finally {
       const finalRow = getRow(runId);
+      let snapshot: SnapshotResult | null = null;
       if (finalRow.outcome === 'succeeded' && finalRow.worktree_id) {
         try {
-          await getChanges().snapshot(runId);
+          snapshot = await getChanges().snapshot(runId);
         } catch (err) {
           const detail =
             err instanceof DomainError
               ? { ...(err.extra ?? {}), message: err.message }
               : { message: err instanceof Error ? err.message : String(err) };
           diagnostic(runId, 'change.snapshot_failed', detail);
+        }
+      }
+      if (snapshot && snapshot.totalFiles > 0 && deps.requestMerge) {
+        const project = db
+          .prepare(
+            `SELECT p.is_git
+             FROM tasks t
+             JOIN goals g ON g.id = t.goal_id
+             JOIN projects p ON p.id = g.project_id
+             WHERE t.id = ?`
+          )
+          .get<{ is_git: number }>(finalRow.task_id);
+        if (Number(project?.is_git) === 1) {
+          try {
+            await deps.requestMerge(finalRow.task_id, AUTO_MERGE_ACTOR);
+          } catch (err) {
+            const detail =
+              err instanceof DomainError
+                ? { code: err.code, ...(err.extra ?? {}), message: err.message }
+                : { message: err instanceof Error ? err.message : String(err) };
+            diagnostic(runId, 'merge.auto_request_failed', { taskId: finalRow.task_id, ...detail });
+          }
         }
       }
       activeSessions.delete(runId);

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
+import { execFileSync } from 'child_process';
 import { startTestServer, openStream, makeTempDir, removeTempDirWithRetry, type TestServer } from './helpers';
 import { sha256Hex } from '../services/evidenceService';
 import { localDateOf } from '../services/budgetService';
@@ -11,8 +12,16 @@ const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
 const REAL_FAKE = { ...REAL, NEXUS_ADAPTER: 'fake' };
 const SHA = 'a1b2c3d';
 
+function initGitRepo(dir: string): void {
+  execFileSync('git', ['init', '--quiet', dir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.name', 'M3 API Test'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.email', 'm3@example.invalid'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '--quiet', '-m', 'init'], { stdio: 'ignore' });
+}
+
 async function withServer(env: Record<string, string>, fn: (srv: TestServer, projectId: string) => Promise<void>, extra = {}) {
   const dir = makeTempDir('nexus-proj-');
+  if (env.NEXUS_DATA_MODE === 'real') initGitRepo(dir);
   const srv = await startTestServer(env, extra);
   try {
     let projectId = 'proj-cs';
@@ -27,11 +36,37 @@ async function withServer(env: Record<string, string>, fn: (srv: TestServer, pro
 }
 
 async function newTask(srv: TestServer, title = '跑一次假运行') {
-  return (await srv.api('/api/v1/tasks', { method: 'POST', json: { title } })).body.data;
+  const project = srv.db!
+    .prepare('SELECT id FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1')
+    .get<{ id: string }>();
+  assert.ok(project, `创建任务前必须有项目：${title}`);
+  const created = await srv.api('/api/v1/goals', {
+    method: 'POST',
+    json: {
+      projectId: project.id,
+      prompt: '只读任务文档',
+      divisionMode: 'single',
+      providerId: 'codex',
+      model: 'gpt-5.3-codex',
+    },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  return { id: created.body.data.goal.goalTaskIds[0] };
+}
+
+function runCommit(srv: TestServer): string {
+  if (srv.config.dataMode !== 'real') return SHA;
+  const project = srv.db!
+    .prepare('SELECT directory_path FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1')
+    .get<{ directory_path: string }>();
+  assert.ok(project);
+  return execFileSync('git', ['-C', project.directory_path, 'rev-parse', '--short=7', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
 }
 
 async function runToEnd(srv: TestServer, taskId: string, priority?: number) {
-  const r = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId, commit: SHA, priority } });
+  const r = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId, commit: runCommit(srv), priority } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   await srv.runs.waitFor(r.body.data.id);
   return (await srv.api(`/api/v1/runs/${r.body.data.id}`)).body.data;
@@ -46,18 +81,20 @@ async function waitUntil(pred: () => boolean, timeoutMs = 3000) {
 }
 
 // ---------------------------------------------------------------- runs + FakeAgentAdapter
-test('runs：real 模式默认禁用适配器，启动运行返回 42201', async () => {
+test('runs：real 模式默认禁用适配器，派发前置校验返回 42210', async () => {
   await withServer(REAL, async (srv) => {
     const t = await newTask(srv);
-    const r = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: t.id, commit: SHA } });
+    const r = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: t.id, commit: runCommit(srv) } });
     assert.equal(r.status, 422);
-    assert.equal(r.body.code, 42201);
+    assert.equal(r.body.code, 42210);
+    assert.equal(r.body.data.reasons[0].reason, 'agent_unavailable');
   });
 });
 
 test('runs：Fake 适配器完整跑通，产物与存证绑定任务、运行、提交；事件落库且序号唯一', async () => {
   await withServer(REAL_FAKE, async (srv) => {
     const t = await newTask(srv);
+    const commit = runCommit(srv);
     const run = await runToEnd(srv, t.id);
     assert.equal(run.status, '已完成');
     assert.equal(run.outcome, 'succeeded');
@@ -66,13 +103,13 @@ test('runs：Fake 适配器完整跑通，产物与存证绑定任务、运行�
     assert.equal(run.model, null);
     assert.deepEqual(run.events.map((e: any) => e.sequence), [1, 2, 3, 4, 5, 6]);
     assert.equal(run.artifacts.length, 1);
-    assert.equal(run.artifacts[0].commit, SHA);
+    assert.equal(run.artifacts[0].commit, commit);
 
     const evs = (await srv.api(`/api/v1/evidence?runId=${run.id}`)).body.data.items;
     assert.equal(evs.length, 1);
     assert.equal(evs[0].taskId, t.id);
     assert.equal(evs[0].runId, run.id);
-    assert.equal(evs[0].commit, SHA);
+    assert.equal(evs[0].commit, commit);
     assert.equal(evs[0].hash, sha256Hex(evs[0].previewContent));
     assert.equal(evs[0].status, '存证中');
   });
@@ -133,7 +170,7 @@ test('runs：并发上限 2 时第 3 个排队；排队中可终止，已结束�
     const ids: string[] = [];
     for (let i = 0; i < 3; i++) {
       const t = await newTask(srv, `并发任务 ${i}`);
-      ids.push((await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: t.id, commit: SHA } })).body.data.id);
+      ids.push((await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: t.id, commit: runCommit(srv) } })).body.data.id);
     }
     await new Promise((r) => setTimeout(r, 5));
     assert.equal(srv.slots.activeCount, 2);
@@ -154,7 +191,7 @@ test('runs：未设置并发时默认上限为 4，第 5 个排队', async () =>
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) {
       const t = await newTask(srv, `默认并发任务 ${i}`);
-      ids.push((await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: t.id, commit: SHA } })).body.data.id);
+      ids.push((await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: t.id, commit: runCommit(srv) } })).body.data.id);
     }
     await waitUntil(() => srv.slots.activeCount === 4 && srv.slots.queuedIds.length === 1);
     assert.equal(srv.slots.activeCount, 4);
@@ -171,10 +208,10 @@ test('runs：排队超时读取 settingsService，未设置时不超时', async 
     srv.db!.prepare("INSERT INTO settings (key, value_json, updated_at) VALUES ('worktreeMaxParallel', '1', 'x')").run();
     srv.db!.prepare("INSERT INTO settings (key, value_json, updated_at) VALUES ('runQueueTimeoutMs', '30', 'x')").run();
     const firstTask = await newTask(srv, '占住唯一槽位');
-    const first = (await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: firstTask.id, commit: SHA } })).body.data;
+    const first = (await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: firstTask.id, commit: runCommit(srv) } })).body.data;
     await waitUntil(() => srv.slots.activeCount === 1);
     const secondTask = await newTask(srv, '排队后超时');
-    const second = (await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: secondTask.id, commit: SHA } })).body.data;
+    const second = (await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: secondTask.id, commit: runCommit(srv) } })).body.data;
     await srv.runs.waitFor(second.id);
     const timedOut = (await srv.api(`/api/v1/runs/${second.id}`)).body.data;
     assert.equal(timedOut.status, '已终止');
@@ -421,7 +458,7 @@ test('budget：未设置不拦截；80% 预警不拦截；100% 拦截创建目�
     const blocked = [
       await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '被拦截的任务' } }),
       await srv.api('/api/v1/goals', { method: 'POST', json: { projectId, prompt: '被拦截的目标', divisionMode: 'single', providerId: 'codex', model: 'm' } }),
-      await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: t.id, commit: SHA } }),
+      await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: t.id, commit: runCommit(srv) } }),
     ];
     for (const b of blocked) {
       assert.equal(b.status, 409);
@@ -442,9 +479,20 @@ for (const mode of ['demo', 'real'] as const) {
     await withServer(mode === 'real' ? REAL_FAKE : {}, async (srv, projectId) => {
       const { goal, splitSuggestion } = (await srv.api('/api/v1/goals', {
         method: 'POST',
-        json: { projectId, prompt: '重构 SSE 流式协议并补齐断网重连回归测试', divisionMode: 'auto', providerId: 'codex', model: 'gpt-5.3-codex' },
+        json: { projectId, prompt: '整理 SSE 流式协议文档并补齐断网重连说明文档', divisionMode: 'auto', providerId: 'codex', model: 'gpt-5.3-codex' },
       })).body.data;
-      const taskId = (await srv.api(`/api/v1/goals/${goal.id}/split`, { method: 'POST', json: { decision: 'accept', suggestionId: splitSuggestion.id } })).body.data.createdTaskIds[0];
+      const accepted = await srv.api(`/api/v1/goals/${goal.id}/split`, {
+        method: 'POST',
+        json: { decision: 'accept', suggestionId: splitSuggestion.id },
+      });
+      assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+      assert.equal(accepted.body.data.createdTaskIds.length, 3);
+      const task = await srv.api('/api/v1/tasks', {
+        method: 'POST',
+        json: { title: '只读交付文档', goalId: goal.id },
+      });
+      assert.equal(task.status, 200, JSON.stringify(task.body));
+      const taskId = task.body.data.id;
       const run = await runToEnd(srv, taskId);
       assert.equal(run.outcome, 'succeeded');
       assert.equal(run.goalId, goal.id);

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'child_process';
 import { openDatabase, type SqlDatabase } from '../db/driver';
 import { runMigrations } from '../db/migrate';
 import { projectGoal } from '../services/goalProjector';
@@ -7,6 +8,14 @@ import { makeTempDir, removeTempDirWithRetry, setTaskStatusForTest, startTestSer
 
 const REAL = { NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real' };
 const OLD = '2020-01-01T00:00:00.000Z';
+
+function initGitRepo(dir: string): string {
+  execFileSync('git', ['init', '--quiet', dir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.name', 'Goal Projector Test'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.email', 'goal@example.invalid'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '--quiet', '-m', 'init'], { stdio: 'ignore' });
+  return execFileSync('git', ['-C', dir, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+}
 
 let seq = 0;
 
@@ -204,6 +213,7 @@ async function withReal(fn: (srv: TestServer, projectId: string) => Promise<void
   const dir = makeTempDir('nexus-gp-');
   const srv = await startTestServer(REAL);
   try {
+    initGitRepo(dir);
     const opened = await srv.api('/api/v1/projects/open', { method: 'POST', json: { path: dir } });
     assert.equal(opened.status, 200, JSON.stringify(opened.body));
     await fn(srv, opened.body.data.id);
@@ -218,7 +228,7 @@ async function createSingleGoal(srv: TestServer, projectId: string): Promise<{ g
     method: 'POST',
     json: {
       projectId,
-      prompt: '整理投影测试需求',
+      prompt: '整理投影需求文档',
       divisionMode: 'single',
       providerId: 'codex',
       model: 'gpt-5.3-codex',
@@ -267,16 +277,17 @@ test('集成：run 入队/开始/终态驱动目标在 running 与 idle 之间�
   const dir = makeTempDir('nexus-gp-run-');
   const srv = await startTestServer(
     { ...REAL, NEXUS_ADAPTER: 'fake' },
-    { fakeAdapter: { stepDelayMs: 80 } }
+    { fakeAdapter: { stepDelayMs: 200 } }
   );
   try {
+    const commit = initGitRepo(dir);
     const opened = await srv.api('/api/v1/projects/open', { method: 'POST', json: { path: dir } });
     assert.equal(opened.status, 200, JSON.stringify(opened.body));
     const { goalId, taskId } = await createSingleGoal(srv, opened.body.data.id);
 
     const created = await srv.api('/api/v1/runs', {
       method: 'POST',
-      json: { taskId, commit: 'a1b2c3d' },
+      json: { taskId, commit },
     });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     assert.equal(created.body.data.status, '等待中');
@@ -285,7 +296,8 @@ test('集成：run 入队/开始/终态驱动目标在 running 与 idle 之间�
     const runId = created.body.data.id;
     await waitUntil(
       () => srv.db!.prepare('SELECT status FROM runs WHERE id = ?').get<{ status: string }>(runId)?.status === '运行中',
-      'run 进入运行中'
+      'run 进入运行中',
+      15000
     );
     assert.equal((await srv.api(`/api/v1/goals/${goalId}`)).body.data.threadStatus, 'running');
 
