@@ -7,6 +7,8 @@
 > 原则：mock 不是真实数据；演示 toast 不是已接入；本地 state 不是持久化。
 >
 > 2026-12-11 M1-3 更新：本批已接线的行用删除线标出；FE-06b / FE-08b 的未完成项继续保留。
+>
+> 2026-12-12 RC-1-D 按 `rc-mainline@3f99517` 逐行复核：real 已从真实接口供数的行用删除线标出并附代码出处；删除线不代表 demo 分支已删除，demo 仍保留原演示数据。
 
 ---
 
@@ -14,12 +16,12 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 项目列表 | 8 个演示项目 | `INITIAL_PROJECTS` | `GET /api/v1/projects` | 当前 `server.ts` 读内存种子，无分页 |
-| 项目状态/分支/Commit | 写死 `main @ a1b2c3d` 等 | `INITIAL_PROJECTS` | `ProjectItem.branch/commit/candidateBranch/candidateCommit` | 无真实 Git 刷新 |
+| 项目列表 | ~~8 个演示项目~~ real 从 bootstrap 的项目快照供数；demo 仍用 `INITIAL_PROJECTS` | `applyGoalsSnapshot`；`src/stores/platformStores.ts:60-76` | `GET /api/v1/bootstrap`、`GET /api/v1/projects` | real 已接入；列表仍无分页 |
+| 项目状态/分支/Commit | ~~写死 `main @ a1b2c3d` 等~~ real 使用项目 DTO 的 Git 字段，并可显式刷新 | `server/services/projectService.ts:104-112`；`src/components/modals/ProjectPickerPopover.tsx:135` | `POST /api/v1/projects/:id/refresh`（`server/routes/projectRoutes.ts:22-29`） | real 已接入；不会后台自动刷新 |
 | 打开本地目录 | 调 `GET /api/v1/fs/list`、`POST /api/v1/projects/open` | `LocalFolderModal`、`localFsService` | 已实现 | 仅这两个接口有完整令牌/回环/同源校验 |
 | 最近项目 | `localStorage` | `RECENT_PROJECTS_STORAGE_KEY` | 无对应后端字段 | **无对应后端字段**；后端是否持久化待定 |
-| 项目移除 | 只移除前端记录 | `removeProject` | 无对应接口 | 无 `DELETE /projects/:id` |
-| 顶栏预算标签 | `dailyUsedRmb=18.4`、`dailyBudgetRmb=null` | `PlatformContext` | 无对应接口/字段 | **无对应后端字段**；已决：后端持久化，默认 ¥20（PRD Q-01、S-07），接口见 ARCHITECTURE §10 `/budget` |
+| 项目移除 | 项目选择器走真实软归档；旧 `GlobalModals` 的移除仍只改前端最近项目记录 | `projectsApi.archiveProject`；`removeProject` | `POST /api/v1/projects/:id/archive`（`server/routes/projectRoutes.ts:30-37`） | real 归档已接入；没有物理删除，旧入口仍为本地移除 |
+| 顶栏预算标签 | ~~`dailyUsedRmb=18.4`、`dailyBudgetRmb=null`~~ real 从预算接口读取已用/上限 | `src/stores/platformStores.ts:60-76`；`src/stores/budgetStore.ts` | `GET/PUT /api/v1/budget` | real 已接入；null 表示未设置，不再用演示金额 |
 | 系统状态演示 | `normal/empty/loading/error/...` 手动切换 | `ProjectTopBar` | 无对应后端字段 | **无对应后端字段**；仅 UI 规范演示 |
 
 ---
@@ -31,23 +33,23 @@
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
 | 起始页建议 chip | 按项目是否 Git 生成 3 条 + 客户回复模板 | `workbenchHelpers` | 无对应后端字段 | **无对应后端字段**；建议文案本地生成 |
-| 分工方式 | `auto/single/collab` 本地 state | `goalDivisionMode` | `POST /api/v1/goals.divisionMode` | 目标接口待实现 |
+| 分工方式 | 选择器仍是本地 state，但 real 提交时作为 `divisionMode` 发给目标接口；demo 仍只改本地 | `goalDivisionMode`；`src/stores/goalsStore.ts:458-467` | `POST /api/v1/goals` | real 已接入；选择本身不单独持久化 |
 | 自动复杂度判定 | 关键词/长度/分句规则，`ruleSource: 'rule'`（BE-330 已移至后端 `server/orchestrator/splitPlanner.ts`；前端 `workbenchHelpers.ts` 同名函数仅 demo 模式使用） | `classifyGoal` | 目标契约：后端拆分引擎 | 后端规则判定已接入，非 AI；demo 分支仍保留本地副本 |
-| 提交目标 | 本地创建 Conversation/Task，计费 | `submitStartPagePrompt` | `POST /api/v1/goals` | 未调用目标接口 |
+| 提交目标 | ~~本地创建 Conversation/Task，计费~~ real 调目标接口后刷新 bootstrap 快照；demo 仍本地 | `src/stores/goalsStore.ts:458-488`；`src/stores/platformStores.ts:60-76` | `POST /api/v1/goals` | real 已接入 |
 | 客户回复草稿 | 本地规则生成，敏感词本地匹配 | `generateCustomerReplyDraft` | 目标契约：`customerReplyDraft` | 无真实模型/知识库 |
 
 ### 2.2 会话与消息
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 会话列表 | 7 个演示会话 | `INITIAL_CONVERSATIONS` | `GET /api/v1/conversations` | 待实现 |
-| 消息流 | 16 条演示消息 | `INITIAL_CONVERSATIONS[].messages` | `Conversation.messages` | 待实现 |
+| 会话列表 | ~~7 个演示会话~~ real 从 bootstrap 的目标/会话快照供数；demo 仍用 `INITIAL_CONVERSATIONS` | `src/stores/platformStores.ts:60-76`；`src/stores/goalsStore.ts:1294-1308` | `GET /api/v1/bootstrap`、`GET /api/v1/conversations` | real 已接入 |
+| 消息流 | ~~16 条演示消息~~ real 使用 `goal_messages` 投影的目标消息；demo 仍用 `INITIAL_CONVERSATIONS[].messages` | `server/services/conversationService.ts:697-707`；`src/stores/goalsStore.ts:1294-1308` | `GET /api/v1/conversations/:id/messages` | real 已接入；不生成助手回复 |
 | 发送消息 | real 经 `POST /api/v1/conversations/:id/messages` 追加用户消息；`/api/gemini` 调用已移除（BE-510a），AI 会话后端仍未接入；demo 仅本地追加“对话后端未接入”系统提示 | `sendMessage`；`conversationsApi.sendMessage` | `POST /api/v1/conversations/:id/messages` | 不生成助手回复；未接模型会话后端 |
 | 推理摘要 | 本地拼装 `reasoningSummary` | `sendMessage` | `item.text.delta(channel=reasoning_summary)` | 未实现 |
 | 工具调用卡片 | 本地写死 `cat package.json`、`git status` 等 | `sendMessage` | 无对应后端字段 | **无对应后端字段**；真实工具事件未定义 |
 | 内联 Diff | 演示 `FileDiffItem` | `INITIAL_CONVERSATIONS` / `buildGoalChanges` | `GoalChangeFileItem.diff` | 无真实 Git diff |
 | 派发卡片 | 本地 `buildRouterDispatchPlan` | `soloCompanyHelpers` | `RouterDispatchPlan` | 估算值，不是真实派发 |
-| 拆分建议卡 | 本地 `SplitSuggestionData`，`usageMultiplier=stepCount` | `PlatformContext` | 目标契约 `splitSuggestion` | 不是真实成本倍数 |
+| 拆分建议卡 | real 使用目标接口返回的拆分建议，`usageMultiplier=null` 时显示「暂无法估算」；demo 仍本地生成 | `src/stores/goalsStore.ts:707-763`；`src/components/modules/RouterDispatchCard.tsx:253-257` | 目标契约 `splitSuggestion` | 已去掉用步骤数冒充成本倍数；仍不是 AI 估算 |
 | 客户回复草稿卡片 | 本地生成，复制后写本地存证 | `recordCustomerReplyEvidence` | `CustomerReplyDraftData` + `POST /evidence` | 存证写本地；`taskId` 误写 `convId` |
 | 侧边聊天 | 本地 mock 回复 | `RightPanelTabViews` | 无对应后端字段 | **无对应后端字段**；明确标注“演示” |
 
@@ -62,8 +64,8 @@
 | 子智能体控制 | 本地 `statusOverrides` | `ChatModule` | `POST /goals/:id/subagents/:id/{pause|resume|stop}` | `GET /goals/:id/subagents` 后端已具备（M1-4 `b3efcc3`）；暂停/恢复/停止控制接口仍未实现，前端待接真实 DTO |
 | 变更标签 | ~~消息 diff + 代码 Diff 存证 + 4 个硬编码文件~~ FE-05（M1-3，`b20845d`）real 改为从 `GET /tasks/:id/changes` 拉取文件列表与单文件 diff；demo 仍用本地数据 | `buildGoalChanges`；`changesApi` | 已实现 | ~~scopes 全部写死~~ real 使用后端 files / scope |
 | 撤销变更 | ~~本地从列表移除~~ FE-05 real 先走应用内确认，再调用 `POST /tasks/:id/changes/revert`；demo 仍本地 | `ChatModule`；`changesApi` | 已实现 | ~~不执行 Git 回滚~~ real 走后端临时索引回滚 |
-| 存证标签 | `INITIAL_EVIDENCE_FILES` + 本地新增 | `PlatformContext` | `GET /evidence` | 待实现 |
-| 终端标签 | 只读演示回放 | `RunsModule`/`RightPanelTabViews` | `GET /runs/:id/logs` | 未连接 PTY |
+| 存证标签 | ~~`INITIAL_EVIDENCE_FILES` + 本地新增~~ real 从存证列表与目标证据链接口读取；demo 仍用本地数据 | `src/stores/evidenceStore.ts:130-168,269-320`；`src/components/modules/EvidencePanelViews.tsx:1937-1983` | `GET /api/v1/evidence`、`GET /api/v1/goals/:id/evidence-chain` | real 已接入；无正文/截屏时仍按后端空态展示 |
+| 终端标签 | ~~只读演示回放~~ real 读取运行日志并按游标续拉；demo 仍为本地回放 | `src/stores/runsStore.ts:345-390`；`src/components/modules/RunsModule.tsx:1457-1493` | `GET /api/v1/runs/:id/logs` | real 只读日志已接入；仍不连接交互式 PTY |
 | 新标签页搜索 | 本地合并 outputs/evidence/tasks/subagents | `searchNewTabItems` | `GET /goals/:id/search` | 后端接口已具备（M1-4 `b3efcc3`），不再被后端阻塞；前端待接真实 DTO |
 | 编排模板 | `WorkflowsModule` 自有右侧面板 | `WorkflowsPanelViews` | `GET /workflows` | 待实现 |
 
@@ -90,16 +92,16 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 存证列表 | 9 个演示存证 | `INITIAL_EVIDENCE_FILES` | `GET /api/v1/evidence` | 待实现 |
-| 存证详情 | `previewContent`、`chain`、`hash` | `INITIAL_EVIDENCE_FILES` | `EvidenceFile` | 待实现 |
-| 核验锁定 | 本地 `verifyEvidence` 改状态/链 | `PlatformContext` | `PATCH /evidence/:fileId/verify` | server 只回显，不落库 |
-| 补登存证 | 本地改 `待归档` | `FilesModule`/`GoalOutputPanel` | 目标契约：`PATCH /evidence/:fileId/verify` | 无真实补登 |
-| 删除存证 | 本地删除 | `deleteEvidenceFile` | 目标契约：`DELETE /evidence/:id`（未定义） | **无对应后端字段/接口** |
-| 新增存证 | 本地生成 `ev-${Date.now()}`、固定 hash | `addEvidenceFile` / `registerOutputEvidence` | `POST /api/v1/evidence` | 未调用接口 |
-| SHA-256 | 演示 64 位十六进制 | mock | `EvidenceFile.hash` | 无真实计算 |
+| 存证列表 | ~~9 个演示存证~~ real 从 bootstrap/证据列表接口读取；demo 仍用 `INITIAL_EVIDENCE_FILES` | `src/stores/platformStores.ts:60-76`；`src/stores/evidenceStore.ts:130-168` | `GET /api/v1/evidence` | real 已接入 |
+| 存证详情 | ~~`previewContent`、`chain`、`hash`~~ real 读取存证正文并按服务端哈希校验；demo 仍用种子字段 | `src/stores/evidenceStore.ts:224-267` | `GET /api/v1/evidence/:id/content` | real 已接入；正文缺失时显示后端错误 |
+| 核验锁定 | ~~本地 `verifyEvidence` 改状态/链~~ real 调核验接口，服务端校验确认/备注/版本并落库；demo 仍本地 | `src/stores/evidenceStore.ts:323-358`；`server/services/evidenceService.ts` | `PATCH /api/v1/evidence/:fileId/verify` | real 已接入；二次确认由前端发起 |
+| 补登存证 | 补登按钮把状态改为「待归档」；运行步骤另走真实 `save-evidence` 保存正文 | `FilesModule`；`runsStore.saveRunStepAsEvidence` | `PATCH /evidence/:fileId/verify`、`POST /runs/:id/save-evidence` | 部分实现；没有“为已有存证补正文”的专用接口 |
+| 删除存证 | real 不提供物理删除，只能归档；demo 仍可本地删除 | `deleteEvidenceFile`；`evidenceApi.archiveEvidence` | `POST /api/v1/evidence/:id/archive` | 按 PRD 保留不可物理删除；demo 删除不适用于 real |
+| 新增存证 | UI「新增存证」仍本地生成 `ev-${Date.now()}` 与固定 hash；真实入口是运行步骤保存为存证 | `addEvidenceFile`；`saveRunStepAsEvidence` | `POST /api/v1/evidence`、`POST /api/v1/runs/:id/save-evidence` | **生产缺陷/待修**：real 下未禁用本地新增按钮，可能插入假存证；接口本身已存在 |
+| SHA-256 | ~~演示 64 位十六进制~~ real 由服务端计算并校验；demo 仍用固定值 | `server/services/evidenceService.ts`；`server/test/m3Api.test.ts:226` | `EvidenceFile.hash` | real 已接入 |
 | 截屏预览 | `previewContent` 为路径或 `SCREENSHOT_PREVIEW` 占位 | `getEvidenceScreenshotUrl` | `EvidenceFile.previewContent` | 占位返回 null |
-| 证据链总览 | 本地合并所有 chain | `buildAllEvidenceChainEvents` | 无对应后端字段 | **无对应后端字段**；聚合视图 |
-| 存证筛选 | `待归档`/`存证缺失`/`已核验` 本地过滤 | `EvidencePanelViews` | `GET /evidence?status=` | 待实现 |
+| 证据链总览 | ~~本地合并所有 chain~~ real 读取目标证据链；demo 仍本地聚合 | `EvidencePanelViews.tsx:1937-1983`；`src/stores/evidenceStore.ts:269-294` | `GET /api/v1/goals/:id/evidence-chain` | real 已接入 |
+| 存证筛选 | 活动列表仍有前端过滤；归档列表已把 type/status 传给后端 | `EvidencePanelViews.tsx:1568-1595`；`src/stores/evidenceStore.ts:170-220` | `GET /api/v1/evidence?status=&type=` | 部分实现；活动列表尚未全部改为服务端筛选 |
 
 ---
 
@@ -107,13 +109,13 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 运行列表 | 3 个演示运行 | `INITIAL_RUNS` | `GET /api/v1/runs` | 待实现 |
-| 运行详情 | `steps` 演示日志 | `INITIAL_RUNS` | `AgentRun.steps` | 待实现 |
-| 暂停/继续 | 本地改 `运行中 ↔ 等待中` | `togglePauseRun` | `PATCH /runs/:id/state` | 未调用接口 |
-| 终止 | 本地改 `已终止`、running 步骤转 failed | `terminateRun` | `PATCH /runs/:id/state` | 不杀真实进程 |
-| 下发指令 | 本地追加 completed 步骤 | `sendRunInstruction` | `POST /runs/:id/steer` | server 只回显 |
-| 保存步骤为存证 | 本地新增存证 | `saveRunStepAsEvidence` | `POST /evidence` | 未调用接口 |
-| 沙箱终端 | 只读演示文本 | `RunsModule` | `GET /runs/:id/logs` | 未连接真实 PTY |
+| 运行列表 | ~~3 个演示运行~~ real 分页读取运行列表；demo 仍用 `INITIAL_RUNS` | `src/stores/runsStore.ts:161-208` | `GET /api/v1/runs` | real 已接入 |
+| 运行详情 | ~~`steps` 演示日志~~ real 读取运行详情、步骤游标和单事件；demo 仍用种子数据 | `src/stores/runsStore.ts:209-344` | `GET /api/v1/runs/:id`、`/steps`、`/events/:seq` | real 已接入 |
+| 暂停/继续 | demo 仍本地改状态；real 后端没有暂停/恢复接口 | `togglePauseRun` | `PATCH /runs/:id/state` | **MVP 不做（暂停/恢复已暂缓）**；依据 PRD FR-RUN-08、S-06，real 模式应隐藏控件 |
+| 终止 | ~~本地改 `已终止`、running 步骤转 failed~~ real 调终止接口并刷新运行；demo 仍本地改 | `src/stores/runsStore.ts:490-528` | `POST /api/v1/runs/:id/terminate` | real 已接入；当前后端先改库并作废审批，适配器会话在事件循环到达下一事件时才 stop，子单 C 正在改这一缺口 |
+| 下发指令 | 运行页 real 仍禁用并提示未接入；后端会话消息接口已支持运行中 steer 或无能力时下一轮降级 | `sendRunInstruction`；`conversationService` | `POST /api/v1/conversations/:id/messages` | 部分实现；运行页尚未调用，独立 `/runs/:id/steer` 不存在 |
+| 保存步骤为存证 | ~~本地新增存证~~ real 调 `save-evidence`，服务端计算哈希并幂等重放；demo 仍本地 | `src/stores/runsStore.ts:583-620` | `POST /api/v1/runs/:id/save-evidence` | real 已接入 |
+| 沙箱终端 | ~~只读演示文本~~ real 读取只读日志并按游标续拉；demo 仍回放演示文本 | `src/stores/runsStore.ts:345-390`；`RunsModule.tsx:1457-1493` | `GET /api/v1/runs/:id/logs` | real 日志已接入；未连接交互式 PTY |
 | CPU/内存遥测 | 未采集，页面明确提示 | `RunsPanelViews` | 无对应后端字段 | **无对应后端字段** |
 | 运行分段 | `overview/logs/tools/resources` | `runsPanelHelpers` | 无对应后端字段 | **无对应后端字段**；前端视图状态 |
 
@@ -154,7 +156,7 @@
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
 | 主题/字体/密度 | 本地 state | `PlatformContext` | 目标契约：用户偏好 | 无持久化接口 |
-| 每日预算 | 本地输入，`dailyBudgetRmb` | `SettingsModule` | 无对应后端字段 | **无对应后端字段**；规则已决：默认 ¥20，引导预填，不设上限需显式选择；80% 预警、100% 软停（PRD Q-01/Q-03、S-07） |
+| 每日预算 | ~~本地输入，`dailyBudgetRmb`~~ real 读取/保存预算接口，并驱动顶栏与 100% 门禁；demo 仍本地 | `src/stores/platformStores.ts:60-76`；`src/stores/budgetStore.ts` | `GET/PUT /api/v1/budget` | real 已接入 |
 | 默认分工方式 | 本地 state | `goalDivisionMode` | 目标契约：用户偏好 | 无持久化接口 |
 | 编辑器/会话/应用/通知 | `ExtendedSettingsState` + `localStorage` | `SettingsExtendedPanels` | 目标契约：用户偏好 | 无后端接口 |
 | 默认审批模式 | `confirm/full` 本地 | `SettingsExtendedPanels` | 目标契约：审批策略 | 无后端接口 |
@@ -169,9 +171,9 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 项目列表 | 同全局 | `INITIAL_PROJECTS` | `GET /projects` | 内存种子 |
+| 项目列表 | ~~同全局~~ real 同全局使用 bootstrap 快照；demo 仍用内存种子 | `src/stores/platformStores.ts:60-76` | `GET /api/v1/bootstrap`、`GET /api/v1/projects` | real 已接入；无分页 |
 | 打开目录 | 真实调用 fs/open | `LocalFolderModal` | 已实现 | 仅此链路真实 |
-| 移除项目 | 本地移除 | `removeProject` | 无对应接口 | 无 `DELETE /projects/:id` |
+| 移除项目 | 项目选择器调用真实软归档；旧入口仍只移除本地记录 | `projectsApi.archiveProject`；`removeProject` | `POST /api/v1/projects/:id/archive` | real 归档已接入；无物理删除 |
 | 存储路径/迁移 | 本地配置 | `SettingsExtendedPanels` | 无对应后端字段 | **无对应后端字段** |
 
 ### 7.5 模型来源（`model-sources`）
@@ -179,8 +181,8 @@
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
 | Provider 列表 | ~~10 个目录项~~ FE-08a（M1-3，`b20845d`）real 从 `GET /model-providers` 读取；demo 保留目录项 | `settingsStore` | `GET /model-providers` | ~~待实现~~ |
-| 登录态 | ~~“已登录（演示）”~~ real 不再伪造登录态，订阅来源显示「未验证」；真实探测仍未接 | `settingsStore` | `ModelProviderConfig.loggedIn` | 仍缺真实检测 |
-| 检测登录态 | 演示 toast | `SettingsModule` | 目标契约：`POST /providers/:id/detect` | 未定义/未实现 |
+| 登录态 | ~~“已登录（演示）”~~ real 不再伪造登录态，订阅来源显示「未验证」；Codex / Claude 可用 `GET /agents/detect` 的真实 CLI 探测结果 | `settingsStore.ts:425-536`；`SettingsModule.tsx:690-715` | `ModelProviderConfig.loggedIn`；`GET /api/v1/agents/detect` | 真实探测已接入 Codex / Claude；其他 Provider 无适配器时显示“没有可用的本机执行者检测适配器” |
+| 检测登录态 | ~~演示 toast~~ real 调 `GET /agents/detect` 并展示三态、版本与超时；没有独立的 `POST /providers/:id/detect` | `settingsStore.ts:425-536`；`server/routes/agentRoutes.ts:81-96` | `GET /api/v1/agents/detect` | 已接入；没有 Provider 级检测端点 |
 | 自定义厂商 | ~~本地增删改~~ FE-08a 已接真实 `POST/DELETE /model-providers`；demo 仍本地 | `CustomModelSourcesPanel`；`settingsStore` | 已实现 | ~~未调用接口~~ |
 | 连接测试 | ~~演示成功/失败~~ FE-08a 已接 `POST /model-providers/:id/test`；真实网关不可用时显示后端错误 | `CustomModelSourcesPanel`；`gatewayApi` | 已实现 | ~~未调用接口~~ |
 | 网关状态 | ~~固定 `running + 64288`~~ FE-08a 已接 `GET /gateway`；real 后端当前返回未配置 | `settingsStore`；`gatewayApi` | 已实现 | 真实网关数据待 FE-08b / BE-402b |
@@ -218,10 +220,10 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 工作树根目录 | `.nexus/worktrees` | `SettingsExtendedPanels` | 无对应后端字段 | **无对应后端字段** |
-| 分支前缀 | `work/` | 同上 | 无对应后端字段 | **无对应后端字段** |
-| 自动清理 | `true` | 同上 | 无对应后端字段 | **无对应后端字段** |
-| 最大并行 | `4` | 同上 | 无对应后端字段 | **无对应后端字段** |
+| 工作树根目录 | demo 本地值 `.nexus/worktrees`；real 由后端数据目录/worktrees 配置决定，页面不展示可编辑假值 | `SettingsExtendedPanels.tsx:1536-1547`；`server/app.ts:221-225` | 无用户配置 API | 无设置读写接口；real 只读说明 |
+| 分支前缀 | demo 本地值 `work/`；real 使用后端 worktree 命名规则 | `SettingsExtendedPanels.tsx:1549-1560`；`server/worktree/worktreeService.ts` | 无用户配置 API | 无设置读写接口；real 只读说明 |
+| 自动清理 | demo 本地开关；real 由 worktree 保留天数与启动/删除调度策略决定 | `SettingsExtendedPanels.tsx:1577-1585`；`server/worktree/worktreeStartupCleanup.ts:48` | 无用户配置 API | 无设置读写接口；real 只读说明 |
+| 最大并行 | demo 本地值；real 由后端 `settingsService.worktreeMaxParallel` 控制槽位 | `SettingsExtendedPanels.tsx:1562-1575`；`server/services/settingsService.ts:5-17` | 后端设置键已有，无通用设置读写 API | 无设置读写接口；real 不展示可编辑假值 |
 | 工作树实例列表 | ~~**不存在**~~ FE-08a 已接 `GET /worktrees`、清理、`40920` 与孤儿目录展示 | `worktreesApi`；`settingsStore` | 已实现 | ~~**无对应后端字段/接口**~~ |
 
 ### 7.10 关于与更新（`about`）
@@ -230,7 +232,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 版本号 | `v0.9.4-preview` 写死 | `SettingsModule` | 无对应后端字段 | **无对应后端字段** |
 | 更新检查 | 演示 toast | `SettingsModule` | 目标契约：更新服务 | **无对应后端字段/接口** |
-| 首次启动引导 | 本地 flag | `ONBOARDING_STORAGE_KEY` | 无对应后端字段 | **无对应后端字段** |
+| 首次启动引导 | real 完成/跳过状态写后端 `app_state:onboarding`；localStorage flag 仅作 demo 与首屏占位 | `FirstLaunchOnboarding.tsx:87-144`；`PlatformContext.tsx:53-75`；`server/routes/appStateRoutes.ts:22-37` | `GET/PUT /api/v1/app-state/onboarding` | 完成状态已接真实接口；FR-ONB-06 的逐步选择续接尚未持久化 |
 
 ### 7.11 扩展分页（`?dev=1`）
 
@@ -269,9 +271,9 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| Agent 列表 | 7 个演示 Agent | `INITIAL_AGENTS` | 目标契约：`GET /agents` | 未定义/未实现 |
+| Agent 列表 | 7 个演示 Agent；real 仍使用 `INITIAL_AGENTS` | `INITIAL_AGENTS`；`settingsStore.ts:201-206` | 目标契约：`GET /agents` | 未定义/未实现 |
 | Agent 详情 | 完整嵌套配置 | `INITIAL_AGENTS` | `AgentConfig` | 未定义/未实现 |
-| 新建 Agent | 本地复制 `INITIAL_AGENTS[0]` | `createAgent` | `POST /api/v1/agents` | server 只回显，前端未用 |
+| 新建 Agent | 本地复制 `INITIAL_AGENTS[0]`，不调用后端 | `settingsStore.ts:549-580` | `POST /api/v1/agents` | real 无智能体 CRUD；`POST /api/v1/agents` 只在 demo legacy 路由存在且前端未用 |
 | 发布版本 | 本地改 `currentVersion` | `publishAgentVersion` | 目标契约：`POST /agents/:id/publish` | 未定义/未实现 |
 | 运行评估 | 本地 toast/状态 | `runAgentEvaluation` | 目标契约：`POST /agents/:id/evaluate` | 未定义/未实现 |
 | 工具/知识/权限 | 本地 state | `AgentConfig` | 无对应后端字段 | **无对应后端字段/接口** |
@@ -285,8 +287,8 @@
 | 频道列表 | 演示频道 | `INITIAL_SPACE_CHANNELS` | 目标契约：`GET /channels` | 未定义/未实现 |
 | 私信列表 | 3 个演示私信 | `INITIAL_DM_THREADS` | 目标契约：`GET /dm-threads` | 未定义/未实现 |
 | 子智能体（私信） | `就绪/执行中/已完成` | `spaceHelpers` | 无对应后端字段 | **无对应后端字段**；与 `GoalSubAgentItem` 两套形状 |
-| 通知列表 | 4 条演示通知 | `INITIAL_NOTIFICATIONS` | 目标契约：`GET /notifications` | 未定义/未实现 |
-| 全部已读 | 调 `PATCH /api/v1/notifications/read-all` | `markAllNotificationsRead` | 已实现（内存） | 无持久化 |
+| 通知列表 | ~~4 条演示通知~~ real 从通知接口拉取并刷新；demo 仍用 `INITIAL_NOTIFICATIONS` | `src/stores/inboxStore.ts:193-205`；`src/components/layout/ProjectTopBar.tsx:186` | `GET /api/v1/notifications` | real 已接入 |
+| 全部已读 | ~~调 `PATCH /api/v1/notifications/read-all`~~ real 已落库并支持分类批量已读；demo 仍本地 | `src/stores/inboxStore.ts:207-225`；`server/test/be507-inbox.test.ts:359` | `POST/PATCH /api/v1/notifications/read-all` | real 已接入 |
 | 通知点击跳转 | 本地 `navigateToEntity` | `PlatformContext` | 无对应后端字段 | **无对应后端字段** |
 
 ---
@@ -295,9 +297,9 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| Agent 登录态检测 | 演示：识别 Codex/Claude Code，其余待接入 | `FirstLaunchOnboarding` | 目标契约：`AgentAdapter.detect()` | 未实现 |
-| 模型来源列表 | `createInitialModelProviders` | 同上 | `GET /model-providers` | 待实现 |
-| 引导完成 | `localStorage` flag | `ONBOARDING_STORAGE_KEY` | 无对应后端字段 | **无对应后端字段** |
+| Agent 登录态检测 | demo 为演示检测；real 按钮禁用并标「检测本机登录态（未接入）」，设置页已有 `GET /agents/detect` 可用 | `FirstLaunchOnboarding.tsx:237-252`；`settingsStore.ts:425-536` | `GET /api/v1/agents/detect` | 引导页尚未接线；后端检测与设置页已实现 |
+| 模型来源列表 | real 从 `GET /model-providers` 供数；demo 用 `createInitialModelProviders` | `FirstLaunchOnboarding.tsx:34-76`；`settingsStore.ts:648` | `GET /api/v1/model-providers` | real 已接入；模型名仍标「未验证模型名」 |
+| 引导完成 | real 写后端 `app_state:onboarding`，localStorage 仅作 demo 与首屏占位 | `FirstLaunchOnboarding.tsx:87-144`；`PlatformContext.tsx:53-75` | `GET/PUT /api/v1/app-state/onboarding` | 完成/跳过已接；逐步即时续接未实现 |
 
 ---
 
@@ -305,14 +307,23 @@
 
 以下内容目前**完全没有**对应的后端字段或接口，不能在后端文档中写成已支持：
 
-- 最近项目列表、引导完成 flag、侧边聊天记录、新标签页搜索索引。
-- 顶栏预算金额与每日重置规则。
+- 最近项目持久化、引导步骤的即时续接、侧边聊天记录，以及前端尚未接线的目标搜索索引。
 - 系统状态演示、UI 规范演示、对话框规范演示。
-- 任务交付物/提交/日志的派生视图、任务详情分段。
 - 运行 CPU/内存遥测、运行分段视图。
-- 存证删除接口、证据链总览聚合。
-- 工作流共享、试运行、连接器真实探测。
+- 物理删除存证、项目物理删除；按设计只允许归档。
+- 工作流 CRUD/共享/试运行/连接器真实探测。
+- 智能体 CRUD、工具/知识/权限/评估/版本发布的真实接口。
+- 预授权规则、低危自动放行。
 - 好友、语音、桌宠、导入、多模态、联网、钩子、梦、浏览器、电脑操控、远程控制。
 - 用户资料/认证/活动统计/设备指纹。
-- Agent 工具/知识/权限/评估/版本发布的真实接口。
-- 频道/私信接口；~~通知列表接口~~ 已由 BE-507a / FE-06a 接入。
+- 频道/私信接口。
+- ~~顶栏预算金额与每日重置规则~~、~~任务交付物/提交/日志的派生视图~~、~~证据链总览聚合~~、~~通知列表接口~~ 已接真实接口。
+
+---
+
+## 十三、AC-27 口径
+
+- AC-27 的责任范围是**默认 real 模式**（例如 `/?autostart=1`），不包括显式开发者模式 `?dev=1`。依据：`docs/PRD.md:271` 规定总管委派、多角色频道、私信、协同仿真只允许在 `?dev=1` 可达；`docs/PRD.md:525` 是当前检出中的 AC-27 行（FR-SYS-08 / NFR-09）。任务描述里提到的 `:546` 在当前文件中落在设置分区说明，`PRD.md:546-548` 同时确认 real 隐藏开发者分区与暂停/继续。
+- 默认 real 模式下，全部页面可见文字和真实数据不得出现「演示 / 仿真 / 模拟」或示例数据；`?dev=1` 的开发者内容不计入 AC-27。
+- 运行页暂停/继续依据 FR-RUN-08 与 S-06（`docs/PRD.md:323`、`:548`）属于 MVP 不做，默认 real 必须隐藏控件；demo 可保留用于视觉回归。
+- 现有扫描入口为 `e2e/real-mode-text.spec.ts`；RC-1-A 负责补充运行页展开步骤后的可见文字扫描、同屏锚点和 demo 正向对照。
