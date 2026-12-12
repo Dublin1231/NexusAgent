@@ -129,7 +129,7 @@ export function buildRealDomainHooks({ db, dispatcher, runs }: RealDomainHookDep
       if (!task?.goal_id) {
         throw new DomainError(ApiStatusCode.NOT_FOUND, `任务未绑定目标，无法重新派发：${taskId}`);
       }
-      await dispatcher.dispatchGoal(task.goal_id, actor, { taskId });
+      await dispatcher.dispatchGoal(task.goal_id, actor, { taskId, retry: true });
     },
     terminateActiveRun: (runId: string, actor: Parameters<RunService['terminate']>[1]) => {
       runs.terminate(runId, actor);
@@ -244,6 +244,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     budget,
     evidence,
     usage,
+    requestMerge: (taskId, actor) => merges.requestMerge(taskId, actor),
     // demo 为内存种子数据（没有真实仓库），不启用 worktree 隔离
     worktrees: config.dataMode === 'real' ? worktrees : null,
     adapterFactory,

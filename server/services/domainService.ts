@@ -649,6 +649,28 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
         actorId: actor.id,
         payload: { from: a.status, to: next, decision: input.decision, comment: input.comment ?? null, revision: Number(a.revision) },
       });
+      if (a.action_kind === 'merge' && (next === '已拒绝' || next === '已驳回') && a.task_id) {
+        const task = getTaskRow(a.task_id);
+        if (task.status === '待审批') {
+          const updated = db
+            .prepare('UPDATE tasks SET status = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?')
+            .run('进行中', now, task.id, task.version);
+          if (updated.changes !== 1) throw invalidTransition('任务', task.status, '进行中');
+          appendStateEvent(db, 'task_state_events', {
+            aggregateId: task.id,
+            eventType: 'task.status_changed',
+            actorType: actor.type,
+            actorId: actor.id,
+            payload: {
+              from: '待审批',
+              to: '进行中',
+              note: `合并审批${next}`,
+              approvalId: id,
+              revision: Number(a.revision),
+            },
+          });
+        }
+      }
       const goalId = approvalGoalId(a);
       if (goalId) projectGoal(db, goalId);
       return approvalRowToDto(getApprovalRow(id));
@@ -1122,7 +1144,9 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
     },
 
     createApproval(input: CreateApprovalInput, actor: Actor): ApprovalDto {
-      if (actor.type !== 'USER') throw forbidden('审批单只能由用户创建');
+      if (actor.type !== 'USER' && !(actor.type === 'SYSTEM' && input.actionKind === 'merge')) {
+        throw forbidden('审批单只能由用户创建');
+      }
       return db.transaction(() => {
         let goalId = input.goalId ?? null;
         let projectName = '';

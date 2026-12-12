@@ -25,13 +25,14 @@ import { RunTimeoutTracker, type RunTimeoutOptions, type TimeoutClass } from '..
 import type { WorktreeDto, WorktreeService } from '../worktree';
 import type { Actor } from './actor';
 import type { BudgetService } from './budgetService';
-import { createChangeService, type ChangeService } from './changeService';
+import { createChangeService, type ChangeService, type SnapshotResult } from './changeService';
 import type { EvidenceService } from './evidenceService';
 import { projectGoal } from './goalProjector';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
 import { USAGE_SOURCES, computeUsageCost, type UsageService, type UsageSource } from './usageService';
 
 const SYSTEM: Actor = { type: 'SYSTEM', id: 'run-orchestrator', name: '运行编排' };
+const AUTO_MERGE_ACTOR: Actor = { type: 'SYSTEM', id: 'merge-auto-requester', name: '平台（自动合并审批）' };
 /** 架构 §7.2 分级超时；goals/tasks 暂无 timeout_class 字段，本批统一按 coding 档 */
 const TIMEOUT_CLASS: TimeoutClass = 'coding';
 /** 预算软停：默认 graceMs，让当前 turn 自然结束后再停（架构 §8.3 的可选项才是 0） */
@@ -215,6 +216,8 @@ export function createRunService(deps: {
   timeoutTrackerFactory?: (options: RunTimeoutOptions) => RunTimeoutTracker;
   /** S-13 续接门禁（W 接线为 inboxRouter.service.assertRunResumeAllowed）；未注入时续接 fail-closed 42230 */
   assertRunResumeAllowed?: (runId: string) => RunResumeGateResult;
+  /** 运行成功且有变更时自动申请合并；未注入时保持原有运行收尾行为 */
+  requestMerge?: (taskId: string, actor: Actor) => Promise<unknown>;
 }) {
   const { db, slots, budget, evidence, worktrees, usage } = deps;
   let changeService = deps.changes ?? null;
@@ -1160,15 +1163,38 @@ export function createRunService(deps: {
       }
     } finally {
       const finalRow = getRow(runId);
+      let snapshot: SnapshotResult | null = null;
       if (finalRow.outcome === 'succeeded' && finalRow.worktree_id) {
         try {
-          await getChanges().snapshot(runId);
+          snapshot = await getChanges().snapshot(runId);
         } catch (err) {
           const detail =
             err instanceof DomainError
               ? { ...(err.extra ?? {}), message: err.message }
               : { message: err instanceof Error ? err.message : String(err) };
           diagnostic(runId, 'change.snapshot_failed', detail);
+        }
+      }
+      if (snapshot && snapshot.totalFiles > 0 && deps.requestMerge) {
+        const project = db
+          .prepare(
+            `SELECT p.is_git
+             FROM tasks t
+             JOIN goals g ON g.id = t.goal_id
+             JOIN projects p ON p.id = g.project_id
+             WHERE t.id = ?`
+          )
+          .get<{ is_git: number }>(finalRow.task_id);
+        if (Number(project?.is_git) === 1) {
+          try {
+            await deps.requestMerge(finalRow.task_id, AUTO_MERGE_ACTOR);
+          } catch (err) {
+            const detail =
+              err instanceof DomainError
+                ? { code: err.code, ...(err.extra ?? {}), message: err.message }
+                : { message: err instanceof Error ? err.message : String(err) };
+            diagnostic(runId, 'merge.auto_request_failed', { taskId: finalRow.task_id, ...detail });
+          }
         }
       }
       activeSessions.delete(runId);

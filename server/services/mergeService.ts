@@ -209,6 +209,11 @@ function parseConflictFiles(json: string | null): string[] {
   return [];
 }
 
+function isPendingMergeApprovalConflict(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /UNIQUE constraint failed: approvals\.task_id/i.test(message);
+}
+
 function toMergeDto(row: MergeRow): MergeDto {
   return {
     id: row.id,
@@ -355,6 +360,7 @@ export class MergeService {
   private readonly db: SqlDatabase;
   private readonly hooksProbe: HooksProbe;
   private gitPromise: Promise<GitService> | null = null;
+  private readonly inflightRequests = new Map<string, Promise<MergeRequestResult>>();
 
   constructor(private readonly options: MergeServiceOptions) {
     this.db = options.db;
@@ -512,7 +518,45 @@ export class MergeService {
     });
   }
 
-  async requestMerge(taskId: string, actor: Actor): Promise<MergeRequestResult> {
+  requestMerge(taskId: string, actor: Actor): Promise<MergeRequestResult> {
+    const existing = this.inflightRequests.get(taskId);
+    if (existing) return existing;
+    const request = this.requestMergeImpl(taskId, actor);
+    this.inflightRequests.set(taskId, request);
+    request.then(
+      () => {
+        if (this.inflightRequests.get(taskId) === request) this.inflightRequests.delete(taskId);
+      },
+      () => {
+        if (this.inflightRequests.get(taskId) === request) this.inflightRequests.delete(taskId);
+      }
+    );
+    return request;
+  }
+
+  private markTaskAwaitingApproval(taskId: string, actor: Actor, mergeId: string, approvalId: string): void {
+    const task = this.getTask(taskId);
+    if (task.status === '待审批' || task.status !== '进行中') return;
+    if (!canTransitionTask(task.status as TaskStatus, '待审批')) return;
+    const now = nowIso();
+    const updated = this.db
+      .prepare('UPDATE tasks SET status = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?')
+      .run('待审批', now, task.id, task.version);
+    if (updated.changes !== 1) {
+      if (this.getTask(taskId).status === '待审批') return;
+      throw invalidTransition('任务', task.status, '待审批');
+    }
+    appendStateEvent(this.db, 'task_state_events', {
+      aggregateId: task.id,
+      eventType: 'task.status_changed',
+      actorType: actor.type,
+      actorId: actor.id,
+      payload: { from: '进行中', to: '待审批', note: '合并审批已创建', mergeId, approvalId },
+    });
+    if (task.goal_id) projectGoal(this.db, task.goal_id);
+  }
+
+  private async requestMergeImpl(taskId: string, actor: Actor): Promise<MergeRequestResult> {
     const task = this.getTask(taskId);
     const worktree = this.getWorktree(taskId);
     const project = this.getProject(worktree.projectId);
@@ -537,6 +581,9 @@ export class MergeService {
     if (pending?.approval_id) {
       const approval = this.options.domain.getApproval(pending.approval_id);
       if (approval.status === '待审批') {
+        this.db.transaction(() =>
+          this.markTaskAwaitingApproval(taskId, actor, pending.id, pending.approval_id!)
+        );
         return {
           mergeId: pending.id,
           approvalId: pending.approval_id,
@@ -755,43 +802,67 @@ export class MergeService {
       `hooks ${hooks.entries.length} 个，读取失败 ${hooks.issues.length} 处`,
     ].join('；');
 
-    const approval = this.options.domain.createApproval(
-      {
-        title: `合并任务「${task.title}」到 ${targetBranch}`,
-        type: '敏感发布',
-        goalId: task.goal_id ?? undefined,
-        taskId: task.id,
-        actionSummary,
-        commitHash: sourceHead,
-        reason: `目标 ${targetBranch} HEAD ${expectedTargetHead} ${rebased ? '已由源分支包含，按当前值重新预检' : '未变化'}；策略 ${strategy}；hooks 读取失败 ${hooks.issues.length} 处`,
-        validityNote: `预期目标 HEAD ${expectedTargetHead}；执行前若变化将拒绝并转冲突处理`,
-        impacts,
-        evidenceSummary,
-        actionKind: 'merge',
-        commandText,
-      },
-      actor
-    );
-
-    const createdAt = nowIso();
-    this.db
-      .prepare(
-        `INSERT INTO merges
-          (id, task_id, approval_id, target_branch, source_branch, strategy, status,
-           expected_target_head, expected_source_head, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
-      )
-      .run(
-        mergeId,
-        task.id,
-        approval.id,
-        targetBranch,
-        sourceBranch,
-        strategy,
-        expectedTargetHead,
-        sourceHead,
-        createdAt
-      );
+    let approval: ApprovalDto;
+    try {
+      approval = this.db.transaction(() => {
+        const created = this.options.domain.createApproval(
+          {
+            title: `合并任务「${task.title}」到 ${targetBranch}`,
+            type: '敏感发布',
+            goalId: task.goal_id ?? undefined,
+            taskId: task.id,
+            actionSummary,
+            commitHash: sourceHead,
+            reason: `目标 ${targetBranch} HEAD ${expectedTargetHead} ${rebased ? '已由源分支包含，按当前值重新预检' : '未变化'}；策略 ${strategy}；hooks 读取失败 ${hooks.issues.length} 处`,
+            validityNote: `预期目标 HEAD ${expectedTargetHead}；执行前若变化将拒绝并转冲突处理`,
+            impacts,
+            evidenceSummary,
+            actionKind: 'merge',
+            commandText,
+          },
+          actor
+        );
+        this.db
+          .prepare(
+            `INSERT INTO merges
+              (id, task_id, approval_id, target_branch, source_branch, strategy, status,
+               expected_target_head, expected_source_head, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
+          )
+          .run(
+            mergeId,
+            task.id,
+            created.id,
+            targetBranch,
+            sourceBranch,
+            strategy,
+            expectedTargetHead,
+            sourceHead,
+            nowIso()
+          );
+        this.markTaskAwaitingApproval(task.id, actor, mergeId, created.id);
+        return created;
+      });
+    } catch (err) {
+      if (!isPendingMergeApprovalConflict(err)) throw err;
+      const pendingAfterConflict = this.findPendingMerge(taskId);
+      if (pendingAfterConflict?.approval_id) {
+        const existingApproval = this.options.domain.getApproval(pendingAfterConflict.approval_id);
+        if (existingApproval.status === '待审批') {
+          this.db.transaction(() =>
+            this.markTaskAwaitingApproval(taskId, actor, pendingAfterConflict.id, pendingAfterConflict.approval_id!)
+          );
+          return {
+            mergeId: pendingAfterConflict.id,
+            approvalId: pendingAfterConflict.approval_id,
+            approval: existingApproval,
+            merge: toMergeDto(pendingAfterConflict),
+            replayed: true,
+          };
+        }
+      }
+      throw err;
+    }
 
     return {
       mergeId,

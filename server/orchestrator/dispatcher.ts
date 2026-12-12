@@ -85,6 +85,8 @@ export interface DispatchPrecheckResult {
 
 export interface DispatchOptions {
   taskId?: string;
+  /** 用户显式重试「已阻塞」任务；仅由 domain retry 钩子传入，自动扫描不使用 */
+  retry?: boolean;
   willExecuteCommand?: boolean;
   priority?: number;
   commit?: string;
@@ -277,16 +279,11 @@ export function createDispatcher(deps: DispatcherDeps) {
       .prepare(
         `SELECT id, goal_id, title, description, status, owner_id, owner_name, branch, dependencies_json
          FROM tasks
-         WHERE goal_id = ? AND status <> '已完成'
-           AND NOT EXISTS (
-             SELECT 1 FROM runs r WHERE r.task_id = tasks.id AND r.outcome = 'succeeded'
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM runs r WHERE r.task_id = tasks.id AND r.status IN ('等待中', '运行中', '待人工干预')
-           )
+         WHERE goal_id = ?
          ORDER BY created_at, rowid`
       )
-      .all<TaskRow>(goalId);
+      .all<TaskRow>(goalId)
+      .filter((task) => isTaskDispatchable(task));
 
   const taskRow = (taskId: string, goalId: string): TaskRow => {
     const row = deps.db
@@ -319,12 +316,48 @@ export function createDispatcher(deps: DispatcherDeps) {
         .get(taskId)
     );
 
-  const hasSucceededRun = (taskId: string): boolean =>
+  const hasPendingMergeApproval = (taskId: string): boolean =>
     Boolean(
       deps.db
-        .prepare("SELECT 1 FROM runs WHERE task_id = ? AND outcome = 'succeeded' LIMIT 1")
+        .prepare(
+          "SELECT 1 FROM approvals WHERE task_id = ? AND action_kind = 'merge' AND status = '待审批' LIMIT 1"
+        )
         .get(taskId)
     );
+
+  const latestSucceededRunAt = (taskId: string): string | null =>
+    deps.db
+      .prepare(
+        `SELECT COALESCE(ended_at, updated_at) AS at
+         FROM runs
+         WHERE task_id = ? AND outcome = 'succeeded'
+         ORDER BY COALESCE(ended_at, updated_at) DESC, rowid DESC
+         LIMIT 1`
+      )
+      .get<{ at: string | null }>(taskId)?.at ?? null;
+
+  const latestRejectedMergeApprovalAt = (taskId: string): string | null =>
+    deps.db
+      .prepare(
+        `SELECT COALESCE(decided_at, updated_at) AS at
+         FROM approvals
+         WHERE task_id = ? AND action_kind = 'merge' AND status IN ('已拒绝', '已驳回')
+         ORDER BY COALESCE(decided_at, updated_at) DESC, rowid DESC
+         LIMIT 1`
+      )
+      .get<{ at: string | null }>(taskId)?.at ?? null;
+
+  function isTaskDispatchable(task: Pick<TaskRow, 'id' | 'status'>, options: DispatchOptions = {}): boolean {
+    if (hasLiveRun(task.id)) return false;
+    if (task.status === '待开始') return true;
+    if (options.retry && task.status === '已阻塞') return true;
+    if (task.status !== '进行中') return false;
+    if (hasPendingMergeApproval(task.id)) return false;
+    const succeededAt = latestSucceededRunAt(task.id);
+    if (!succeededAt) return true;
+    const rejectedAt = latestRejectedMergeApprovalAt(task.id);
+    return rejectedAt !== null && rejectedAt > succeededAt;
+  }
 
   function resolveAdapterId(): string | null {
     if (!deps.adapterFactory) return null;
@@ -380,10 +413,10 @@ export function createDispatcher(deps: DispatcherDeps) {
       });
     }
 
-    if (task.status === '已完成' || hasSucceededRun(task.id) || hasLiveRun(task.id)) {
+    if (!isTaskDispatchable(task, options)) {
       issues.push({
         reason: 'no_tasks',
-        message: `任务「${task.title}」状态为「${task.status}」或已有成功/进行中的运行，不能再次派发`,
+        message: `任务「${task.title}」状态为「${task.status}」或已有成功/进行中的运行/待审批合并，不能再次派发`,
         details: { taskId: task.id, status: task.status },
       });
     }
@@ -670,7 +703,7 @@ export function createDispatcher(deps: DispatcherDeps) {
   async function precheckGoal(goalId: string, options: DispatchOptions = {}): Promise<DispatchPrecheckResult> {
     const goal = goalRow(goalId);
     const tasks = remainingTasks(goalId);
-    if (tasks.length === 0) {
+    if (tasks.length === 0 && !options.taskId) {
       throwPrecheckFailure([{ reason: 'no_tasks', message: `目标 ${goalId} 没有待派发任务` }], emptySummary());
     }
     const task = options.taskId ? taskRow(options.taskId, goalId) : tasks[0];
