@@ -411,6 +411,7 @@ export function createRunService(deps: {
       now,
       now
     );
+    db.prepare('UPDATE approvals SET rule_id = ? WHERE id = ?').run(policy?.ruleId ?? null, approvalId);
     db.prepare('INSERT INTO approval_revisions (approval_id, revision, snapshot_json, created_at) VALUES (?, 1, ?, ?)').run(
       approvalId,
       JSON.stringify({
@@ -431,6 +432,7 @@ export function createRunService(deps: {
         commitHash: run.commit_ref,
         revision: 1,
         version: 1,
+        ruleId: policy?.ruleId ?? null,
       }),
       now
     );
