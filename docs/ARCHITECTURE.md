@@ -130,7 +130,7 @@ server/
 |---|---|---|---|
 | 40003 | 409 | 非法状态转换（已有） | 「该事项状态已变化，已为你刷新」 |
 | 40901–40904 | 409 | 幂等冲突 / 版本冲突 / 超出重放窗口 / 已存在（已有） | 同现有 |
-| ★42210 | 422 | 派发前校验失败，`data.reasons[]`：`not_git`/`executor_disabled`/`not_logged_in`/`budget_exceeded`/`gateway_down` | 列出原因 + 跳转按钮 |
+| ★42210 | 422 | 派发前校验失败，`data.reasons[]`：`not_git`/`no_goal`/`executor_disabled`/`not_logged_in`/`budget_exceeded`/`gateway_down`/`model_unavailable`/`agent_unavailable`/`no_tasks` | 列出原因 + 跳转按钮 |
 | ★42220 | 422 | 预算已达 100% | 禁用并就地说明 |
 | ★42230 | 422 | 能力未验证 / 命令派发门禁（`steer` / `approvalControl` / `processTreeKill` / `worktreeCompatible` 未验证；含 VR-212 Codex 通过前拦截所有 Codex 命令类任务） | 按钮禁用并展示明确提示文案（FE-03/04/06/08） |
 | ★40910 | 409 | 合并冲突，`data.conflicts[]` | 三个处理选项 |
@@ -312,7 +312,7 @@ ALTER TABLE evidence ADD COLUMN file_path TEXT;
 | 对象 | 补充 |
 |---|---|
 | Run | 新增转换 `运行中 ⇄ 待人工干预`（审批挂起 / 决定已回传）、`待人工干预 → 已终止`；`outcome` 增加 `interrupted`、`start_failed` |
-| Task | 运行开始 → 进行中；运行成功且有变更 → 平台生成合并审批 → 待审批；合并成功 → 已完成；运行失败则保持进行中，由用户重试或取消（FR-TASK-09）。**实现对齐（2026-12-11）**：`PATCH /tasks/:id/state` 的 retry 起点只允许「已阻塞」「已完成」，cancel 只允许「待开始」「进行中」；无目标任务 retry 返回 HTTP 404 / `40400` fail-closed。原文「运行失败后处于进行中即可重试」与当前代码不一致，是否调整状态机为「进行中可重试」**待决**。run.started 时任务「待开始 → 进行中」已实现（`1a81e1a`）；「运行成功且有变更 → 平台生成合并审批」尚未实现，目前要显式调用 merge-request，这一项待决 |
+| Task | 运行开始 → 进行中；运行成功且有变更 → 平台生成合并审批 → 待审批；合并成功 → 已完成；运行失败则保持进行中，由用户重试或取消（FR-TASK-09）。**实现对齐（2026-12-11）**：`PATCH /tasks/:id/state` 的 retry 起点只允许「已阻塞」「已完成」，cancel 只允许「待开始」「进行中」；无目标任务 retry 返回 HTTP 404 / `40400` fail-closed。原文「运行失败后处于进行中即可重试」与当前代码不一致，是否调整状态机为「进行中可重试」**待决**。run.started 时任务「待开始 → 进行中」已实现（`1a81e1a`）。**自动合并审批（2026-12-12）**：运行成功、目标项目为 Git 仓库、已有 worktree 且变更快照有 pending changes 时，平台以 SYSTEM（`merge-auto-requester`）自动生成一张合并审批并置任务「待审批」；同一任务同一时刻最多一张待审批合并审批，由 migration 019 的 partial unique index 兜底；审批被拒绝或驳回后任务回到「进行中」并可重新派发 |
 | Goal.threadStatus | `GoalProjector` 自动推导：有运行中的 → running；有待审批 → pending_approval；全部完成 → done；其余 → idle |
 | Worktree | creating → ready ⇄ in_use → merged → removing → removed；任何状态都可能进入 failed / orphaned |
 
