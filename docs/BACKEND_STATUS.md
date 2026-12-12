@@ -68,20 +68,20 @@ Windows 本机未出现 `better-sqlite3` 安装失败，因此没有需要抄录
 
 | 项 | 结果 | 证据 |
 | :--- | :--- | :--- |
-| real 不挂载 legacy Gemini 兜底 | `/api/gemini/chat` 与 `/api/gemini/generate-workflow` 返回 HTTP 422 + `42201`，`message: "对话后端未接入"`，`data: null`，不含 `reply/workflow` | `server/routes/geminiRoutes.ts:5-12`；`server/app.ts:155`；`server/test/realModeHonesty.test.ts` |
+| real 不挂载 legacy Gemini 兜底 | **已移除（BE-510a `06577b5`）**：`geminiRoutes.ts` 在基线中已不存在，`server/app.ts` 不再导入或挂载 `/api/gemini/*`，也不再有旧的 42201 兜底 | `server/app.ts:19-53`（路由导入清单无 gemini）；`docs/ARCHITECTURE.md:654` |
 | real `GET /api/v1/model-providers` 不返回演示内容 | 不返回“演示账号”、`loggedIn: true`、固定 `gatewayActualPort: 64288`、`vendor-deepseek`；订阅来源 `accountLabel/loggedIn/loginCheckStatus` 为 `null`，`custom-api` 网关字段为 `null`，`gatewayVendors` 来自数据库 | `src/data/agentCatalog.ts:292-330`；`server/routes/m3Routes.ts:131-133`；`server/test/realModeHonesty.test.ts` |
-| real 前端 `sendMessage` 不伪造助手回复 | 42201 时只追加“对话后端未接入”系统提示；网络失败或其他非 200 在 real 模式也只追加“对话请求失败，未生成回复”，不再走本地 `fallbackContent` 伪造回复；demo 行为不变 | `src/context/PlatformContext.tsx:1169-1260` |
+| real 前端 `sendMessage` 不伪造助手回复 | real 只调用 `POST /api/v1/conversations/:id/messages` 并在成功后刷新快照；失败只弹“消息追加未成功”，不追加本地助手回复。demo 仍本地追加“对话后端未接入”系统提示 | `src/stores/goalsStore.ts:333-348,370-445`；`src/services/api/conversationsApi.ts:120-124` |
 | 类型放宽 | `ModelProviderConfig.accountLabel/loggedIn/loginCheckStatus/gatewayStatus` 允许 `null` | `src/types/platform.ts:74-82` |
 
 ### B. 前端接真实后端（三处）
 
 | 项 | 结果 | 证据 |
 | :--- | :--- | :--- |
-| 顶栏预算 | real 读取 `GET /api/v1/budget`；`dailyBudgetRmb=null` 显示“未设置预算”，不告警不拦截；有预算显示 `预算 ¥x · 已用 ¥y`；设置页保存/清除调用 `PUT /api/v1/budget` | `src/context/PlatformContext.tsx:481-489,579-595,827-845`；`src/components/layout/ProjectTopBar.tsx:146-166`；`src/components/modules/SettingsModule.tsx:1366-1420` |
+| 顶栏预算 | real 读取 `GET /api/v1/budget`；`dailyBudgetRmb=null` 显示“未设置预算”，不告警不拦截；有预算显示 `今日 ¥x / ¥y`；设置页保存/清除调用 `PUT /api/v1/budget` | `src/stores/budgetStore.ts:50-78,91-97`；`src/stores/platformStores.ts:60-77`；`src/components/layout/ProjectTopBar.tsx:299-307`；`src/components/modules/SettingsModule.tsx:674-690,1489-1517` |
 | 设置 → 模型来源 | real 读取 `GET /api/v1/model-providers`；自定义厂商新增/删除走真实 API；Key 只显示“已配置 / 末四位”；订阅登录态显示“未验证”；网关启停/模拟失败/连接测试在 real 禁用或提示未接入 | `src/components/modules/SettingsModule.tsx:1584-1848`；`src/components/modules/CustomModelSourcesPanel.tsx` |
-| 设置 → 执行者 | real 读取 `GET /api/v1/executors`；新建/编辑走 `POST/PATCH`；状态显示“未验证”；删除按钮禁用并提示后端无删除接口 | `src/components/modules/SettingsModule.tsx:1855-1973`；`src/context/PlatformContext.tsx:791-825` |
+| 设置 → 执行者 | real 读取 `GET /api/v1/executors`；新建/编辑走 `POST/PATCH`，删除走软删除；状态显示“未验证” | `src/stores/settingsStore.ts:350-422`；`src/components/modules/SettingsModule.tsx:2038-2216` |
 | 层测试 | 预算读取/设置/清除、模型来源读取/创建/删除、执行者读取/创建/更新各 1 条 | `src/services/realDataApi.test.ts`（6 条） |
-| e2e | real 模式在设置页设置预算 → 顶栏显示 `预算 ¥100`；清空后 → 顶栏显示“未设置预算” | `e2e/smoke.spec.ts:28-47` |
+| e2e | real 模式在设置页设置预算 → 顶栏包含 `100`；清空后 → 顶栏显示“未设置预算” | `e2e/smoke.spec.ts:43-70` |
 
 ### C. 测试缺口补齐
 
@@ -493,16 +493,16 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | 页面/区域 | 现状 | 证据 |
 | :--- | :--- | :--- |
 | 运行页 `RunsModule` | demo 仍用 `INITIAL_RUNS`；real 已接列表/详情/步骤/原始事件/只读日志/终止/排队/步骤保存为存证（FE-04a、BE-503b）；运行页 steer 与发起新运行仍禁用；暂停/继续属于 MVP 范围外，real 应隐藏而非展示“未接入” | `src/stores/runsStore.ts`；`src/components/modules/RunsModule.tsx`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
-| 编排页 `WorkflowsModule` | `INITIAL_WORKFLOWS`；新建/发布/试运行本地模拟 | `src/context/PlatformContext.tsx:459`；`docs/FRONTEND_MOCK_GAPS.md` §6 |
-| 智能体模块 | `INITIAL_AGENTS`；能力/模型配置为演示目录 | `src/context/PlatformContext.tsx:463` |
+| 编排页 `WorkflowsModule` | `INITIAL_WORKFLOWS`；新建/发布/试运行本地模拟 | `src/data/initialData.ts:1183-1191`；`src/stores/runsStore.ts:154-156`；`docs/FRONTEND_MOCK_GAPS.md` §6 |
+| 智能体模块 | `INITIAL_AGENTS`；能力/模型配置为演示目录 | `src/stores/settingsStore.ts:206`；`src/data/initialData.ts:1363` |
 | 收件箱通知 | ~~审批已 real；通知后端已落库（BE-507a），但前端 `notifications` 仍是 `INITIAL_NOTIFICATIONS`~~ FE-06a（M1-3，`b20845d`）已接通知列表/read-all 与收件箱 real 数据 | `src/stores/inboxStore.ts`；`server/services/notificationService.ts` |
 | 设置-预授权/工作树/好友/归档/钩子 | 预授权/好友/归档/钩子仍为组件内 `useState`；~~工作树为本地状态~~ FE-08a 已接 worktree 列表/清理/`40920` | `src/components/modules/SettingsExtendedPanels.tsx`；`src/services/api/worktreesApi.ts` |
-| 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/context/PlatformContext.tsx:408-410` |
+| 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/stores/settingsStore.ts:205,537-542` |
 | 空间/私信 | `INITIAL_SPACE_CHANNELS` / `INITIAL_DM_THREADS` | `src/components/modules/ChatModule.tsx:151-152` |
 | 对话消息发送/工具卡片/推理摘要/侧边聊天 | real 经 `POST /api/v1/conversations/:id/messages` 追加用户消息，不生成助手回复；`/api/gemini` 调用已移除（BE-510a），AI 会话后端仍未接入；demo 仅本地追加系统提示 | `src/stores/goalsStore.ts:370-444`；`src/services/api/conversationsApi.ts:120`；`docs/FRONTEND_MOCK_GAPS.md` §2.2 |
 | 任务交付物/提交/日志 | real 任务列表来自 bootstrap 快照；详情、提交、交付物分页、运行日志与状态动作已由 FE-02（M1-6 `da3f044`）接入；依赖图仅基础分层，拓扑布局与 real 新建任务仍待接 | `src/components/modules/TasksPanelViews.tsx`；`src/services/api/tasksApi.ts`；`docs/FRONTEND_MOCK_GAPS.md` §3 |
 | 存证截屏/补登/删除 | 列表与核验已 real；截屏占位、补登/删除仍有本地路径 | `docs/FRONTEND_MOCK_GAPS.md` §4 |
-| 项目最近列表/分支刷新 | 项目列表/打开已 real；最近项目在 `localStorage`，分支/Commit 不自动刷新 | `src/context/PlatformContext.tsx:390-396`；`docs/FRONTEND_MOCK_GAPS.md` §1 |
+| 项目最近列表/分支刷新 | 项目列表/打开已 real；最近项目在 `localStorage`，分支/Commit 不自动刷新 | `src/utils/workbenchHelpers.ts:425-449`；`src/stores/goalsStore.ts:151-158`；`docs/FRONTEND_MOCK_GAPS.md` §1 |
 | 右侧面板子智能体/变更/终端/新标签搜索 | 子智能体/终端/新标签仍本地派生；~~变更本地派生~~ FE-05（M1-3，`b20845d`）已接真实 changes/merge API | `src/components/modules/RightPanelTabViews.tsx`；`src/services/api/changesApi.ts` |
 
 ---
@@ -569,10 +569,10 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 
 | 问题 | 处理 |
 | :--- | :--- |
-| real `sendMessage` 在非 42201 失败时仍可能生成本地伪造助手回复 | 已修：real 模式任何非 200/网络失败都只显示“未生成回复”系统提示；demo 保持原 fallback。`src/context/PlatformContext.tsx:1169-1260` |
-| e2e 预算步骤原先通过 API 设置，未验证设置页 UI | 已改：e2e 点击顶栏预算 → 设置页输入/保存 → 返回应用断言顶栏；再清空并断言“未设置预算”。`e2e/smoke.spec.ts:28-47` |
+| real `sendMessage` 在非 42201 失败时仍可能生成本地伪造助手回复 | 已修：real 只调用会话消息接口，失败仅提示“消息追加未成功”，不再生成本地伪造助手回复；demo 保持原“对话后端未接入”提示。`src/stores/goalsStore.ts:333-348,370-445` |
+| e2e 预算步骤原先通过 API 设置，未验证设置页 UI | 已改：e2e 点击顶栏预算 → 设置页输入/保存 → 返回应用断言顶栏；再清空并断言“未设置预算”。`e2e/smoke.spec.ts:43-70` |
 | real 模型来源订阅 `models` 仍来自静态目录 | 未改行为：前端明确标注“未验证模型名”；是否在 API 层置空需产品确认。已列入第九节第 11 项。 |
-| 执行者删除无后端接口 | 未改行为：real 前端删除按钮禁用并提示；已列入第九节第 12 项。 |
+| 执行者删除无后端接口 | 已实现：`DELETE /api/v1/executors/:id` 软删除与前端入口已接线（第九节第 12 项）；本节保留为历史问题记录。 |
 | `GET /model-providers` / `GET /executors` 忽略分页过滤 | 未改行为：当前返回全量；已列入第九节第 20 项。 |
 | `BACKEND_API_CONTRACT.md` 多处仍把已实现接口标为“待实现/只回显” | 已修：同步目标域、任务、审批、存证、执行者、SSE、健康接口与 §17 状态。 |
 | `docs/DOMAIN_MODEL.md` §2.12/2.13/§7 仍写 demo 固定值与“待定” | 已修：补 real 可空字段、未验证语义、预算来源与 OQ-04 决策。 |
