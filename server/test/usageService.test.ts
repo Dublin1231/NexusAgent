@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'child_process';
 import { openDatabase } from '../db/driver';
 import { runMigrations } from '../db/migrate';
 import { createBudgetService } from '../services/budgetService';
@@ -152,6 +153,10 @@ test('seedBuiltinPricing：重复调用不重复插入', () => {
 // ---------------------------------------------------------------- HTTP 契约 + runs 汇总
 async function withServer(env: Record<string, string>, fn: (srv: TestServer) => Promise<void>, extra = {}) {
   const dir = makeTempDir('nexus-usage-');
+  execFileSync('git', ['init', '--quiet', dir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.name', 'Usage Test'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.email', 'usage@example.invalid'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '--quiet', '-m', 'init'], { stdio: 'ignore' });
   const srv = await startTestServer(env, extra);
   try {
     await srv.api('/api/v1/projects/open', { method: 'POST', json: { path: dir } });
@@ -205,8 +210,25 @@ test('runs 汇总：emitUsage 触发后 usage_records 入账且 token/cost/usage
         method: 'PUT',
         json: { modelPattern: 'fake-model-v1', inputPerMtokRmb: 10, cachedInputPerMtokRmb: 1, outputPerMtokRmb: 20 },
       });
-      const task = (await srv.api('/api/v1/tasks', { method: 'POST', json: { title: '用量汇总' } })).body.data;
-      const started = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId: task.id, commit: 'a1b2c3d' } });
+      const project = srv.db!
+        .prepare('SELECT id, directory_path FROM projects WHERE archived_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1')
+        .get<{ id: string; directory_path: string }>()!;
+      const goal = await srv.api('/api/v1/goals', {
+        method: 'POST',
+        json: {
+          projectId: project.id,
+          prompt: '只读用量汇总文档',
+          divisionMode: 'single',
+          providerId: 'custom-api',
+          model: 'fake-model-v1',
+        },
+      });
+      assert.equal(goal.status, 200, JSON.stringify(goal.body));
+      const taskId = goal.body.data.goal.goalTaskIds[0];
+      const commit = execFileSync('git', ['-C', project.directory_path, 'rev-parse', '--short=7', 'HEAD'], {
+        encoding: 'utf8',
+      }).trim();
+      const started = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId, commit } });
       assert.equal(started.status, 200, JSON.stringify(started.body));
       await srv.runs.waitFor(started.body.data.id);
 

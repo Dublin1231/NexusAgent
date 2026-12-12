@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { execFileSync } from 'child_process';
 import express from 'express';
 import fs from 'fs';
 import os from 'os';
@@ -39,10 +40,19 @@ async function openInbox(page: Page) {
   await page.getByRole('button', { name: /打开全部收件箱/ }).click();
 }
 
-async function createProject(ctx: ApiCtx): Promise<{ id: string; dir: string }> {
+function initGitRepo(dir: string): string {
+  execFileSync('git', ['init', '--quiet', dir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.name', 'Nexus E2E'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.email', 'nexus-e2e@example.invalid'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '--quiet', '-m', 'init'], { stdio: 'ignore' });
+  return execFileSync('git', ['-C', dir, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+}
+
+async function createProject(ctx: ApiCtx): Promise<{ id: string; dir: string; commit: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-e2e-apv-proj-'));
+  const commit = initGitRepo(dir);
   const opened = await api(ctx, 'POST', '/api/v1/projects/open', { path: dir });
-  return { id: opened.project.id, dir };
+  return { id: opened.project.id, dir, commit };
 }
 
 async function createGoalViaUi(page: Page, prompt: string) {
@@ -282,7 +292,7 @@ test.describe('BE-326：运行触发审批 → 决策回传挂起 hooks', () => 
     await createGoalViaUi(page, prompt);
     const goal = await findGoal(ctx, prompt);
     const taskId = goal.goalTaskIds[0];
-    const run = await api(ctx, 'POST', '/api/v1/runs', { taskId, commit: SHA });
+    const run = await api(ctx, 'POST', '/api/v1/runs', { taskId, commit: project.commit });
     await expect.poll(async () => (await api(ctx, 'GET', `/api/v1/runs/${run.id}`)).status, { timeout: 15_000 }).toBe(
       '待人工干预'
     );

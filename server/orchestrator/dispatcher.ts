@@ -41,6 +41,7 @@ const READ_ONLY_HINTS = /(方案|评审|梳理|分析|设计|调研|文档|总�
 
 export type DispatchPrecheckReason =
   | 'not_git'
+  | 'no_goal'
   | 'executor_disabled'
   | 'not_logged_in'
   | 'budget_exceeded'
@@ -87,6 +88,8 @@ export interface DispatchOptions {
   willExecuteCommand?: boolean;
   priority?: number;
   commit?: string;
+  /** POST /runs 由 runs.start 负责预算拦截，预检不得提前改写 40904。 */
+  skipBudgetCheck?: boolean;
 }
 
 export interface DispatchRunItem {
@@ -297,10 +300,29 @@ export function createDispatcher(deps: DispatcherDeps) {
     return row;
   };
 
+  const taskById = (taskId: string): TaskRow => {
+    const row = deps.db
+      .prepare(
+        `SELECT id, goal_id, title, description, status, owner_id, owner_name, branch, dependencies_json
+         FROM tasks
+         WHERE id = ?`
+      )
+      .get<TaskRow>(taskId);
+    if (!row) throw notFound('任务', taskId);
+    return row;
+  };
+
   const hasLiveRun = (taskId: string): boolean =>
     Boolean(
       deps.db
         .prepare("SELECT 1 FROM runs WHERE task_id = ? AND status IN ('等待中', '运行中', '待人工干预') LIMIT 1")
+        .get(taskId)
+    );
+
+  const hasSucceededRun = (taskId: string): boolean =>
+    Boolean(
+      deps.db
+        .prepare("SELECT 1 FROM runs WHERE task_id = ? AND outcome = 'succeeded' LIMIT 1")
         .get(taskId)
     );
 
@@ -358,6 +380,14 @@ export function createDispatcher(deps: DispatcherDeps) {
       });
     }
 
+    if (task.status === '已完成' || hasSucceededRun(task.id) || hasLiveRun(task.id)) {
+      issues.push({
+        reason: 'no_tasks',
+        message: `任务「${task.title}」状态为「${task.status}」或已有成功/进行中的运行，不能再次派发`,
+        details: { taskId: task.id, status: task.status },
+      });
+    }
+
     const resolved = resolveExecutor(deps.db, goal, task);
     if (resolved.issue) issues.push(resolved.issue);
     const adapterId = resolveAdapterId();
@@ -405,19 +435,21 @@ export function createDispatcher(deps: DispatcherDeps) {
       }
     }
 
-    const budget = deps.budget.status();
-    summary.budget = budget;
-    try {
-      deps.budget.assertNotPaused('派发目标');
-    } catch (err) {
-      if (err instanceof DomainError && err.code === ApiStatusCode.BUDGET_PAUSED) {
-        issues.push({
-          reason: 'budget_exceeded',
-          message: err.message,
-          details: { budget },
-        });
-      } else {
-        throw err;
+    if (!options.skipBudgetCheck) {
+      const budget = deps.budget.status();
+      summary.budget = budget;
+      try {
+        deps.budget.assertNotPaused('派发目标');
+      } catch (err) {
+        if (err instanceof DomainError && err.code === ApiStatusCode.BUDGET_PAUSED) {
+          issues.push({
+            reason: 'budget_exceeded',
+            message: err.message,
+            details: { budget },
+          });
+        } else {
+          throw err;
+        }
       }
     }
 
@@ -479,6 +511,31 @@ export function createDispatcher(deps: DispatcherDeps) {
     return { goalId: goal.id, taskId: task.id, summary, issues };
   }
 
+  async function inspectTaskById(taskId: string, options: DispatchOptions): Promise<DispatchPrecheckResult> {
+    const task = taskById(taskId);
+    if (!task.goal_id) {
+      return {
+        goalId: '',
+        taskId: task.id,
+        summary: emptySummary(),
+        issues: [
+          {
+            reason: 'no_goal',
+            message: `任务 ${task.id} 未绑定目标，不能派发`,
+            details: { taskId: task.id },
+          },
+        ],
+      };
+    }
+    return precheckTask(goalRow(task.goal_id), task, options);
+  }
+
+  async function precheckTaskById(taskId: string, options: DispatchOptions = {}): Promise<DispatchPrecheckResult> {
+    const result = await inspectTaskById(taskId, options);
+    if (result.issues.length > 0) throwPrecheckFailure(result.issues, result.summary);
+    return result;
+  }
+
   function throwPrecheckFailure(issues: DispatchPrecheckIssue[], summary: DispatchPrecheckSummary): never {
     throw new DomainError(
       ApiStatusCode.DISPATCH_PRECHECK_FAILED,
@@ -531,23 +588,14 @@ export function createDispatcher(deps: DispatcherDeps) {
     if (state.status !== 'dispatching' || state.activeRunId) return;
     while (state.nextIndex < state.taskIds.length) {
       const taskId = state.taskIds[state.nextIndex];
-      const goal = goalRow(state.goalId);
-      const task = taskRow(taskId, state.goalId);
-      if (hasLiveRun(task.id)) {
-        state.status = 'stopped';
-        state.issues.push({
-          reason: 'agent_unavailable',
-          message: `任务 ${task.id} 已有排队或运行中的运行，不能重复派发`,
-          details: { taskId: task.id },
-        });
-        return;
-      }
-      const precheck = await precheckTask(goal, task, state.options);
+      const precheck = await inspectTaskById(taskId, state.options);
       if (precheck.issues.length > 0) {
         state.status = 'stopped';
         state.issues.push(...precheck.issues);
         return;
       }
+      const goal = goalRow(state.goalId);
+      const task = taskRow(taskId, state.goalId);
       startTask(state, goal, task, precheck.summary);
       const last = state.dispatched[state.dispatched.length - 1];
       last.queuePosition = queuePositionOf(last.runId);
@@ -695,6 +743,7 @@ export function createDispatcher(deps: DispatcherDeps) {
 
   return {
     dispatchGoal,
+    precheckTaskById,
     startPrechecked,
     precheckGoal,
     cancelQueued,

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'child_process';
 import type { AdapterFactory } from '../agents/adapterFactory';
 import { FakeAgentAdapter } from '../agents/fakeAgentAdapter';
 import { AgentAdapterError } from '../agents/types';
@@ -31,7 +32,7 @@ import { createRunService } from '../services/runService';
 import { createSettingsService } from '../services/settingsService';
 import { SlotService } from '../services/slotService';
 import type { EnsureWorktreeResult, WorktreeService } from '../worktree';
-import { makeTempDir, removeTempDirWithRetry, startTestServer } from './helpers';
+import { makeTempDir, removeTempDirWithRetry, startTestServer, type TestServer } from './helpers';
 
 const ACTOR = { type: 'SYSTEM' as const, id: 'run-service-test', name: 'runService.test' };
 const USER = { type: 'USER' as const, id: 'u-approver', name: '审批人' };
@@ -206,6 +207,28 @@ function seedGoalTask(db: SqlDatabase, options: SeedOptions = {}): { taskId: str
   return { taskId, projectDir };
 }
 
+async function createPublicGoalTask(srv: TestServer, dir: string) {
+  execFileSync('git', ['init', '--quiet', dir], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.name', 'Run Service Test'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'config', 'user.email', 'run-service@example.invalid'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', dir, 'commit', '--allow-empty', '--quiet', '-m', 'init'], { stdio: 'ignore' });
+  const opened = await srv.api('/api/v1/projects/open', { method: 'POST', json: { path: dir } });
+  assert.equal(opened.status, 200, JSON.stringify(opened.body));
+  const goal = await srv.api('/api/v1/goals', {
+    method: 'POST',
+    json: {
+      projectId: opened.body.data.id,
+      prompt: '只读日志文档',
+      divisionMode: 'single',
+      providerId: 'codex',
+      model: 'gpt-5.3-codex',
+    },
+  });
+  assert.equal(goal.status, 200, JSON.stringify(goal.body));
+  const commit = execFileSync('git', ['-C', dir, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' }).trim();
+  return { taskId: goal.body.data.goal.goalTaskIds[0], commit };
+}
+
 type WorktreesDep = Pick<WorktreeService, 'ensureForTask'>;
 
 function createRig(adapterFactory: AdapterFactory | null, worktrees?: WorktreesDep) {
@@ -328,8 +351,8 @@ test('runService：NEXUS_ADAPTER=fake 时 adapter_id 落库为 fake，且写 run
   const srv = await startTestServer({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', NEXUS_ADAPTER: 'fake' });
   const workdir = makeTempDir('nexus-rs-http-workdir-');
   try {
-    const { taskId } = seedGoalTask(srv.db!, { projectDir: workdir });
-    const created = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId, commit: 'a1b2c3d' } });
+    const { taskId, commit } = await createPublicGoalTask(srv, workdir);
+    const created = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId, commit } });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     await srv.runs.waitFor(created.body.data.id);
     const run = (await srv.api(`/api/v1/runs/${created.body.data.id}`)).body.data;
@@ -787,8 +810,8 @@ test('runService：GET /runs/:id/logs 返回日志数组，afterSeq 非法返回
   const srv = await startTestServer({ NEXUS_DATA_MODE: 'real', NEXUS_FS_MODE: 'real', NEXUS_ADAPTER: 'fake' });
   const workdir = makeTempDir('nexus-rs-logs-');
   try {
-    const { taskId } = seedGoalTask(srv.db!, { projectDir: workdir });
-    const created = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId, commit: 'a1b2c3d' } });
+    const { taskId, commit } = await createPublicGoalTask(srv, workdir);
+    const created = await srv.api('/api/v1/runs', { method: 'POST', json: { taskId, commit } });
     assert.equal(created.status, 200, JSON.stringify(created.body));
     await srv.runs.waitFor(created.body.data.id);
 
