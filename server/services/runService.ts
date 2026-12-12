@@ -29,7 +29,7 @@ import { createChangeService, type ChangeService } from './changeService';
 import type { EvidenceService } from './evidenceService';
 import { projectGoal } from './goalProjector';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
-import { USAGE_SOURCES, type UsageService, type UsageSource } from './usageService';
+import { USAGE_SOURCES, computeUsageCost, type UsageService, type UsageSource } from './usageService';
 
 const SYSTEM: Actor = { type: 'SYSTEM', id: 'run-orchestrator', name: '运行编排' };
 /** 架构 §7.2 分级超时；goals/tasks 暂无 timeout_class 字段，本批统一按 coding 档 */
@@ -306,6 +306,7 @@ export function createRunService(deps: {
     return stopped;
   }
 
+  let usagePricingRunId: string | null = null;
   const sink = createRunEventSink({
     allocateStepSeq: (runId) => nextStepSeq(runId),
     projectStep: (runId, step) => {
@@ -320,6 +321,27 @@ export function createRunService(deps: {
            ended_at = excluded.ended_at`
       ).run(runId, step.seq, step.kind, step.title, step.status, step.detailJson, step.startedAt, step.endedAt);
     },
+    resolveCostRmb: usage
+      ? (input) => {
+          if (!usagePricingRunId) return null;
+          const row = db
+            .prepare(
+              `SELECT e.provider_id, e.vendor_id
+               FROM runs r
+               LEFT JOIN executors e ON e.id = r.executor_id
+               WHERE r.id = ?`
+            )
+            .get<{ provider_id: string | null; vendor_id: string | null }>(usagePricingRunId);
+          return computeUsageCost(usage.listPricing(), {
+            model: input.model,
+            providerId: row?.provider_id ?? null,
+            vendorId: row?.vendor_id ?? null,
+            inputTokens: input.inputTokens,
+            cachedInputTokens: input.cachedInputTokens,
+            outputTokens: input.outputTokens,
+          }).costRmb;
+        }
+      : undefined,
     emitUsage: usage
       ? (runId: string, u: ProjectedRunUsage) => {
           const row = db
@@ -334,8 +356,8 @@ export function createRunService(deps: {
           const source: UsageSource = (USAGE_SOURCES as readonly string[]).includes(u.source)
             ? (u.source as UsageSource)
             : 'agent_event';
-          db.transaction(() => {
-            const recorded = usage.recordUsage({
+          const recorded = db.transaction(() => {
+            const result = usage.recordUsage({
               id: newId('usage'),
               runId,
               projectId: row?.project_id ?? null,
@@ -358,8 +380,11 @@ export function createRunService(deps: {
                  usage_source = ?,
                  updated_at = ?
                WHERE id = ?`
-            ).run(u.inputTokens, u.outputTokens, recorded.costRmb, recorded.costRmb, source, nowIso(), runId);
+            ).run(u.inputTokens, u.outputTokens, result.costRmb, result.costRmb, source, nowIso(), runId);
+            return result;
           });
+          u.costRmb = recorded.costRmb;
+          u.sseEvent.data.costRmb = recorded.costRmb;
           if (budget.checkAfterUsage().level === 'paused') stopAllForBudget();
         }
       : undefined,
@@ -389,9 +414,9 @@ export function createRunService(deps: {
     db.prepare(
       `INSERT INTO approvals (id, goal_id, task_id, run_id, pending_call_id, action_kind, command_text,
          title, type, requester_actor_type, requester_id, requester_name, project_name, status,
-         action_summary, impacts_json, evidence_summary_json, reason, validity_note, commit_hash,
+         action_summary, impacts_json, evidence_summary_json, reason, validity_note, commit_hash, rule_id,
          revision, version, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AGENT', ?, ?, ?, '待审批', ?, '[]', '[]', ?, '', ?, 1, 1, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AGENT', ?, ?, ?, '待审批', ?, '[]', '[]', ?, '', ?, ?, 1, 1, ?, ?)`
     ).run(
       approvalId,
       run.goal_id,
@@ -408,10 +433,10 @@ export function createRunService(deps: {
       actionSummary,
       reason,
       run.commit_ref,
+      policy?.ruleId ?? null,
       now,
       now
     );
-    db.prepare('UPDATE approvals SET rule_id = ? WHERE id = ?').run(policy?.ruleId ?? null, approvalId);
     db.prepare('INSERT INTO approval_revisions (approval_id, revision, snapshot_json, created_at) VALUES (?, 1, ?, ?)').run(
       approvalId,
       JSON.stringify({
@@ -675,7 +700,12 @@ export function createRunService(deps: {
       diagnostic(runId, 'event.unknown', { reason: outcome.reason, sequence: ev.sequence, type: ev.type });
       return 'continue';
     }
-    sink.consume(runId, ev);
+    usagePricingRunId = runId;
+    try {
+      sink.consume(runId, ev);
+    } finally {
+      usagePricingRunId = null;
+    }
     db.transaction(() => {
       db.prepare('INSERT INTO run_events (run_id, sequence, event_type, payload_json, received_at) VALUES (?, ?, ?, ?, ?)').run(
         runId,

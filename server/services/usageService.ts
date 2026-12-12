@@ -43,6 +43,22 @@ export interface RecordUsageResult {
   matchedPattern: string | null;
 }
 
+export interface UsageCostInput {
+  model?: string | null;
+  providerId?: string | null;
+  vendorId?: string | null;
+  inputTokens?: number | null;
+  cachedInputTokens?: number | null;
+  outputTokens?: number | null;
+}
+
+export interface UsageCostResult {
+  costRmb: number | null;
+  priceKnown: 0 | 1;
+  isSubscription: boolean;
+  matchedPattern: string | null;
+}
+
 export interface UpsertPriceInput {
   modelPattern: string;
   vendorId?: string | null;
@@ -122,6 +138,30 @@ export function computeCostRmb(row: PricingRow, inputTokens: number, cachedInput
   return Math.round(raw * 1_000_000) / 1_000_000;
 }
 
+/** 计价唯一真源：recordUsage 与 run.usage 都从这里取 costRmb。 */
+export function computeUsageCost(prices: PricingRow[], input: UsageCostInput): UsageCostResult {
+  const model = str(input.model) ?? '';
+  const vendorId = str(input.vendorId);
+  const providerId = str(input.providerId);
+  const inputTokens = num(input.inputTokens);
+  const cachedInputTokens = num(input.cachedInputTokens);
+  const outputTokens = num(input.outputTokens);
+  const isSubscription = vendorId === null && providerId !== null && SUBSCRIPTION_PROVIDERS.has(providerId);
+  if (isSubscription) {
+    return { costRmb: 0, priceKnown: 1, isSubscription: true, matchedPattern: null };
+  }
+  const matched = matchPrice(prices, model, vendorId);
+  if (!matched) {
+    return { costRmb: null, priceKnown: 0, isSubscription: false, matchedPattern: null };
+  }
+  return {
+    costRmb: computeCostRmb(matched, inputTokens, cachedInputTokens, outputTokens),
+    priceKnown: 1,
+    isSubscription: false,
+    matchedPattern: matched.model_pattern,
+  };
+}
+
 export function seedBuiltinPricing(db: SqlDatabase): number {
   return db.transaction(() => {
     let inserted = 0;
@@ -159,23 +199,14 @@ export function createUsageService(
       const cachedInputTokens = num(input.cachedInputTokens);
       const outputTokens = num(input.outputTokens);
       const totalTokens = input.totalTokens != null ? num(input.totalTokens) : inputTokens + outputTokens;
-
-      const isSubscription = vendorId === null && providerId !== null && SUBSCRIPTION_PROVIDERS.has(providerId);
-      let costRmb: number | null = null;
-      let priceKnown: 0 | 1 = 0;
-      let matchedPattern: string | null = null;
-
-      if (isSubscription) {
-        costRmb = 0;
-        priceKnown = 1;
-      } else {
-        const matched = matchPrice(listPricing(), model, vendorId);
-        if (matched) {
-          costRmb = computeCostRmb(matched, inputTokens, cachedInputTokens, outputTokens);
-          priceKnown = 1;
-          matchedPattern = matched.model_pattern;
-        }
-      }
+      const priced = computeUsageCost(listPricing(), {
+        model,
+        providerId,
+        vendorId,
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+      });
 
       db.prepare(
         `INSERT INTO usage_records
@@ -194,14 +225,20 @@ export function createUsageService(
         cachedInputTokens,
         outputTokens,
         totalTokens,
-        costRmb,
+        priced.costRmb,
         input.source,
-        priceKnown,
+        priced.priceKnown,
         localDateOf(at, opts.timeZone),
         at.toISOString()
       );
 
-      return { id: input.id, costRmb, priceKnown, isSubscription, matchedPattern };
+      return {
+        id: input.id,
+        costRmb: priced.costRmb,
+        priceKnown: priced.priceKnown,
+        isSubscription: priced.isSubscription,
+        matchedPattern: priced.matchedPattern,
+      };
     },
 
     /** 用户覆盖价格：同 model_pattern + vendor_id 上覆盖为 source='user' */
