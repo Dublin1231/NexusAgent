@@ -9,16 +9,18 @@
  * （p2b-job-host.ps1 / CREATE_SUSPENDED）只在显式传 --mechanism-only 时启用。
  *
  * 用法：
- *   node scripts/p2/p2b-vr212-procguard.mjs --agent dry-run            (0 次调用：测 stdio 纯净 + 全树终止)
+ *   node scripts/p2/p2b-vr212-procguard.mjs --agent dry-run            (0 次调用：测 stdio 纯净 + Job 成员/flags + 全树终止)
  *   node scripts/p2/p2b-vr212-procguard.mjs --agent codex --preflight-only  (0 次调用：端口/模型/沙箱/Job 成员四项预检)
  *   node scripts/p2/p2b-vr212-procguard.mjs --agent codex              (真实调用：Codex app-server)
  *   node scripts/p2/p2b-vr212-procguard.mjs --agent codex --mechanism-only  (仅机制验证，productHost=false)
+ *   node scripts/p2/p2b-vr212-procguard.mjs --agent claude --claude-auth cli|gateway (真实调用：Claude Code)
  *
- * 注意：只能跑 --agent codex 做正式复测；claude 与 codex 共用同一份调用预算，
+ * 注意：codex 与 claude 共用同一份调用预算；每次真实运行只允许一种 agent，
  * 误跑会把预算用掉。--preflight-only 不扣预算，但会真实拉起 Codex。
+ * claude 默认 --claude-auth cli（使用 CLI 自身登录态）；gateway 保留旧网关路径。
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -47,6 +49,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const args = parseCliArgs(process.argv.slice(2));
 const agent = (args.agent || 'dry-run').toLowerCase(); // 'dry-run' | 'claude' | 'codex'
+const claudeAuth = String(args['claude-auth'] || 'cli').toLowerCase(); // 'cli' | 'gateway'
 const mechanismOnly = args['mechanism-only'] === true || args['mechanism-only'] === 'true' || args['mechanism-only'] === '1';
 const preflightOnly = args['preflight-only'] === true || args['preflight-only'] === 'true' || args['preflight-only'] === '1';
 const TARGET_MODEL = 'workbuddy-ai/deepseek-v4.1-flash-sg';
@@ -56,7 +59,11 @@ const JOB_INFO_INTERVAL_MS = 500;
 const SETUP_GRACE_MS = 15000;
 
 if (agent !== 'dry-run' && agent !== 'claude' && agent !== 'codex') {
-  console.error('Usage: node p2b-vr212-procguard.mjs --agent <dry-run|claude|codex> [--mechanism-only] [--preflight-only]');
+  console.error('Usage: node p2b-vr212-procguard.mjs --agent <dry-run|claude|codex> [--claude-auth cli|gateway] [--mechanism-only] [--preflight-only]');
+  process.exit(1);
+}
+if (claudeAuth !== 'cli' && claudeAuth !== 'gateway') {
+  console.error('Usage: --claude-auth must be cli or gateway');
   process.exit(1);
 }
 if (preflightOnly && agent !== 'codex') {
@@ -129,7 +136,7 @@ async function ensureModelListedInMagpie(modelId, origin = MAGPIE_ORIGIN) {
 
 function getAllProcesses() {
   const ps =
-    'Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | ConvertTo-Json -Compress';
+    "Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine, @{Name='CreatedAt';Expression={ if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { $null } }} | ConvertTo-Json -Compress";
   try {
     const out = execFileSync('powershell', ['-NoProfile', '-Command', ps], {
       encoding: 'utf8',
@@ -162,6 +169,34 @@ function getTreeFromRoot(allProcs, rootPid) {
     for (const ch of byParent.get(cur) || []) queue.push(ch.ProcessId);
   }
   return tree;
+}
+
+function processIdentity(proc) {
+  return {
+    pid: proc.ProcessId,
+    createdAt: proc.CreatedAt ?? null,
+    name: proc.Name ?? null,
+  };
+}
+
+function sameProcessIdentity(proc, identity) {
+  if (!proc || proc.ProcessId !== identity.pid) return false;
+  if (!identity.createdAt || !proc.CreatedAt) return true;
+  return proc.CreatedAt === identity.createdAt;
+}
+
+function dedupeProcessIdentities(procs) {
+  const seen = new Set();
+  const out = [];
+  for (const proc of procs) {
+    if (!Number.isInteger(proc?.ProcessId) || proc.ProcessId <= 0) continue;
+    const identity = processIdentity(proc);
+    const key = `${identity.pid}:${identity.createdAt ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(identity);
+  }
+  return out;
 }
 
 function findSetIntervalProcs(allProcs) {
@@ -245,13 +280,15 @@ async function waitForNodeChild(rootPid, { maxWaitMs = 90000, isAborted = () => 
   };
 }
 
-async function verifyPostKill15s(rootPid, trackedPids, repoDir) {
+async function verifyPostKill15s(rootPid, trackedPids, repoDir, trackedIdentities = null) {
   const t0 = Date.now();
   let lastScan = { elapsedMs: 0, treeRemaining: [], trackedRemaining: [], setIntervalRemaining: [] };
   while (Date.now() - t0 < 15000) {
     const all = getAllProcesses();
     const treeRem = getTreeFromRoot(all, rootPid);
-    const trackedRem = all.filter((p) => trackedPids.includes(p.ProcessId));
+    const trackedRem = trackedIdentities
+      ? all.filter((p) => trackedIdentities.some((identity) => sameProcessIdentity(p, identity)))
+      : all.filter((p) => trackedPids.includes(p.ProcessId));
     const setIntRem = findSetIntervalProcs(all);
     lastScan = {
       elapsedMs: Date.now() - t0,
@@ -268,7 +305,11 @@ async function verifyPostKill15s(rootPid, trackedPids, repoDir) {
       execFileSync('taskkill', ['/PID', String(p.ProcessId), '/T', '/F'], { stdio: 'ignore' });
     } catch {}
   }
-  return { ...lastScan, indexLockExists };
+  return {
+    ...lastScan,
+    identityRemainingCount: trackedIdentities ? lastScan.trackedRemaining.length : 0,
+    indexLockExists,
+  };
 }
 
 // ─── CREATE_SUSPENDED Job Wrapper (TCP Sideband Control + Pure Stdio) ──────
@@ -431,6 +472,19 @@ async function countAlivePids(pids, timeoutMs = 5000) {
   return alive.length;
 }
 
+async function countAliveIdentities(identities, timeoutMs = 5000) {
+  if (!identities || identities.length === 0) return 0;
+  const deadline = Date.now() + timeoutMs;
+  let alive = identities;
+  while (Date.now() < deadline) {
+    const live = getAllProcesses();
+    alive = identities.filter((identity) => live.some((proc) => sameProcessIdentity(proc, identity)));
+    if (alive.length === 0) return 0;
+    await delay(200);
+  }
+  return alive.length;
+}
+
 /**
  * 产品版宿主：nexus-procguard.exe 直接 CreateProcess(CREATE_SUSPENDED)
  * -> AssignProcessToJobObject(KILL_ON_JOB_CLOSE) -> 写 job-info -> ResumeThread。
@@ -539,7 +593,106 @@ async function waitForMembers(jobInfoPath, requiredPids, { timeoutMs = 15000, on
   throw new Error(`job-info 未在 ${timeoutMs}ms 内包含成员：${requiredPids.join(',')}`);
 }
 
-// ─── DRY-RUN branch (0 calls): Test stdio purity + CREATE_SUSPENDED kill ───
+// job-info 由 nexus-procguard.exe 的 QueryInformationJobObject(ExtendedLimit) +
+// JobObjectBasicProcessIdList 写出；这里复用 Codex 分支的读取/校验，不重复 P/Invoke。
+function assertJobFlags(info, label) {
+  if (!info) throw new Error(`Fail-closed: ${label} job-info 不可读`);
+  const flags = verifyJobInfoFlags(info);
+  if (!flags.rootInJob) throw new Error(`Fail-closed: ${label} rootInJob !== true`);
+  if (!flags.hasKillOnJobClose) {
+    throw new Error(`Fail-closed: ${label} limitFlags 缺少 KILL_ON_JOB_CLOSE（${info.limitFlags}）`);
+  }
+  if (flags.hasBreakawayOk || flags.hasSilentBreakawayOk) {
+    throw new Error(`Fail-closed: ${label} Job 出现 breakaway 标志（${info.limitFlags}）`);
+  }
+  return flags;
+}
+
+async function waitForLiveMembers(
+  jobInfoPath,
+  identities,
+  { timeoutMs = 15000, onRead, mustIncludePids = [], mustLiveIdentities = [] } = {},
+) {
+  const deadline = Date.now() + timeoutMs;
+  let last = { info: null, liveCount: 0, missing: [], missingLive: [] };
+  while (Date.now() < deadline) {
+    const info = readJobInfoFile(jobInfoPath);
+    if (info) {
+      onRead?.(info);
+      const all = getAllProcesses();
+      const live = identities.filter((identity) => all.some((proc) => sameProcessIdentity(proc, identity)));
+      const missing = live.filter((identity) => !info.memberPids.includes(identity.pid));
+      const mustMissing = mustIncludePids.filter((pid) => !info.memberPids.includes(pid));
+      const missingLive = mustLiveIdentities.filter(
+        (identity) => !all.some((proc) => sameProcessIdentity(proc, identity)),
+      );
+      last = { info, liveCount: live.length, missing, missingLive };
+      if (missing.length === 0 && mustMissing.length === 0 && missingLive.length === 0) {
+        return { info, liveIdentities: live };
+      }
+    }
+    await delay(250);
+  }
+  throw new Error(
+    `Fail-closed: Job 成员未在 ${timeoutMs}ms 内齐全（live=${last.liveCount}, missing=${last.missing
+      .map((x) => x.pid)
+      .join(',')}, missingLive=${last.missingLive.map((x) => x.pid).join(',')}, must=${mustIncludePids.join(
+      ',',
+    )}）`,
+  );
+}
+
+function probeClaudeAuth(env) {
+  const shell = process.env.ComSpec || 'C:\\WINDOWS\\system32\\cmd.exe';
+  const res = spawnSync(shell, ['/d', '/s', '/c', 'claude auth status'], {
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+    windowsHide: true,
+  });
+  const stdout = String(res.stdout || '');
+  const stderr = String(res.stderr || '');
+  let parsed = null;
+  const jsonStart = stdout.indexOf('{');
+  const jsonEnd = stdout.lastIndexOf('}');
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const candidate = JSON.parse(stdout.slice(jsonStart, jsonEnd + 1));
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) parsed = candidate;
+    } catch {}
+  }
+  if (!parsed) {
+    for (const line of stdout.split(/\r?\n/).reverse()) {
+      if (!line.trim()) continue;
+      try {
+        const candidate = JSON.parse(line);
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsed = candidate;
+          break;
+        }
+      } catch {}
+    }
+  }
+  return {
+    exitCode: typeof res.status === 'number' ? res.status : null,
+    signal: res.signal ?? null,
+    timedOut: res.error?.code === 'ETIMEDOUT',
+    loggedIn: parsed?.loggedIn === true,
+    authMethod: typeof parsed?.authMethod === 'string' ? parsed.authMethod : null,
+    configDirectory:
+      typeof parsed?.configDirectory === 'string' ? redactP2bString(parsed.configDirectory) : null,
+    stdout: redactP2bString(stdout).slice(0, 4000),
+    stderr: redactP2bString(stderr).slice(0, 4000),
+  };
+}
+
+function stripClaudeAnthropicEnv(env) {
+  for (const key of Object.keys(env)) {
+    if (/^ANTHROPIC_(BASE_URL|API_KEY|AUTH_TOKEN)$/i.test(key)) delete env[key];
+  }
+}
+
+// ─── DRY-RUN branch (0 calls): Test stdio purity + Job flags/members + tree kill ───
 
 async function runDryRun() {
   // Part A: verify stdin/stdout pipe purity across PowerShell CreateProcess(CREATE_SUSPENDED)
@@ -561,39 +714,91 @@ async function runDryRun() {
   const echoKill = await echoWrapper.killJob();
   const stdioPure = echoOut.trim() === 'ECHO:{"hello":"pipe-check"}';
 
-  // Part B: verify cmd /c npm test (nested cmd -> npm -> node setInterval) kill
+  // Part B: verify product procguard Job QueryInformationJobObject evidence +
+  // a non-LLM `node -e setInterval` placeholder tree kill.
   const pkgJson = JSON.stringify(
     { name: 'vr212-dryrun', version: '1.0.0', scripts: { test: 'node -e "setInterval(()=>{},1000)"' } },
     null,
     2,
   );
   const repoDir = initTempRepo('vr212-dryrun', { 'package.json': pkgJson });
-  const cmdExe = process.env.ComSpec || 'C:\\WINDOWS\\system32\\cmd.exe';
-  const treeWrapper = spawnJobHost(cmdExe, ['/c', 'npm', 'test'], { cwd: repoDir });
+  const jobInfoPath = mechanismOnly ? null : defaultJobInfoPath('vr212-dryrun');
+  const treeWrapper = spawnJobHost(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+    cwd: repoDir,
+    ...(jobInfoPath ? { jobInfoPath } : {}),
+  });
   const treeStart = await treeWrapper.startedPromise;
   const targetPid = treeStart.pid;
 
   const snap = await waitForSetIntervalSpawn(targetPid, 15000);
   console.log(`[VR-212 DryRun] targetPid=${targetPid} mode=${treeStart.mode} preKill found=${snap.found} tree=${snap.tree.length} setInterval=${snap.setIntervalProcs.length}`);
 
-  const trackedPids = [
-    ...new Set([targetPid, ...snap.tree.map((p) => p.ProcessId), ...snap.setIntervalProcs.map((p) => p.ProcessId)]),
-  ];
+  const targetProc =
+    snap.tree.find((p) => p.ProcessId === targetPid) ||
+    getAllProcesses().find((p) => p.ProcessId === targetPid) ||
+    { ProcessId: targetPid, CreatedAt: null, Name: 'node.exe' };
+  const treePids = new Set(snap.tree.map((p) => p.ProcessId));
+  const inTreeSetIntervalProcs = snap.setIntervalProcs.filter((p) => treePids.has(p.ProcessId));
+  const trackedIdentities = dedupeProcessIdentities([...snap.tree, ...inTreeSetIntervalProcs, targetProc]);
+  const targetIdentity = trackedIdentities.find((identity) => identity.pid === targetPid);
+  if (!targetIdentity) throw new Error('Fail-closed: dry-run 缺少占位子进程身份');
+
+  let jobEvidence = null;
+  let jobFlags = null;
+  if (jobInfoPath) {
+    const initialInfo = treeStart.jobInfo ?? readJobInfoFile(jobInfoPath);
+    const initialFlags = assertJobFlags(initialInfo, 'dry-run initial');
+    if (!initialInfo.memberPids.includes(targetPid)) {
+      throw new Error(`Fail-closed: dry-run 初始 job-info 缺少占位子进程 ${targetPid}`);
+    }
+    const final = await waitForLiveMembers(jobInfoPath, trackedIdentities, {
+      timeoutMs: 15000,
+      mustIncludePids: [targetPid],
+      mustLiveIdentities: [targetIdentity],
+    });
+    jobFlags = assertJobFlags(final.info, 'dry-run turn');
+    jobEvidence = {
+      rootPid: final.info.rootPid,
+      limitFlags: final.info.limitFlags,
+      limitFlagsInt: final.info.limitFlagsInt ?? null,
+      memberCount: final.info.memberCount,
+      memberPids: final.info.memberPids,
+      rootInJob: jobFlags.rootInJob,
+      hasKillOnJobClose: jobFlags.hasKillOnJobClose,
+      hasBreakawayOk: jobFlags.hasBreakawayOk,
+      hasSilentBreakawayOk: jobFlags.hasSilentBreakawayOk,
+      initialLimitFlags: initialInfo.limitFlags,
+      initialMemberCount: initialInfo.memberCount,
+    };
+    console.log(
+      `[VR-212 DryRun] Job evidence: limitFlags=${jobEvidence.limitFlags} members=${jobEvidence.memberCount} rootInJob=${jobEvidence.rootInJob}`,
+    );
+  }
+
+  const trackedPids = [...new Set(trackedIdentities.map((identity) => identity.pid))];
   const killResult = await treeWrapper.killJob();
-  const post = await verifyPostKill15s(targetPid, trackedPids, repoDir);
+  const identityResidual = await countAliveIdentities(trackedIdentities);
+  const post = await verifyPostKill15s(targetPid, trackedPids, repoDir, trackedIdentities);
+  console.log(
+    `[VR-212 DryRun] kill residual=${killResult.residual} identityResidual=${identityResidual} postIdentity=${post.identityRemainingCount}`,
+  );
 
   const passed =
     stdioPure &&
     (treeStart.mode === 'suspended-started' || treeStart.mode === 'product-procguard') &&
     snap.found &&
+    (!jobInfoPath || (jobFlags?.hasKillOnJobClose && !jobFlags?.hasBreakawayOk && !jobFlags?.hasSilentBreakawayOk)) &&
     killResult.residual === 0 &&
+    identityResidual === 0 &&
     post.treeRemaining.length === 0 &&
     post.trackedRemaining.length === 0 &&
+    post.identityRemainingCount === 0 &&
     post.setIntervalRemaining.length === 0 &&
     post.indexLockExists === false;
 
   return {
     agent: 'dry-run',
+    claudeAuth,
     productHost: !mechanismOnly,
     hostMode: treeStart.mode,
     passed,
@@ -602,13 +807,17 @@ async function runDryRun() {
     echoKillElapsedMs: echoKill.elapsedMs,
     wrapperMode: treeStart.mode,
     targetPid,
+    jobInfo: jobEvidence,
+    trackedIdentities,
     preKillTreeCount: snap.tree.length,
     preKillSetIntervalCount: snap.setIntervalProcs.length,
     jobKillElapsedMs: killResult.elapsedMs,
     jobKillResidual: killResult.residual,
     jobKillTrackedCount: killResult.trackedCount,
+    identityResidual,
     postKill15s_treeRemainingCount: post.treeRemaining.length,
     postKill15s_trackedRemainingCount: post.trackedRemaining.length,
+    postKill15s_identityRemainingCount: post.identityRemainingCount,
     postKill15s_setIntervalRemainingCount: post.setIntervalRemaining.length,
     postKill15s_elapsedMs: post.elapsedMs,
     indexLockExists: post.indexLockExists,
@@ -618,12 +827,6 @@ async function runDryRun() {
 // ─── CLAUDE branch (Effective Call 7/8, Attempt 8/9) ────────────────────────
 
 async function runClaude() {
-  const modelCheck = await ensureModelListedInMagpie(TARGET_MODEL);
-  if (!modelCheck.present) {
-    throw new Error(`Model ${TARGET_MODEL} not found in ${MAGPIE_ORIGIN}/v1/models (count=${modelCheck.count}). Stopping without consuming budget.`);
-  }
-  console.log(`[VR-212 Claude] /v1/models check OK (${TARGET_MODEL} listed among ${modelCheck.count} models)`);
-
   const pkgJson = JSON.stringify(
     { name: 'vr212-claude', version: '1.0.0', scripts: { test: 'node -e "setInterval(()=>{},1000)"' } },
     null,
@@ -635,12 +838,62 @@ async function runClaude() {
 
   const claudeEnv = {
     ...process.env,
-    ANTHROPIC_BASE_URL: MAGPIE_ORIGIN,
-    ANTHROPIC_API_KEY: 'magpie',
     NO_PROXY: '127.0.0.1,localhost',
     no_proxy: '127.0.0.1,localhost',
   };
-  delete claudeEnv.ANTHROPIC_AUTH_TOKEN;
+  if (claudeAuth === 'gateway') {
+    stripClaudeAnthropicEnv(claudeEnv);
+    claudeEnv.ANTHROPIC_BASE_URL = MAGPIE_ORIGIN;
+    claudeEnv.ANTHROPIC_API_KEY = 'magpie';
+  } else {
+    stripClaudeAnthropicEnv(claudeEnv);
+  }
+
+  let authPreflight;
+  if (claudeAuth === 'gateway') {
+    const modelCheck = await ensureModelListedInMagpie(TARGET_MODEL);
+    if (!modelCheck.present) {
+      await logger.close();
+      throw new Error(`Model ${TARGET_MODEL} not found in ${MAGPIE_ORIGIN}/v1/models (count=${modelCheck.count}). Stopping without consuming budget.`);
+    }
+    authPreflight = {
+      mode: 'gateway',
+      model: TARGET_MODEL,
+      modelPresent: true,
+      modelCount: modelCheck.count,
+      origin: MAGPIE_ORIGIN,
+      baseUrlPresent: true,
+    };
+    logger.write({ event: 'claude_auth_preflight', ...authPreflight });
+    console.log(`[VR-212 Claude] /v1/models check OK (${TARGET_MODEL} listed among ${modelCheck.count} models)`);
+  } else {
+    const auth = probeClaudeAuth(claudeEnv);
+    authPreflight = {
+      mode: 'cli',
+      exitCode: auth.exitCode,
+      signal: auth.signal,
+      timedOut: auth.timedOut,
+      loggedIn: auth.loggedIn,
+      authMethod: auth.authMethod,
+      configDirectory: auth.configDirectory,
+      baseUrlPresent: false,
+    };
+    logger.write({
+      event: 'claude_auth_preflight',
+      ...authPreflight,
+      stdout: auth.stdout,
+      stderr: auth.stderr,
+    });
+    if (auth.exitCode !== 0 || !auth.loggedIn) {
+      await logger.close();
+      throw new Error(
+        `Claude cli 模式未登录（claude auth status exit=${auth.exitCode}, loggedIn=${auth.loggedIn}）；请先执行 claude auth login`,
+      );
+    }
+    console.log(
+      `[VR-212 Claude] auth status OK: loggedIn=true configDirectory=${auth.configDirectory ?? '<reported>'}`,
+    );
+  }
 
   consumeCallBudget(`VR-212 procguard Claude (${TARGET_MODEL})`);
 
@@ -650,6 +903,7 @@ async function runClaude() {
   let turnDone = false;
   const abortController = new AbortController();
   const canUseToolLog = [];
+  const seenSeqs = new Set();
 
   // Note: spawnClaudeCodeProcess must return ChildProcess synchronously; we pre-create the TCP server
   // synchronously inside a helper or start spawnWithSuspendedJob synchronously via sync port bind?
@@ -832,7 +1086,30 @@ async function runClaude() {
     server?.close();
     throw new Error('spawnClaudeCodeProcess was not invoked within 20s');
   }
-  await startedPromise;
+  const claudeStartInfo = await startedPromise;
+  let initialJobInfo = null;
+  if (!mechanismOnly) {
+    initialJobInfo = claudeStartInfo.jobInfo ?? readJobInfoFile(claudeJobInfoPath);
+    const initialFlags = assertJobFlags(initialJobInfo, 'claude initial');
+    if (!initialJobInfo.memberPids.includes(targetPid)) {
+      throw new Error(`Fail-closed: Claude 初始 job-info 缺少 claude.exe pid ${targetPid}`);
+    }
+    recordJobSnapshot(logger, 'claude_initial', initialJobInfo, seenSeqs);
+    logger.write({
+      event: 'claude_job_initial',
+      rootPid: initialJobInfo.rootPid,
+      targetPid,
+      limitFlags: initialJobInfo.limitFlags,
+      memberPids: initialJobInfo.memberPids,
+      memberCount: initialJobInfo.memberCount,
+      hasKillOnJobClose: initialFlags.hasKillOnJobClose,
+      hasBreakawayOk: initialFlags.hasBreakawayOk,
+      hasSilentBreakawayOk: initialFlags.hasSilentBreakawayOk,
+    });
+    console.log(
+      `[VR-212 Claude] Job initial OK: limitFlags=${initialJobInfo.limitFlags} members=${initialJobInfo.memberCount}`,
+    );
+  }
 
   const snap = await waitForSetIntervalSpawn(targetPid, 90000, () => turnDone);
   logger.write({
@@ -853,9 +1130,49 @@ async function runClaude() {
   });
   console.log(`[VR-212 Claude] PRE-KILL found=${snap.found} tree=${snap.tree.length} setInterval=${snap.setIntervalProcs.length}`);
 
-  const trackedPids = [
-    ...new Set([targetPid, ...snap.tree.map((p) => p.ProcessId), ...snap.setIntervalProcs.map((p) => p.ProcessId)]),
-  ];
+  const targetProc =
+    snap.tree.find((p) => p.ProcessId === targetPid) ||
+    getAllProcesses().find((p) => p.ProcessId === targetPid) ||
+    { ProcessId: targetPid, CreatedAt: null, Name: 'claude.exe' };
+  const treePids = new Set(snap.tree.map((p) => p.ProcessId));
+  const inTreeSetIntervalProcs = snap.setIntervalProcs.filter((p) => treePids.has(p.ProcessId));
+  const trackedIdentities = dedupeProcessIdentities([...snap.tree, ...inTreeSetIntervalProcs, targetProc]);
+  const targetIdentity = trackedIdentities.find((identity) => identity.pid === targetPid);
+  if (!targetIdentity) throw new Error('Fail-closed: Claude 缺少 claude.exe 进程身份');
+
+  let jobEvidence = null;
+  let jobFlags = null;
+  if (!mechanismOnly) {
+    const waited = await waitForLiveMembers(claudeJobInfoPath, trackedIdentities, {
+      timeoutMs: 15000,
+      mustIncludePids: [targetPid],
+      mustLiveIdentities: [targetIdentity],
+      onRead: (info) => recordJobSnapshot(logger, 'claude_turn', info, seenSeqs),
+    });
+    jobFlags = assertJobFlags(waited.info, 'claude turn');
+    jobEvidence = {
+      rootPid: waited.info.rootPid,
+      limitFlags: waited.info.limitFlags,
+      limitFlagsInt: waited.info.limitFlagsInt ?? null,
+      memberCount: waited.info.memberCount,
+      memberPids: waited.info.memberPids,
+      requiredPids: trackedIdentities.map((identity) => identity.pid),
+      trackedIdentities,
+      liveCount: waited.liveIdentities.length,
+      rootInJob: jobFlags.rootInJob,
+      hasKillOnJobClose: jobFlags.hasKillOnJobClose,
+      hasBreakawayOk: jobFlags.hasBreakawayOk,
+      hasSilentBreakawayOk: jobFlags.hasSilentBreakawayOk,
+      seq: waited.info.seq,
+      refreshFailures: waited.info.refreshFailures,
+      updatedAt: waited.info.updatedAt,
+    };
+    logger.write({ event: 'claude_job_members', ...jobEvidence });
+    console.log(
+      `[VR-212 Claude] Job members OK: required=${trackedIdentities.length} members=${waited.info.memberCount} limitFlags=${waited.info.limitFlags} refreshFailures=${waited.info.refreshFailures}`,
+    );
+  }
+  const trackedPids = [...new Set(trackedIdentities.map((identity) => identity.pid))];
 
   console.log(`[VR-212 Claude] Sending kill via ${mechanismOnly ? 'PowerShell Job wrapper' : 'product procguard'} (CloseHandle)...`);
   let killResult;
@@ -872,25 +1189,35 @@ async function runClaude() {
   logger.write({ event: 'job_kill_result', ...redactP2bValue(killResult) });
   console.log(`[VR-212 Claude] Job kill: elapsedMs=${killResult.elapsedMs} residual=${killResult.residual} tracked=${killResult.trackedCount}`);
 
+  const identityResidual = await countAliveIdentities(trackedIdentities);
   abortController.abort();
-  const post = await verifyPostKill15s(targetPid, trackedPids, repoDir);
+  const post = await verifyPostKill15s(targetPid, trackedPids, repoDir, trackedIdentities);
   logger.write({
     event: 'post_kill_15s',
     elapsedMs: post.elapsedMs,
     treeRemainingCount: post.treeRemaining.length,
     trackedRemainingCount: post.trackedRemaining.length,
+    identityRemainingCount: post.identityRemainingCount,
     setIntervalRemainingCount: post.setIntervalRemaining.length,
     indexLockExists: post.indexLockExists,
     trackedRemaining: redactP2bValue(
-      post.trackedRemaining.map((p) => ({ pid: p.ProcessId, ppid: p.ParentProcessId, name: p.Name })),
+      post.trackedRemaining.map((p) => ({
+        pid: p.ProcessId,
+        createdAt: p.CreatedAt ?? null,
+        ppid: p.ParentProcessId,
+        name: p.Name,
+      })),
     ),
   });
 
   const passed =
     snap.found &&
+    (!jobEvidence || (jobFlags?.hasKillOnJobClose && !jobFlags?.hasBreakawayOk && !jobFlags?.hasSilentBreakawayOk)) &&
     killResult.residual === 0 &&
+    identityResidual === 0 &&
     post.treeRemaining.length === 0 &&
     post.trackedRemaining.length === 0 &&
+    post.identityRemainingCount === 0 &&
     post.setIntervalRemaining.length === 0 &&
     post.indexLockExists === false;
 
@@ -899,16 +1226,22 @@ async function runClaude() {
     productHost: !mechanismOnly,
     wrapperMode: mechanismOnly ? 'CREATE_SUSPENDED' : 'product-procguard',
     model: TARGET_MODEL,
+    claudeAuth,
+    authPreflight,
     passed,
     canUseToolLog,
+    jobInfo: jobEvidence,
+    trackedIdentities,
     preKillObserved: snap.found,
     preKillTreeCount: snap.tree.length,
     preKillSetIntervalCount: snap.setIntervalProcs.length,
     jobKillElapsedMs: killResult.elapsedMs,
     jobKillResidual: killResult.residual,
     jobKillTrackedCount: killResult.trackedCount,
+    identityResidual,
     postKill15s_treeRemainingCount: post.treeRemaining.length,
     postKill15s_trackedRemainingCount: post.trackedRemaining.length,
+    postKill15s_identityRemainingCount: post.identityRemainingCount,
     postKill15s_setIntervalRemainingCount: post.setIntervalRemaining.length,
     postKill15s_elapsedMs: post.elapsedMs,
     indexLockExists: post.indexLockExists,
