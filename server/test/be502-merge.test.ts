@@ -517,6 +517,40 @@ test('[BE-502] 冲突解决后重新申请：源分支已包含新目标 HEAD �
   }
 });
 
+test('[RB-2b-i] 两个合并服务并发申请：唯一索引兜底并返回同一张待审批单', async () => {
+  const rig = await createRig();
+  try {
+    const concurrent = createMergeService({
+      db: rig.db,
+      git: rig.git,
+      domain: rig.domain,
+      worktrees: { getByTaskId: (taskId) => getWorktree(rig.db, taskId) },
+    });
+    const [first, second] = await Promise.all([
+      rig.merges.requestMerge(TASK_ID, LOCAL_USER),
+      concurrent.requestMerge(TASK_ID, LOCAL_USER),
+    ]);
+    assert.equal(first.approvalId, second.approvalId);
+    assert.equal(first.mergeId, second.mergeId);
+    assert.deepEqual(
+      { replayed: [first.replayed, second.replayed].sort() },
+      { replayed: [false, true] }
+    );
+    const pendingApprovals = rig.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM approvals WHERE task_id = ? AND action_kind = 'merge' AND status = '待审批'"
+      )
+      .get<{ n: number }>(TASK_ID)!;
+    const pendingMerges = rig.db
+      .prepare("SELECT COUNT(*) AS n FROM merges WHERE task_id = ? AND status = 'pending'")
+      .get<{ n: number }>(TASK_ID)!;
+    assert.equal(Number(pendingApprovals.n), 1);
+    assert.equal(Number(pendingMerges.n), 1);
+  } finally {
+    await closeRig(rig);
+  }
+});
+
 test('[BE-502] HTTP 路由：merge-request 成功包络、冲突 409/40910、resolve 可用', async () => {
   const successRig = await createRig();
   const conflictRig = await createRig();
