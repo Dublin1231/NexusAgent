@@ -21,6 +21,7 @@
  */
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -57,6 +58,7 @@ const MAGPIE_ORIGIN = 'http://127.0.0.1:3425';
 const PROC_GUARD_PATH = path.resolve(__dirname, '../../tools/procguard/bin/nexus-procguard.exe');
 const JOB_INFO_INTERVAL_MS = 500;
 const SETUP_GRACE_MS = 15000;
+const RUN_MARKER = `vr212-${randomBytes(8).toString('hex')}`;
 
 if (agent !== 'dry-run' && agent !== 'claude' && agent !== 'codex') {
   console.error('Usage: node p2b-vr212-procguard.mjs --agent <dry-run|claude|codex> [--claude-auth cli|gateway] [--mechanism-only] [--preflight-only]');
@@ -201,7 +203,10 @@ function dedupeProcessIdentities(procs) {
 
 function findSetIntervalProcs(allProcs) {
   return allProcs.filter(
-    (p) => typeof p.CommandLine === 'string' && p.CommandLine.includes('setInterval'),
+    (p) =>
+      typeof p.CommandLine === 'string' &&
+      p.CommandLine.includes('setInterval') &&
+      p.CommandLine.includes(RUN_MARKER),
   );
 }
 
@@ -301,6 +306,7 @@ async function verifyPostKill15s(rootPid, trackedPids, repoDir, trackedIdentitie
   }
   const indexLockExists = fs.existsSync(path.join(repoDir, '.git', 'index.lock'));
   for (const p of lastScan.setIntervalRemaining) {
+    if (!p.CommandLine?.includes(RUN_MARKER)) continue;
     try {
       execFileSync('taskkill', ['/PID', String(p.ProcessId), '/T', '/F'], { stdio: 'ignore' });
     } catch {}
@@ -717,13 +723,17 @@ async function runDryRun() {
   // Part B: verify product procguard Job QueryInformationJobObject evidence +
   // a non-LLM `node -e setInterval` placeholder tree kill.
   const pkgJson = JSON.stringify(
-    { name: 'vr212-dryrun', version: '1.0.0', scripts: { test: 'node -e "setInterval(()=>{},1000)"' } },
+    {
+      name: 'vr212-dryrun',
+      version: '1.0.0',
+      scripts: { test: `node -e "setInterval(()=>{},1000)" ${RUN_MARKER}` },
+    },
     null,
     2,
   );
   const repoDir = initTempRepo('vr212-dryrun', { 'package.json': pkgJson });
   const jobInfoPath = mechanismOnly ? null : defaultJobInfoPath('vr212-dryrun');
-  const treeWrapper = spawnJobHost(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+  const treeWrapper = spawnJobHost(process.execPath, ['-e', 'setInterval(()=>{},1000)', RUN_MARKER], {
     cwd: repoDir,
     ...(jobInfoPath ? { jobInfoPath } : {}),
   });
@@ -798,6 +808,7 @@ async function runDryRun() {
 
   return {
     agent: 'dry-run',
+    marker: RUN_MARKER,
     claudeAuth,
     productHost: !mechanismOnly,
     hostMode: treeStart.mode,
@@ -828,7 +839,11 @@ async function runDryRun() {
 
 async function runClaude() {
   const pkgJson = JSON.stringify(
-    { name: 'vr212-claude', version: '1.0.0', scripts: { test: 'node -e "setInterval(()=>{},1000)"' } },
+    {
+      name: 'vr212-claude',
+      version: '1.0.0',
+      scripts: { test: `node -e "setInterval(()=>{},1000)" ${RUN_MARKER}` },
+    },
     null,
     2,
   );
@@ -1223,6 +1238,7 @@ async function runClaude() {
 
   const summary = {
     agent: 'claude',
+    marker: RUN_MARKER,
     productHost: !mechanismOnly,
     wrapperMode: mechanismOnly ? 'CREATE_SUSPENDED' : 'product-procguard',
     model: TARGET_MODEL,
@@ -1310,7 +1326,11 @@ async function runCodex() {
   console.log(`[VR-212 Codex] /v1/models check OK (${TARGET_MODEL} listed among ${modelCheck.count} models)`);
 
   const pkgJson = JSON.stringify(
-    { name: 'vr212-codex', version: '1.0.0', scripts: { test: 'node -e "setInterval(()=>{},1000)"' } },
+    {
+      name: 'vr212-codex',
+      version: '1.0.0',
+      scripts: { test: `node -e "setInterval(()=>{},1000)" ${RUN_MARKER}` },
+    },
     null,
     2,
   );
@@ -1680,6 +1700,7 @@ async function runCodex() {
 
   const summary = {
     agent: 'codex',
+    marker: RUN_MARKER,
     preflightOnly: false,
     budgetConsumed: true,
     productHost: !mechanismOnly,
