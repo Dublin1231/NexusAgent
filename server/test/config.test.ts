@@ -87,3 +87,54 @@ test('NEXUS_ADAPTER：允许 fake/none/codex-cli/claude-code/auto，非法值报
       /当前为：gemini-cli/.test(err.message)
   );
 });
+
+test('认证模式：Codex 默认 gateway，非法值 fail-closed；Claude 按 ANTHROPIC_BASE_URL 推导', () => {
+  assert.equal(loadServerConfig({}).codexAuthMode, 'gateway');
+  assert.equal(loadServerConfig({}).claudeAuthMode, 'cli');
+  assert.equal(loadServerConfig({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425' }).claudeAuthMode, 'gateway');
+
+  assert.throws(
+    () => loadServerConfig({ NEXUS_CODEX_AUTH_MODE: 'magic' }),
+    (err: unknown) =>
+      err instanceof ConfigError &&
+      /NEXUS_CODEX_AUTH_MODE 只能是 gateway 或 cli/.test(err.message) &&
+      /当前为：magic/.test(err.message)
+  );
+  assert.equal(loadServerConfig({ NEXUS_CODEX_AUTH_MODE: ' cli ' }).codexAuthMode, 'cli');
+
+  assert.throws(
+    () => loadServerConfig({ NEXUS_CLAUDE_AUTH_MODE: 'gateway' }),
+    /需要同时设置 ANTHROPIC_BASE_URL/
+  );
+  assert.throws(
+    () =>
+      loadServerConfig({
+        NEXUS_CLAUDE_AUTH_MODE: 'cli',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+      }),
+    /不能同时设置 ANTHROPIC_BASE_URL/
+  );
+  assert.throws(
+    () => loadServerConfig({ NEXUS_CLAUDE_AUTH_MODE: 'invalid' }),
+    /NEXUS_CLAUDE_AUTH_MODE 只能是 gateway 或 cli/
+  );
+  assert.equal(
+    loadServerConfig({
+      NEXUS_CLAUDE_AUTH_MODE: 'gateway',
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+    }).claudeAuthMode,
+    'gateway'
+  );
+  assert.equal(
+    loadServerConfig({
+      NEXUS_CLAUDE_AUTH_MODE: 'cli',
+    }).claudeAuthMode,
+    'cli'
+  );
+});
+
+test('NEXUS_CODEX_HOME 显式值去空白后进入配置', () => {
+  const c = loadServerConfig({ NEXUS_CODEX_HOME: '  H:\\managed\\codex-home  ' });
+  assert.equal(c.codexHome, 'H:\\managed\\codex-home');
+  assert.equal(loadServerConfig({ NEXUS_CODEX_HOME: '   ' }).codexHome, undefined);
+});

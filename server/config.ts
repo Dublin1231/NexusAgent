@@ -6,6 +6,7 @@ import { getLocalBindHost } from '../src/shared/localFsService';
 export type DataMode = 'demo' | 'real';
 export type FsMode = 'demo' | 'real';
 export type SqliteDriverPreference = 'auto' | 'better-sqlite3' | 'node:sqlite';
+export type AgentAuthMode = 'gateway' | 'cli';
 /**
  * fake = FakeAgentAdapter（测试与 demo）；
  * none = 不允许启动任何运行（real 默认）；
@@ -22,6 +23,10 @@ export interface ServerConfig {
   dbFile: string;
   sqliteDriver: SqliteDriverPreference;
   adapterMode: AdapterMode;
+  codexAuthMode: AgentAuthMode;
+  claudeAuthMode: AgentAuthMode;
+  /** 显式指定的托管 CODEX_HOME；由 Codex 适配器构造时做路径校验 */
+  codexHome?: string;
   localToken: string;
   allowedRoots?: string[];
   allowCloudPreview: boolean;
@@ -29,6 +34,32 @@ export interface ServerConfig {
 }
 
 export class ConfigError extends Error {}
+
+export function resolveCodexAuthMode(env: Record<string, string | undefined>): AgentAuthMode {
+  const raw = (env.NEXUS_CODEX_AUTH_MODE || 'gateway').trim();
+  if (raw !== 'gateway' && raw !== 'cli') {
+    throw new ConfigError(`NEXUS_CODEX_AUTH_MODE 只能是 gateway 或 cli，当前为：${raw}`);
+  }
+  return raw;
+}
+
+export function resolveClaudeAuthMode(env: Record<string, string | undefined>): AgentAuthMode {
+  const anthropicBaseUrl = (env.ANTHROPIC_BASE_URL || '').trim();
+  const explicit = env.NEXUS_CLAUDE_AUTH_MODE?.trim();
+  if (!explicit) {
+    return anthropicBaseUrl ? 'gateway' : 'cli';
+  }
+  if (explicit !== 'gateway' && explicit !== 'cli') {
+    throw new ConfigError(`NEXUS_CLAUDE_AUTH_MODE 只能是 gateway 或 cli，当前为：${explicit}`);
+  }
+  if (explicit === 'gateway' && !anthropicBaseUrl) {
+    throw new ConfigError('NEXUS_CLAUDE_AUTH_MODE=gateway 需要同时设置 ANTHROPIC_BASE_URL');
+  }
+  if (explicit === 'cli' && anthropicBaseUrl) {
+    throw new ConfigError('NEXUS_CLAUDE_AUTH_MODE=cli 不能同时设置 ANTHROPIC_BASE_URL');
+  }
+  return explicit;
+}
 
 const LOOPBACK_BIND_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
@@ -95,6 +126,9 @@ export function loadServerConfig(
   }
 
   const dataDir = resolveDataDir(env);
+  const codexAuthMode = resolveCodexAuthMode(env);
+  const claudeAuthMode = resolveClaudeAuthMode(env);
+  const codexHome = env.NEXUS_CODEX_HOME?.trim() || undefined;
   // BE-101：显式设置时按逗号拆分；real 模式未设置（或只有空白）时默认取用户主目录；demo 模式保持不限制
   const explicitRoots = (env.NEXUS_ALLOWED_ROOTS || '')
     .split(',')
@@ -110,6 +144,9 @@ export function loadServerConfig(
     dbFile: path.join(dataDir, 'nexus.db'),
     sqliteDriver: rawDriver,
     adapterMode: rawAdapter as AdapterMode,
+    codexAuthMode,
+    claudeAuthMode,
+    codexHome,
     localToken: env.NEXUS_LOCAL_TOKEN || crypto.randomBytes(24).toString('hex'),
     allowedRoots,
     allowCloudPreview,

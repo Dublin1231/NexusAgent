@@ -234,6 +234,9 @@ export function createApp(ctx: AppContext): CreatedApp {
     mode: config.adapterMode,
     fakeOptions: ctx.fakeAdapter ?? {},
     dataDir: config.dataDir,
+    codexAuthMode: config.codexAuthMode,
+    claudeAuthMode: config.claudeAuthMode,
+    ...(config.codexHome ? { codexHome: config.codexHome } : {}),
   });
   const runs = createRunService({
     db,

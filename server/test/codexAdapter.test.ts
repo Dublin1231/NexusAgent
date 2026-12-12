@@ -10,8 +10,11 @@ import {
   CodexCapabilityGateError,
   CodexCliAdapter,
   assertNoForbiddenCodexConfig,
+  buildCliCodexConfigToml,
+  buildCodexCliChildEnv,
   buildManagedCodexConfigToml,
   evaluateCodexCommandWhitelist,
+  resolveCliCodexHome,
   resolveManagedCodexHome,
   selectCodexDenyDecision,
   verifyModelInGateway,
@@ -1125,5 +1128,266 @@ test('BE-324a：spawnFn 抛普通 Error 时映射为 AGENT_START_FAILED', async 
         err.code === 'AGENT_START_FAILED' &&
         /拉起 Codex 子进程失败/.test(err.message)
     );
+  });
+});
+
+test('RA-1A Codex cli：固定共享 CODEX_HOME、无网关校验、config.toml 不含 provider/model', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-cli');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    const expectedHome = path.win32.join(
+      baseEnv.LOCALAPPDATA!,
+      'NexusAgent',
+      'codex-home',
+      'cli-shared'
+    );
+    fs.mkdirSync(expectedHome, { recursive: true });
+    const sibling = path.join(expectedHome, 'keep.txt');
+    fs.writeFileSync(sibling, 'keep-me', 'utf8');
+
+    const ctrl = createFakeProcessController({});
+    const detectEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    let fetchCount = 0;
+    const adapter = new CodexCliAdapter({
+      authMode: 'cli',
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-cli'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: (async () => {
+        fetchCount += 1;
+        throw new Error('cli 模式不应调用 /v1/models');
+      }) as unknown as typeof fetch,
+      detectFn: async (opts) => {
+        detectEnvs.push(opts?.env);
+        return { installed: true, loginState: 'detected' };
+      },
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: createWin32ProcguardSpawnFn(ctrl) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    const detected = await adapter.detect();
+    assert.equal(detected.loginState, 'detected');
+
+    const session = await adapter.createSession({
+      task: {
+        taskId: 't-cli',
+        goalId: 'g1',
+        prompt: 'read',
+        workdir,
+        model: 'm-cli',
+        permission: '只读',
+      },
+      env: {
+        OPENAI_API_KEY: 'should-be-stripped',
+        OPENAI_BASE_URL: 'https://bad.invalid',
+        MAGPIE_API_KEY: 'should-be-stripped',
+      },
+      hooks: noopHooks,
+    });
+
+    assert.equal(fetchCount, 0, 'cli 模式不得调用网关模型校验');
+    assert.equal(ctrl.spawnEnv.CODEX_HOME, expectedHome);
+    assert.equal(ctrl.spawnEnv.OPENAI_API_KEY, undefined);
+    assert.equal(ctrl.spawnEnv.OPENAI_BASE_URL, undefined);
+    assert.equal(ctrl.spawnEnv.MAGPIE_API_KEY, undefined);
+    assert.ok(detectEnvs.length >= 2, 'detect 与登录预检都应经过 detectFn');
+    for (const env of detectEnvs) {
+      assert.equal(env?.CODEX_HOME, expectedHome, 'detect 与运行必须使用同一个 CODEX_HOME');
+    }
+
+    const toml = fs.readFileSync(path.join(expectedHome, 'config.toml'), 'utf8');
+    assert.equal(toml, buildCliCodexConfigToml());
+    assert.match(toml, /\[windows\]\r?\nsandbox = "unelevated"/);
+    assert.match(toml, /\[sandbox_workspace_write\]\r?\nexclude_tmpdir_env_var = true/);
+    assert.doesNotMatch(toml, /^model\s*=/m);
+    assert.doesNotMatch(toml, /model_provider|\[model_providers|base_url|env_key/);
+    assert.equal(fs.readFileSync(sibling, 'utf8'), 'keep-me');
+    assert.deepEqual(fs.readdirSync(expectedHome).sort(), ['config.toml', 'keep.txt']);
+
+    const threadStart = ctrl.sentMessages.find((m) => m.method === 'thread/start');
+    assert.ok(threadStart, '应发送 thread/start');
+    assert.equal(
+      (threadStart.params as Record<string, unknown> | undefined)?.model,
+      'm-cli',
+      'cli 模式非空 task.model 应原样传给 thread/start'
+    );
+
+    ctrl.closeClean(0);
+    await session.stop('user', 50).catch(() => undefined);
+  });
+});
+
+test('RA-1A Codex cli：task.model 为空时 thread/start 不带 model', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-cli-default-model');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    const ctrl = createFakeProcessController({});
+    const adapter = new CodexCliAdapter({
+      authMode: 'cli',
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-cli-default-model'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: (async () => {
+        throw new Error('cli 模式不应调用 /v1/models');
+      }) as unknown as typeof fetch,
+      detectFn: async () => ({ installed: true, loginState: 'detected' }),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: createWin32ProcguardSpawnFn(ctrl) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    const session = await adapter.createSession({
+      task: {
+        taskId: 't-cli-default-model',
+        goalId: 'g1',
+        prompt: 'read',
+        workdir,
+        permission: '只读',
+      },
+      env: {},
+      hooks: noopHooks,
+    });
+
+    const threadStart = ctrl.sentMessages.find((m) => m.method === 'thread/start');
+    assert.ok(threadStart, '应发送 thread/start');
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(threadStart.params ?? {}, 'model'),
+      false,
+      '空的 task.model 不应写入 thread/start'
+    );
+
+    ctrl.closeClean(0);
+    await session.stop('user', 50).catch(() => undefined);
+  });
+});
+
+test('RA-1A Codex cli 未登录：零消耗失败，报错包含 CODEX_HOME 登录命令', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-cli-login');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+    const expectedHome = path.win32.join(
+      baseEnv.LOCALAPPDATA!,
+      'NexusAgent',
+      'codex-home',
+      'cli-shared'
+    );
+
+    let spawnCount = 0;
+    let fetchCount = 0;
+    const adapter = new CodexCliAdapter({
+      authMode: 'cli',
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-cli-login'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      detectFn: async () => ({ installed: true, loginState: 'not_detected' }),
+      fetchFn: (async () => {
+        fetchCount += 1;
+        throw new Error('未登录不得触发网关校验');
+      }) as unknown as typeof fetch,
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: (() => {
+        spawnCount += 1;
+        throw new Error('未登录不得拉起子进程');
+      }) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: {
+            taskId: 't-cli-login',
+            goalId: 'g1',
+            prompt: 'read',
+            workdir,
+            model: 'm-cli',
+            permission: '只读',
+          },
+          env: {},
+          hooks: noopHooks,
+        }),
+      (err: unknown) =>
+        err instanceof AgentAdapterError &&
+        err.code === 'AGENT_START_FAILED' &&
+        err.message.includes(`$env:CODEX_HOME='${expectedHome}'; codex login`)
+    );
+    assert.equal(spawnCount, 0);
+    assert.equal(fetchCount, 0);
+  });
+});
+
+test('RA-1A Codex cli 托管目录：默认 cli-shared，TEMP/~/.codex/LOCALAPPDATA 外全部拒绝', async () => {
+  await withTempWorkspace((root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const expectedHome = path.win32.join(
+      baseEnv.LOCALAPPDATA!,
+      'NexusAgent',
+      'codex-home',
+      'cli-shared'
+    );
+    assert.equal(resolveCliCodexHome({ baseEnv, platform: 'win32' }), expectedHome);
+
+    const explicitValid = path.win32.join(baseEnv.LOCALAPPDATA!, 'NexusAgent', 'custom-home');
+    assert.equal(
+      resolveCliCodexHome({ explicitCodexHome: explicitValid, baseEnv, platform: 'win32' }),
+      explicitValid
+    );
+
+    for (const badPath of [
+      baseEnv.TEMP!,
+      path.win32.join(baseEnv.TEMP!, 'codex-home'),
+      path.win32.join(baseEnv.USERPROFILE!, '.codex'),
+      path.win32.join(baseEnv.USERPROFILE!, '.codex', 'managed'),
+      path.win32.join(root, 'outside-localappdata', 'codex-home'),
+    ]) {
+      assert.throws(
+        () => resolveCliCodexHome({ explicitCodexHome: badPath, baseEnv, platform: 'win32' }),
+        (err: unknown) => err instanceof AgentAdapterError && err.code === 'AGENT_START_FAILED',
+        `应拒绝托管目录：${badPath}`
+      );
+    }
+  });
+});
+
+test('RA-1A Codex cli 子进程环境：清除 OPENAI_* / MAGPIE_API_KEY，保留显式变量', async () => {
+  await withTempWorkspace((root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const codexHome = path.win32.join(baseEnv.LOCALAPPDATA!, 'NexusAgent', 'codex-home', 'cli-shared');
+    const env = buildCodexCliChildEnv({
+      codexHome,
+      callerEnv: {
+        OPENAI_API_KEY: 'caller-key',
+        OPENAI_BASE_URL: 'https://caller.invalid',
+        openai_api_key: 'lower-case-key',
+        MAGPIE_API_KEY: 'caller-magpie',
+        KEEP_ME: 'yes',
+      },
+      baseEnv: { ...baseEnv, OPENAI_API_KEY: 'base-key' },
+      platform: 'win32',
+    });
+
+    assert.equal(env.CODEX_HOME, codexHome);
+    assert.equal(env.KEEP_ME, 'yes');
+    assert.equal(env.OPENAI_API_KEY, undefined);
+    assert.equal(env.OPENAI_BASE_URL, undefined);
+    assert.equal(env.openai_api_key, undefined);
+    assert.equal(env.MAGPIE_API_KEY, undefined);
+    assert.equal(env.NO_PROXY, '127.0.0.1,localhost');
+    assert.equal(env.no_proxy, '127.0.0.1,localhost');
   });
 });

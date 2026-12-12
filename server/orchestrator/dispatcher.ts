@@ -2,10 +2,11 @@ import type { AdapterFactory } from '../agents/adapterFactory';
 import { detectAgent, type DetectedAgentEntry } from '../agents/detect';
 import type { AdapterRegistry } from '../agents/registry';
 import { CAPABILITY_GATE_ERROR_CODE } from '../agents/registry';
-import { verifyModelInGateway } from '../agents/codex/codexAdapter';
+import { resolveCliCodexHome, verifyModelInGateway } from '../agents/codex/codexAdapter';
 import { AgentAdapterError, type AgentTaskInput } from '../agents/types';
 import type { SqlDatabase } from '../db/driver';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
+import { resolveClaudeAuthMode, resolveCodexAuthMode } from '../config';
 import { DomainError, invalidTransition, notFound } from '../errors';
 import type { EventHub, StreamEvent } from '../events/eventHub';
 import type { Actor } from '../services/actor';
@@ -17,6 +18,12 @@ import { resolveExecutor } from './executorResolver';
 const DEFAULT_GATEWAY_URL = 'http://127.0.0.1:3425';
 const DEFAULT_DETECT_TIMEOUT_MS = 5_000;
 const DEFAULT_GATEWAY_TIMEOUT_MS = 10_000;
+
+function deleteEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): void {
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === name.toLowerCase()) delete env[key];
+  }
+}
 
 const TERMINAL_RUN_EVENTS = new Set([
   'run.succeeded',
@@ -209,6 +216,34 @@ function emptySummary(): DispatchPrecheckSummary {
 export function createDispatcher(deps: DispatcherDeps) {
   const env = deps.env ?? process.env;
   const platform = deps.platform ?? process.platform;
+  const codexAuthMode = resolveCodexAuthMode(env);
+  const claudeAuthMode = resolveClaudeAuthMode(env);
+  const cliCodexHome =
+    codexAuthMode === 'cli'
+      ? resolveCliCodexHome({
+          explicitCodexHome: env.NEXUS_CODEX_HOME,
+          baseEnv: env,
+          platform,
+        })
+      : null;
+
+  const detectEnvFor = (adapterId: string): NodeJS.ProcessEnv => {
+    if (adapterId === 'codex-cli') {
+      if (cliCodexHome) return { ...env, CODEX_HOME: cliCodexHome };
+      const explicitHome = env.NEXUS_CODEX_HOME?.trim();
+      if (explicitHome) return { ...env, CODEX_HOME: explicitHome };
+      return env;
+    }
+    if (adapterId === 'claude-code' && claudeAuthMode === 'cli') {
+      const out = { ...env };
+      deleteEnvCaseInsensitive(out, 'ANTHROPIC_BASE_URL');
+      deleteEnvCaseInsensitive(out, 'ANTHROPIC_API_KEY');
+      deleteEnvCaseInsensitive(out, 'ANTHROPIC_AUTH_TOKEN');
+      return out;
+    }
+    return env;
+  };
+
   const states = new Map<string, GoalDispatchState>();
   const detect =
     deps.detect ??
@@ -217,7 +252,7 @@ export function createDispatcher(deps: DispatcherDeps) {
         registry: deps.registry,
         timeoutMs: deps.detectTimeoutMs ?? DEFAULT_DETECT_TIMEOUT_MS,
         platform,
-        env,
+        env: detectEnvFor(adapterId),
       }));
 
   const goalRow = (goalId: string): GoalRow => {
@@ -278,9 +313,11 @@ export function createDispatcher(deps: DispatcherDeps) {
 
   function gatewayUrlFor(adapterId: string | null): string | null {
     if (adapterId === 'codex-cli') {
+      if (codexAuthMode === 'cli') return null;
       return deps.gatewayBaseUrl ?? env.NEXUS_GATEWAY_URL ?? DEFAULT_GATEWAY_URL;
     }
     if (adapterId === 'claude-code') {
+      if (claudeAuthMode === 'cli') return null;
       // Claude 只有显式配置网关时才做零消耗模型校验；订阅模式免本地登录
       return deps.gatewayBaseUrl ?? env.ANTHROPIC_BASE_URL ?? null;
     }
