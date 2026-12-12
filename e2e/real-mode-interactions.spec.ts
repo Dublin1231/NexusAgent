@@ -98,7 +98,7 @@ async function setupRealGoal(
   const composer = page.getByTestId('start-page-composer-input');
   await expect(composer).toBeVisible();
   const stamp = `${suffix}-${Date.now()}`;
-  const title = `E2E 交互 ${stamp}`;
+  const title = `E2E 交互 文档整理 ${stamp}`;
   await composer.fill(title);
   await composer.press('Enter');
   await expect
@@ -113,6 +113,7 @@ async function setupRealGoal(
 
   const taskId = goal.goalTaskIds[0];
   const run = await api(request, 'POST', '/api/v1/runs', { taskId, commit });
+  expect(run.willExecuteCommand).toBe(false);
   await expect
     .poll(async () => (await api(request, 'GET', `/api/v1/runs/${run.id}`)).status)
     .toBe('已完成');

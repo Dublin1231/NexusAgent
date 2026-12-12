@@ -288,11 +288,12 @@ test.describe('BE-326：运行触发审批 → 决策回传挂起 hooks', () => 
     const ctx: ApiCtx = { request, base: srv.base };
     const project = await createProject(ctx);
     await page.goto(`${srv.base}/?autostart=1`);
-    const prompt = `E2E ${tag} ${Date.now()}`;
+    const prompt = `E2E ${tag} 文档整理 ${Date.now()}`;
     await createGoalViaUi(page, prompt);
     const goal = await findGoal(ctx, prompt);
     const taskId = goal.goalTaskIds[0];
     const run = await api(ctx, 'POST', '/api/v1/runs', { taskId, commit: project.commit });
+    expect(run.willExecuteCommand).toBe(false);
     await expect.poll(async () => (await api(ctx, 'GET', `/api/v1/runs/${run.id}`)).status, { timeout: 15_000 }).toBe(
       '待人工干预'
     );

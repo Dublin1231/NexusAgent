@@ -70,7 +70,7 @@ test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新�
   await expect(page.getByTestId('topbar-budget-status')).toContainText('未设置预算');
   const composer = page.getByTestId('start-page-composer-input');
   await expect(composer).toBeVisible();
-  const prompt = `E2E 冒烟目标 ${Date.now()}`;
+  const prompt = `E2E 冒烟 文档整理 ${Date.now()}`;
   await composer.fill(prompt);
   await composer.press('Enter');
   await expect.poll(async () => (await api(request, 'GET', '/api/v1/goals')).total).toBe(1);
@@ -81,6 +81,7 @@ test('real 模式冒烟：建目标（界面）→ 审批退回修改 / 重新�
   // 2. 准备审批与存证：任务、Fake 运行（生成存证）、审批单（只能由用户创建）
   const taskId = goal.goalTaskIds[0];
   const run = await api(request, 'POST', '/api/v1/runs', { taskId, commit });
+  expect(run.willExecuteCommand).toBe(false);
   await expect.poll(async () => (await api(request, 'GET', `/api/v1/runs/${run.id}`)).status).toBe('已完成');
   const approval = await api(request, 'POST', '/api/v1/approvals', {
     title: 'E2E 发布审批', type: '敏感发布', actionSummary: '合并到 main', commitHash: commit, taskId,

@@ -265,6 +265,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 - e) 如果历史库已有重复的待审批合并单，migration 019 会失败，没有迁移前清洗。
 - f) `remainingTasks` 对每个任务单独查询（N+1）；自动建单在运行槽位释放前执行。
 - g) 上一批 42 个清理对象被执行策略拒绝，仍然保留。
+- h) 派发前置校验按自由文本推断 `willExecuteCommand`，判不出时按会执行命令处理（fail-closed）。fake 适配器的 `processTreeKill=false`，所以测试夹具必须使用带只读线索的 prompt。用户在界面上写的 prompt，如果不带只读线索，也会按命令类任务受能力门禁约束（只对 fake 和未验证的适配器生效）。
 
 ---
 
