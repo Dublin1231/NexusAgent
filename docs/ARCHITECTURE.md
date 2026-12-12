@@ -105,7 +105,7 @@ server/
 ├─ db/ migrations/001…004（已有）★005_worktrees_changes ★006_conversations_inbox ★007_usage_pricing ★008_app_state
 ├─ events/ eventHub.ts stateEvents.ts ★outbox.ts
 ├─ routes/ 已有路由（补接口）★conversationRoutes ★changeRoutes ★inboxRoutes ★agentRoutes
-│          ★gatewayRoutes ★worktreeRoutes ★appStateRoutes；geminiRoutes/demoLegacyRoutes（P5 后删除）
+│          ★gatewayRoutes ★worktreeRoutes ★appStateRoutes；demoLegacyRoutes（待 BE-510b 收敛）
 ├─ services/ 已有 ★conversationService ★inboxService ★notificationService ★changeService
 │          ★mergeService ★usageService ★reconcileService ★goalProjector
 ├─ orchestrator/ ★dispatcher ★runSupervisor ★runEventSink ★policyEngine ★promptBuilder ★splitPlanner
@@ -651,7 +651,7 @@ ALTER TABLE runs ADD COLUMN cwd TEXT;   -- 派发时写入 worktree 绝对路径
 
 （路径省略的前缀均为 `/api/v1`。）
 
-**下线**：P5 结束时删除 `@google/genai`、`geminiRoutes`、`demoLegacyRoutes`。demo 模式改为由 fake adapter 驱动同一套接口，demo 和 real 走同一条代码路径。
+**下线**：`@google/genai` 与 `geminiRoutes` 已随 BE-510a（M1-6 `06577b5`）删除；`demoLegacyRoutes` 待 BE-510b 改用 fake adapter 驱动同一套接口后删除，届时 demo 和 real 走同一条代码路径。
 
 ### 10.2 关键时序：旅程 B
 

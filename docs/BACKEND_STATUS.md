@@ -217,10 +217,10 @@ curl.exe -s -X POST -H "content-type: application/json" -H $H `
   -d '{"decision":"accept","suggestionId":"<SUGGESTION_ID>"}' `
   http://127.0.0.1:4393/api/v1/goals/<GOAL_ID>/split
 
-# 任务推进：待开始 -> 进行中（If-Match 或 body.expectedVersion 二选一）
+# 任务状态动作：cancel / retry / accept（If-Match 或 body.expectedVersion 二选一）
 curl.exe -s -X PATCH -H "content-type: application/json" -H $H -H "if-match: 1" `
-  -d '{"status":"进行中"}' `
-  http://127.0.0.1:4393/api/v1/tasks/<TASK_ID>/status
+  -d '{"action":"cancel"}' `
+  http://127.0.0.1:4393/api/v1/tasks/<TASK_ID>/state
 
 # 创建审批单（审批只能由 USER 创建）
 curl.exe -s -X POST -H "content-type: application/json" -H $H `
@@ -437,12 +437,12 @@ curl.exe -s -N --max-time 3 -H $H `
 
 ### 6. real 模式演示数据
 
-**结论：主领域没有回落到演示数据；legacy Gemini 兜底与模型来源演示字段已消除。**
+**结论：主领域没有回落到演示数据；legacy Gemini SDK/路由与模型来源演示字段已移除。**
 
 - real `/api/v1/bootstrap` 只返回落库数据，未接领域为空数组：`server/app.ts:106-124`。
-- real `/api/gemini/chat`、`/generate-workflow` 返回 `42201`，不返回兜底文本：`server/routes/geminiRoutes.ts:5-12`。
+- legacy Gemini SDK 与 `/api/gemini/*` 路由已随 BE-510a（M1-6 `06577b5`）移除，不再挂载 `42201` 兜底：`server/app.ts`；`package.json`。
 - real `GET /api/v1/model-providers` 不返回演示账号、`loggedIn:true`、`64288`、演示厂商：`server/test/realModeHonesty.test.ts`。
-- real 前端 `sendMessage` 不再生成伪造助手回复；42201 显示系统提示，其他失败也只显示“未生成回复”。
+- real 前端 `sendMessage` 只追加用户消息，不生成伪造助手回复；demo 追加“对话后端未接入”系统提示。
 - 仍非真实：订阅来源的 `models` 来自静态目录，前端标注“未验证模型名”；真实模型网关/登录态未接入。
 - 前端仍使用 demo 数据的页面见第八节。
 
@@ -497,8 +497,8 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | 设置-预授权/工作树/好友/归档/钩子 | 预授权/好友/归档/钩子仍为组件内 `useState`；~~工作树为本地状态~~ FE-08a 已接 worktree 列表/清理/`40920` | `src/components/modules/SettingsExtendedPanels.tsx`；`src/services/api/worktreesApi.ts` |
 | 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/context/PlatformContext.tsx:408-410` |
 | 空间/私信 | `INITIAL_SPACE_CHANNELS` / `INITIAL_DM_THREADS` | `src/components/modules/ChatModule.tsx:151-152` |
-| 对话消息发送/工具卡片/推理摘要/侧边聊天 | demo 走 legacy `/api/gemini/chat` + 本地 fallback；real 返回 42201 并显示系统提示，不写伪造回复 | `src/context/PlatformContext.tsx:1169-1260`；`docs/FRONTEND_MOCK_GAPS.md` §2.2 |
-| 任务交付物/提交/日志 | 任务列表与状态已 real；交付物/提交为本地派生，日志依赖未接的 runs | `docs/FRONTEND_MOCK_GAPS.md` §3 |
+| 对话消息发送/工具卡片/推理摘要/侧边聊天 | real 经 `POST /api/v1/conversations/:id/messages` 追加用户消息，不生成助手回复；`/api/gemini` 调用已移除（BE-510a），AI 会话后端仍未接入；demo 仅本地追加系统提示 | `src/stores/goalsStore.ts:370-444`；`src/services/api/conversationsApi.ts:120`；`docs/FRONTEND_MOCK_GAPS.md` §2.2 |
+| 任务交付物/提交/日志 | real 任务列表来自 bootstrap 快照；详情、提交、交付物分页、运行日志与状态动作已由 FE-02（M1-6 `da3f044`）接入；依赖图仅基础分层，拓扑布局与 real 新建任务仍待接 | `src/components/modules/TasksPanelViews.tsx`；`src/services/api/tasksApi.ts`；`docs/FRONTEND_MOCK_GAPS.md` §3 |
 | 存证截屏/补登/删除 | 列表与核验已 real；截屏占位、补登/删除仍有本地路径 | `docs/FRONTEND_MOCK_GAPS.md` §4 |
 | 项目最近列表/分支刷新 | 项目列表/打开已 real；最近项目在 `localStorage`，分支/Commit 不自动刷新 | `src/context/PlatformContext.tsx:390-396`；`docs/FRONTEND_MOCK_GAPS.md` §1 |
 | 右侧面板子智能体/变更/终端/新标签搜索 | 子智能体/终端/新标签仍本地派生；~~变更本地派生~~ FE-05（M1-3，`b20845d`）已接真实 changes/merge API | `src/components/modules/RightPanelTabViews.tsx`；`src/services/api/changesApi.ts` |

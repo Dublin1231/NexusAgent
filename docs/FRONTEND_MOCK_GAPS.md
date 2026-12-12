@@ -42,7 +42,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 会话列表 | 7 个演示会话 | `INITIAL_CONVERSATIONS` | `GET /api/v1/conversations` | 待实现 |
 | 消息流 | 16 条演示消息 | `INITIAL_CONVERSATIONS[].messages` | `Conversation.messages` | 待实现 |
-| 发送消息 | 先调 `/api/gemini/chat`（legacy），失败走本地 fallback | `sendMessage` | 目标 `POST /api/v1/conversations/:id/messages` + SSE | 当前不是 `/api/v1`、不是 SSE、不写会话 |
+| 发送消息 | real 经 `POST /api/v1/conversations/:id/messages` 追加用户消息；`/api/gemini` 调用已移除（BE-510a），AI 会话后端仍未接入；demo 仅本地追加“对话后端未接入”系统提示 | `sendMessage`；`conversationsApi.sendMessage` | `POST /api/v1/conversations/:id/messages` | 不生成助手回复；未接模型会话后端 |
 | 推理摘要 | 本地拼装 `reasoningSummary` | `sendMessage` | `item.text.delta(channel=reasoning_summary)` | 未实现 |
 | 工具调用卡片 | 本地写死 `cat package.json`、`git status` 等 | `sendMessage` | 无对应后端字段 | **无对应后端字段**；真实工具事件未定义 |
 | 内联 Diff | 演示 `FileDiffItem` | `INITIAL_CONVERSATIONS` / `buildGoalChanges` | `GoalChangeFileItem.diff` | 无真实 Git diff |
@@ -73,16 +73,16 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| 任务列表 | 7 个演示任务 | `INITIAL_TASKS` | `GET /api/v1/tasks` | 待实现 |
-| 新建任务 | 本地追加，`task-${Date.now()}` | `createTaskFromInput` | `POST /api/v1/tasks` | 未调用接口（server 有内存路由但前端未用） |
-| 推进状态 | 本地改 status/progress | `advanceTaskStatus` | `PATCH /tasks/:id/status` | 无状态机校验 |
-| 解除阻断 | 本地改 `进行中`、progress 75 | `resolveBlockerTask` | 目标契约：`PATCH /tasks/:id/status` | 无真实凭证注入 |
-| 自动模拟 | 全部任务置 `已完成` | `autoSimulateAllTasks` | 无对应后端字段 | **无对应后端字段**；纯演示 |
-| 交付物 | 从存证/运行派生，缺失时 `isDemoFallback` | `deriveTaskDeliverables` | `GET /evidence?taskId=` | 回退演示项 |
-| 提交记录 | 从任务/存证派生 | `deriveTaskCommits` | `GET /tasks/:id/commits`（未定义） | **无对应后端字段** |
-| 日志 | 从运行/存证派生 | `deriveTaskLogs` | `GET /runs?taskId=` | 无任务日志接口 |
-| 依赖图 | 由 `dependencies` 本地布局 | `TasksPanelViews` | `TaskNode.dependencies` | 无拓扑接口 |
-| 任务详情分段 | `detail/deliverables/commits/logs` | `tasksPanelHelpers` | 无对应后端字段 | **无对应后端字段**；前端视图状态 |
+| 任务列表 | real 由 `GET /api/v1/bootstrap` 的 `tasks` 快照供数，动作后刷新快照；demo 仍用 `INITIAL_TASKS` 与本地更新 | `refreshRealSnapshot`；`applyGoalsSnapshot` | `GET /api/v1/bootstrap` | 由 FE-02（M1-6）接入；未走 `GET /api/v1/tasks` |
+| 新建任务 | real 禁用并提示「新建任务未接入」；demo 本地追加 `task-${Date.now()}` | `createTaskFromInput` | `POST /api/v1/tasks`（前端未调用） | 由 FE-02（M1-6）标注 real 禁用；接口已存在但未接线 |
+| 推进状态 | real 仅开放 `cancel` / `retry` / `accept` 三种 `PATCH /tasks/:id/state` 动作（带 `expectedVersion`）；旧 `/status` 已关闭；demo 仍本地改 status/progress | `applyTaskAction`；`advanceTaskStatus` | `PATCH /api/v1/tasks/:id/state` | 由 FE-02（M1-6）接入；404/40400、409/40900、422/42230 message 原文提示 |
+| 解除阻断 | real 任务页未接，不显示解除阻断按钮；Inbox / 目标视图已有 `POST /api/v1/tasks/:id/unblock` 调用（BE-507a）；demo 仍本地改 `进行中`、progress 75 | `resolveBlockerTask`；`inboxApi.unblockTask` | `POST /api/v1/tasks/:id/unblock` | 任务页待接；BE-507a 已提供接口 |
+| 自动模拟 | 全部任务置 `已完成` | `autoSimulateAllTasks` | 无对应后端字段 | **无对应后端字段**；仅 demo / `?dev=1` |
+| 交付物 | real 首屏 `GET /tasks/:id/deliverables?page=1&pageSize=20`，支持加载更多；demo 从存证/运行派生，缺失时回退 | `tasksApi.getTaskDeliverables`；`deriveTaskDeliverables` | `GET /api/v1/tasks/:id/deliverables` | 由 FE-02（M1-6）接入分页 |
+| 提交记录 | real `GET /tasks/:id/commits?limit=50`，展示 `historyBounded` / `boundaryReason` 文案；demo 从任务/存证派生 | `tasksApi.getTaskCommits`；`deriveTaskCommits` | `GET /api/v1/tasks/:id/commits` | 由 FE-02（M1-6）接入 |
+| 日志 | real 全量拉取任务运行 `GET /runs?taskId=`，再按运行读取步骤生成记录；demo 从运行/存证派生 | `loadAllTaskRuns`；`buildRealRunLogs`；`deriveTaskLogs` | `GET /api/v1/runs?taskId=`；`GET /api/v1/runs/:id/steps` | 由 FE-02（M1-6）接入；已去掉运行标题匹配回退 |
+| 依赖图 | real 使用后端任务 `dependencies` / `parallelGroup` 展示基础分层视图；拓扑布局无对应后端字段，界面显示「拓扑布局未接入」；demo 仍本地布局 | `buildTaskDependencyLayers`；`TasksDependencyGraphTabView` | `TaskNode.dependencies` / `parallelGroup` | 由 FE-02（M1-6）接入基础视图 |
+| 任务详情分段 | `detail/deliverables/commits/logs`；real 详情走 `GET /tasks/:id`，其余分段分别接交付物、提交、运行与步骤；demo 仍用本地派生 | `TaskDetailTabView`；`tasksPanelHelpers` | `GET /api/v1/tasks/:id` 等 | 由 FE-02（M1-6）接入 |
 
 ---
 
@@ -126,7 +126,7 @@
 | 工作流列表 | 5 个演示工作流 | `INITIAL_WORKFLOWS` | `GET /api/v1/workflows` | 待实现 |
 | 工作流详情 | 节点/连接器演示 | `INITIAL_WORKFLOWS` | `WorkflowItem` | 待实现 |
 | 新建草稿 | 本地创建 5 节点草稿 | `createWorkflowDraft` | `POST /api/v1/workflows` | 未调用接口 |
-| AI 生成流水线 | 调 legacy `/api/gemini/generate-workflow`，只返回名称/描述 | `GlobalModals` | 目标契约：AI 生成节点拓扑 | 当前不生成节点 |
+| AI 生成流水线 | `/api/gemini/generate-workflow` 调用已移除（BE-510a）；AI 分支仅显示「未接入」并禁用创建，不生成节点 | `GlobalModals` | 目标契约：AI 生成节点拓扑 | 当前不生成节点 |
 | 节点编辑 | 本地增删改 | `updateWorkflowNode`/`deleteWorkflowNode`/`addWorkflowNode` | 目标契约：`PATCH /workflows/:id` | 未定义/未实现 |
 | 发布 | 本地改 `已发布`、版本 `v1.4` | `publishWorkflow` | 目标契约：`POST /workflows/:id/publish` | 未定义/未实现 |
 | 试运行 | 定时器模拟节点执行 | `handleRunTest` | 目标契约：`POST /workflows/:id/run` | 未定义/未实现 |
