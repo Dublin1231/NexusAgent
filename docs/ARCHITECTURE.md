@@ -312,7 +312,7 @@ ALTER TABLE evidence ADD COLUMN file_path TEXT;
 | 对象 | 补充 |
 |---|---|
 | Run | 新增转换 `运行中 ⇄ 待人工干预`（审批挂起 / 决定已回传）、`待人工干预 → 已终止`；`outcome` 增加 `interrupted`、`start_failed` |
-| Task | 运行开始 → 进行中；运行成功且有变更 → 平台生成合并审批 → 待审批；合并成功 → 已完成；运行失败则保持进行中，由用户重试或取消（FR-TASK-09）。**实现对齐（2026-12-11）**：`PATCH /tasks/:id/state` 的 retry 起点只允许「已阻塞」「已完成」，cancel 只允许「待开始」「进行中」；无目标任务 retry 返回 HTTP 404 / `40400` fail-closed。原文「运行失败后处于进行中即可重试」与当前代码不一致，是否调整状态机为「进行中可重试」**待决** |
+| Task | 运行开始 → 进行中；运行成功且有变更 → 平台生成合并审批 → 待审批；合并成功 → 已完成；运行失败则保持进行中，由用户重试或取消（FR-TASK-09）。**实现对齐（2026-12-11）**：`PATCH /tasks/:id/state` 的 retry 起点只允许「已阻塞」「已完成」，cancel 只允许「待开始」「进行中」；无目标任务 retry 返回 HTTP 404 / `40400` fail-closed。原文「运行失败后处于进行中即可重试」与当前代码不一致，是否调整状态机为「进行中可重试」**待决**。run.started 时任务「待开始 → 进行中」已实现（`1a81e1a`）；「运行成功且有变更 → 平台生成合并审批」尚未实现，目前要显式调用 merge-request，这一项待决 |
 | Goal.threadStatus | `GoalProjector` 自动推导：有运行中的 → running；有待审批 → pending_approval；全部完成 → done；其余 → idle |
 | Worktree | creating → ready ⇄ in_use → merged → removing → removed；任何状态都可能进入 failed / orphaned |
 
