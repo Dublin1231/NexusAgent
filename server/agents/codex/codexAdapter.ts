@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { evaluatePolicy, isPathInsideRoot, normalizePlatform } from '../../orchestrator/policyEngine';
+import {
+  evaluatePolicy,
+  isPathInsideRoot,
+  normalizePlatform,
+  type PolicyDecision,
+} from '../../orchestrator/policyEngine';
 import { buildAgentEnv } from '../../process/envWhitelist';
 import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../../process/errors';
 import { safeRunId } from '../../process/pidFile';
@@ -638,6 +643,17 @@ function isInsideGitMetadata(targetPath: string, workdir: string, platform: Node
 /**
  * BE-314：commandExecution 按路径与命令白名单审批（不假设写入一定走 fileChange）。
  */
+export interface CodexCommandWhitelistResult {
+  outcome: 'allow' | 'approval' | 'deny';
+  /** 是否可以把请求交给钩子（allow 与 approval 均为 true） */
+  allowed: boolean;
+  reason: string;
+  decision?: PolicyDecision['decision'];
+  ruleId?: string;
+  actionKind?: PolicyDecision['actionKind'];
+  autoApproved?: boolean;
+}
+
 export function evaluateCodexCommandWhitelist(params: {
   command: string;
   requestCwd?: string;
@@ -648,12 +664,16 @@ export function evaluateCodexCommandWhitelist(params: {
   codexHome?: string;
   whitelist?: CodexCommandWhitelistOptions;
   platform?: NodeJS.Platform;
-}): { allowed: boolean; reason: string } {
+}): CodexCommandWhitelistResult {
   const platform = params.platform ?? process.platform;
   const policyPlatform = normalizePlatform(platform);
   const worktreeRoot = params.worktreeRoot.trim();
   if (!worktreeRoot) {
-    return { allowed: false, reason: '缺少 workdir，fail closed 拒绝 commandExecution' };
+    return {
+      outcome: 'deny',
+      allowed: false,
+      reason: '缺少 workdir，fail closed 拒绝 commandExecution',
+    };
   }
 
   const effectiveCwd = params.requestCwd?.trim() || worktreeRoot;
@@ -669,6 +689,7 @@ export function evaluateCodexCommandWhitelist(params: {
   );
   if (!cwdInWorktree || !cwdInAllowedRoots) {
     return {
+      outcome: 'deny',
       allowed: false,
       reason: `commandExecution cwd 超出工作区允许范围：${effectiveCwd}`,
     };
@@ -681,6 +702,7 @@ export function evaluateCodexCommandWhitelist(params: {
     );
     if (!insideWorktree || !insideAllowed) {
       return {
+        outcome: 'deny',
         allowed: false,
         reason: `commandExecution 路径超出工作区允许范围：${p}`,
       };
@@ -688,6 +710,7 @@ export function evaluateCodexCommandWhitelist(params: {
     const resolved = (platform === 'win32' ? path.win32 : path.posix).resolve(effectiveCwd, p);
     if (isInsideGitMetadata(resolved, worktreeRoot, platform)) {
       return {
+        outcome: 'deny',
         allowed: false,
         reason: `commandExecution 禁止写入 .git 元数据目录（提交由平台完成）：${p}`,
       };
@@ -711,8 +734,12 @@ export function evaluateCodexCommandWhitelist(params: {
 
   if (policyRes.decision === 'DENY') {
     return {
+      outcome: 'deny',
       allowed: false,
       reason: `PolicyEngine 拒绝（${policyRes.ruleId}）：${policyRes.reason}`,
+      decision: policyRes.decision,
+      ruleId: policyRes.ruleId,
+      actionKind: policyRes.actionKind,
     };
   }
 
@@ -720,15 +747,11 @@ export function evaluateCodexCommandWhitelist(params: {
   if (fileWriteOnly) {
     if (policyRes.decision !== 'ALLOW' || policyRes.ruleId !== 'allow.worktree_read_write') {
       return {
+        outcome: 'deny',
         allowed: false,
         reason: `S1 受限模式仅允许工作区内纯文件读写命令，拒绝一般命令执行（ruleId=${policyRes.ruleId}）：${policyRes.reason}`,
       };
     }
-  } else if (policyRes.decision !== 'ALLOW') {
-    return {
-      allowed: false,
-      reason: `commandExecution 未命中安全白名单（decision=${policyRes.decision}, ruleId=${policyRes.ruleId}）：${policyRes.reason}`,
-    };
   }
 
   if (params.whitelist?.allowedCommands && params.whitelist.allowedCommands.length > 0) {
@@ -741,15 +764,22 @@ export function evaluateCodexCommandWhitelist(params: {
     });
     if (!matched) {
       return {
+        outcome: 'deny',
         allowed: false,
         reason: `commandExecution 未匹配显式命令白名单：${params.command}`,
       };
     }
   }
 
+  const approval = policyRes.decision === 'APPROVAL' || policyRes.decision === 'SENSITIVE';
   return {
+    outcome: approval ? 'approval' : 'allow',
     allowed: true,
     reason: policyRes.reason,
+    decision: policyRes.decision,
+    ruleId: policyRes.ruleId,
+    actionKind: policyRes.actionKind,
+    autoApproved: policyRes.autoApproved,
   };
 }
 
@@ -1179,7 +1209,7 @@ export class CodexAgentSession implements AgentSession {
         platform: this.ctx.platform,
       });
 
-      if (!whitelistCheck.allowed) {
+      if (whitelistCheck.outcome === 'deny') {
         this.sendApprovalReply(
           requestId,
           params.availableDecisions,
@@ -1194,6 +1224,17 @@ export class CodexAgentSession implements AgentSession {
         tool: 'commandExecution',
         command,
         ...(actionPaths.length > 0 ? { paths: actionPaths } : {}),
+        ...(whitelistCheck.decision && whitelistCheck.ruleId
+          ? {
+              policy: {
+                decision: whitelistCheck.decision,
+                ruleId: whitelistCheck.ruleId,
+                reason: whitelistCheck.reason,
+                actionKind: whitelistCheck.actionKind,
+                autoApproved: whitelistCheck.autoApproved,
+              },
+            }
+          : {}),
         raw: { requestId, method, ...params },
       };
       await this.dispatchLiveApprovalHook(requestId, method, params.availableDecisions, req);

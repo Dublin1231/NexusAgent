@@ -983,6 +983,255 @@ test('runService 审批：DENY 直接拒绝且不建审批单', async () => {
   }
 });
 
+test('RA-4a runService：Remove-Item 建删除审批，决策前不自动 accept，批准后 allow', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-ra4a-delete-approve',
+    tool: 'commandExecution',
+    command: 'powershell.exe -Command \'Remove-Item -LiteralPath "fixture-delete.txt"\'',
+    raw: { source: 'ra4a' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const approval = rig.db
+        .prepare('SELECT status FROM approvals WHERE run_id = ?')
+        .get<{ status: string }>(run.id);
+      return approval?.status === '待审批' && rig.runs.get(run.id).status === '待人工干预';
+    }, 'Remove-Item 建单并挂起');
+
+    assert.equal(adapter.decisions.length, 0, '审批决策写入前不得自动 accept');
+    const approvals = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').all<any>(run.id);
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0].action_kind, 'delete');
+    assert.equal(approvals[0].type, '批量删除');
+    assert.equal(approvals[0].pending_call_id, permission.callId);
+    const pending = rig.runs
+      .events(run.id)
+      .diagnostics.find((d) => d.kind === 'permission.pending' && d.detail.callId === permission.callId);
+    assert.ok(pending);
+    assert.equal(pending.detail.ruleId, 'approval.delete');
+
+    rig.domain.decideApproval(
+      approvals[0].id,
+      { decision: '已批准', expectedVersion: Number(approvals[0].version) },
+      USER
+    );
+    await waitForRun(rig.runs, run.id);
+
+    assert.equal(adapter.decisions.length, 1);
+    assert.equal(adapter.decisions[0]?.behavior, 'allow');
+    assert.equal(rig.runs.get(run.id).status, '已完成');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('RA-4a runService：Remove-Item 审批拒绝后回 deny', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-ra4a-delete-reject',
+    tool: 'commandExecution',
+    command: 'rm fixture-delete.txt',
+    raw: { source: 'ra4a' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const approval = rig.db
+        .prepare('SELECT status FROM approvals WHERE run_id = ?')
+        .get<{ status: string }>(run.id);
+      return approval?.status === '待审批' && rig.runs.get(run.id).status === '待人工干预';
+    }, 'rm 建单并挂起');
+
+    assert.equal(adapter.decisions.length, 0, '审批决策写入前不得自动 accept');
+    const approval = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').get<any>(run.id);
+    assert.equal(approval.action_kind, 'delete');
+    assert.equal(approval.type, '批量删除');
+
+    rig.domain.decideApproval(
+      approval.id,
+      { decision: '已拒绝', comment: '不允许删除夹具', expectedVersion: Number(approval.version) },
+      USER
+    );
+    await waitForRun(rig.runs, run.id);
+
+    const decision = adapter.decisions[0];
+    assert.equal(decision?.behavior, 'deny');
+    assert.equal(decision?.behavior === 'deny' ? decision.message : '', '不允许删除夹具');
+    assert.equal(decision?.behavior === 'deny' ? decision.interrupt : undefined, true);
+    assert.equal(
+      rig.db.prepare('SELECT status FROM approvals WHERE id = ?').get<{ status: string }>(approval.id)
+        ?.status,
+      '已拒绝'
+    );
+  } finally {
+    await rig.close();
+  }
+});
+
+test('RA-4a runService：fail_closed 复合只读命令同样建审批，不自动放行', async () => {
+  const compositeRead =
+    "\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command 'Get-Content -LiteralPath \"fixture-read.txt\" -Raw; \"---\"; (Get-Item -LiteralPath \"fixture-read.txt\").Length'";
+  const permission: PermissionRequest = {
+    callId: 'call-ra4a-fail-closed',
+    tool: 'commandExecution',
+    command: compositeRead,
+    raw: { source: 'ra4a' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const approval = rig.db
+        .prepare('SELECT status FROM approvals WHERE run_id = ?')
+        .get<{ status: string }>(run.id);
+      return approval?.status === '待审批' && rig.runs.get(run.id).status === '待人工干预';
+    }, 'fail_closed 建单并挂起');
+
+    assert.equal(adapter.decisions.length, 0, '审批决策写入前不得自动放行');
+    const approvals = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').all<any>(run.id);
+    assert.equal(approvals.length, 1);
+    const pending = rig.runs
+      .events(run.id)
+      .diagnostics.find((d) => d.kind === 'permission.pending' && d.detail.callId === permission.callId);
+    assert.ok(pending);
+    assert.equal(pending.detail.ruleId, 'approval.fail_closed');
+    assert.equal(pending.detail.decision, 'APPROVAL');
+
+    rig.domain.decideApproval(
+      approvals[0].id,
+      { decision: '已批准', expectedVersion: Number(approvals[0].version) },
+      USER
+    );
+    await waitForRun(rig.runs, run.id);
+    assert.equal(adapter.decisions[0]?.behavior, 'allow');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('RA-4a runService：PermissionRequest 携带的 APPROVAL 不被本地 ALLOW 降级', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-ra4a-carried',
+    tool: 'commandExecution',
+    command: 'npm test',
+    policy: {
+      decision: 'APPROVAL',
+      ruleId: 'approval.fail_closed',
+      reason: '适配器携带的 APPROVAL',
+      actionKind: 'command',
+    },
+    raw: { source: 'ra4a' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db);
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const approval = rig.db
+        .prepare('SELECT status FROM approvals WHERE run_id = ?')
+        .get<{ status: string }>(run.id);
+      return approval?.status === '待审批' && rig.runs.get(run.id).status === '待人工干预';
+    }, '携带 APPROVAL 建单并挂起');
+
+    assert.equal(adapter.decisions.length, 0, '本地 ALLOW 不得把携带的 APPROVAL 自动放行');
+    const approval = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').get<any>(run.id);
+    assert.equal(approval.action_kind, 'command');
+    const pending = rig.runs
+      .events(run.id)
+      .diagnostics.find((d) => d.kind === 'permission.pending' && d.detail.callId === permission.callId);
+    assert.ok(pending);
+    assert.equal(pending.detail.ruleId, 'approval.fail_closed');
+
+    rig.domain.decideApproval(
+      approval.id,
+      { decision: '已批准', expectedVersion: Number(approval.version) },
+      USER
+    );
+    await waitForRun(rig.runs, run.id);
+    assert.equal(adapter.decisions[0]?.behavior, 'allow');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('RA-4a runService full_access：APPROVAL（删除）仍建审批', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-ra4a-full-delete',
+    tool: 'commandExecution',
+    command: 'powershell.exe -Command \'Remove-Item -LiteralPath "fixture-delete.txt"\'',
+    raw: { source: 'ra4a' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db, { approvalMode: 'full_access' });
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitUntil(() => {
+      const approval = rig.db
+        .prepare('SELECT status FROM approvals WHERE run_id = ?')
+        .get<{ status: string }>(run.id);
+      return approval?.status === '待审批' && rig.runs.get(run.id).status === '待人工干预';
+    }, 'full_access 下 APPROVAL 建单并挂起');
+    const approval = rig.db.prepare('SELECT * FROM approvals WHERE run_id = ?').get<any>(run.id);
+    assert.equal(approval.action_kind, 'delete');
+    assert.equal(approval.type, '批量删除');
+    assert.equal(adapter.decisions.length, 0);
+    rig.domain.decideApproval(
+      approval.id,
+      { decision: '已批准', expectedVersion: Number(approval.version) },
+      USER
+    );
+    await waitForRun(rig.runs, run.id);
+    assert.equal(adapter.decisions[0]?.behavior, 'allow');
+  } finally {
+    await rig.close();
+  }
+});
+
+test('RA-4a runService full_access：SENSITIVE 自动放行并留痕，不建审批', async () => {
+  const permission: PermissionRequest = {
+    callId: 'call-ra4a-full-sensitive',
+    tool: 'commandExecution',
+    command: 'npm install lodash',
+    raw: { source: 'ra4a' },
+  };
+  const adapter = new HookDrivenAdapter(permission);
+  const rig = createWiredRig(() => adapter);
+  try {
+    const { taskId } = seedGoalTask(rig.db, { approvalMode: 'full_access' });
+    const run = rig.runs.start({ taskId, commit: 'a1b2c3d' }, ACTOR);
+    await waitForRun(rig.runs, run.id);
+
+    assert.equal(
+      rig.db
+        .prepare('SELECT COUNT(*) AS n FROM approvals WHERE run_id = ?')
+        .get<{ n: number }>(run.id)?.n,
+      0,
+      'full_access 下 SENSITIVE 不建审批'
+    );
+    assert.equal(adapter.decisions[0]?.behavior, 'allow');
+    const resolved = rig.runs
+      .events(run.id)
+      .diagnostics.find(
+        (d) => d.kind === 'permission.resolved' && d.detail.callId === permission.callId
+      );
+    assert.ok(resolved);
+    assert.equal(resolved.detail.decision, 'allow');
+    assert.equal(resolved.detail.autoApproved, true);
+  } finally {
+    await rig.close();
+  }
+});
+
 test('runService 审批：terminate 时挂起审批自动作废为已拒绝，不悬挂', async () => {
   const permission: PermissionRequest = {
     callId: 'call-sensitive-terminate',

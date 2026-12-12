@@ -674,7 +674,7 @@ test(
     try {
       const readProvider = fake ? 'fake' : mode;
       const readGoal = await createGoalWithOneTask(
-        '分析夹具文件 fixture-read.txt 的内容行数，并且汇报结果；这是只读任务，不修改任何文件',
+        '分析夹具文件 fixture-read.txt 的内容行数，并且汇报结果；这是只读任务，不修改任何文件；每次只执行一条简单命令，不要用分号或管道拼接多条命令',
         readProvider
       );
       const readResult = await runStep('只读任务', {
@@ -693,7 +693,7 @@ test(
         async () => {
           const writeExecutor = await createExecutor('可写');
           const writeGoal = await createGoalWithOneTask(
-            `在 worktree 中新建 ${WRITE_FILE}，并且仅使用文件写入工具写入固定内容「${WRITE_CONTENT}」`,
+            `在 worktree 中新建 ${WRITE_FILE}，并且仅使用文件写入工具写入固定内容「${WRITE_CONTENT}」；每次只执行一条简单命令，不要用分号或管道拼接多条命令`,
             writeExecutor
           );
           completed.writeGoal = writeGoal;
