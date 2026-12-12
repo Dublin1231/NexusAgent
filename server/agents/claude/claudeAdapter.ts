@@ -16,8 +16,18 @@ import {
   type ManagedAgentProcess,
   type SpawnLike,
 } from '../../process/processManager';
+import {
+  createProcessIdentityApi,
+  type ProcessIdentityApi,
+} from '../../process/processIdentity';
 import { resolveNativeExecutable } from '../../process/resolveExecutable';
-import { collectProcessTreePids, isPidAlive, terminateProcess } from '../../process/windowsProcess';
+import {
+  collectProcessTreePids,
+  isPidAlive,
+  terminateProcess,
+  type ProcessIdentity,
+  type ProcessSnapshot,
+} from '../../process/windowsProcess';
 import { detectAgent } from '../detect';
 import { AdapterRegistry, DEFAULT_CAPABILITIES_PATH } from '../registry';
 import {
@@ -155,6 +165,9 @@ export interface ClaudeCodeAdapterOptions {
   gatewayCheckTimeoutMs?: number;
   clock?: () => string;
   envInjector?: AgentEnvInjector;
+  terminateProcessFn?: (pid: number) => void;
+  isPidAliveFn?: (pid: number) => boolean;
+  listProcessSnapshotsFn?: () => ProcessSnapshot[];
 }
 
 class AsyncPushQueue<T> implements AsyncIterable<T> {
@@ -1045,6 +1058,9 @@ function createSdkSession(params: {
   decoder: AgentSdkProtocolDecoder;
   opts: AgentStartOptions & { hooks: SessionHooks };
   killConfirmMs: number;
+  identityApi: ProcessIdentityApi;
+  isPidAliveFn: (pid: number) => boolean;
+  terminateProcessFn: (pid: number) => void;
 }): ClaudeCodeSession {
   const {
     sdkQueryFn,
@@ -1057,6 +1073,9 @@ function createSdkSession(params: {
     decoder,
     opts,
     killConfirmMs,
+    identityApi,
+    isPidAliveFn,
+    terminateProcessFn,
   } = params;
 
   const cwd = isNonEmptyString(opts.task.workdir) ? opts.task.workdir : process.cwd();
@@ -1064,6 +1083,9 @@ function createSdkSession(params: {
   let guardChild: ChildProcess | null = null;
   let currentRootPid: number | null = null;
   let currentGuardPid: number | null = null;
+  let currentRootIdentity: ProcessIdentity | null = null;
+  let currentGuardIdentity: ProcessIdentity | null = null;
+  let childExited = false;
   let exitedResolve!: (code: number | null) => void;
   const exitedPromise = new Promise<number | null>((resolve) => {
     exitedResolve = resolve;
@@ -1104,7 +1126,7 @@ function createSdkSession(params: {
             return { leaked: [] };
           }
 
-          const watched =
+          const watchedPids =
             platform === 'win32'
               ? [
                   ...new Set(
@@ -1116,12 +1138,32 @@ function createSdkSession(params: {
                   ),
                 ]
               : [currentRootPid].filter((pid): pid is number => pid !== null);
+          const watchedIdentities =
+            platform === 'win32'
+              ? [
+                  ...(currentGuardIdentity ? [currentGuardIdentity] : []),
+                  ...(currentRootIdentity ? [currentRootIdentity] : []),
+                  ...identityApi.capture(
+                    watchedPids.filter(
+                      (pid) => pid !== currentRootPid && pid !== currentGuardPid
+                    )
+                  ),
+                ]
+              : [];
+          if (
+            platform === 'win32' &&
+            !childExited &&
+            currentGuardIdentity === null &&
+            currentRootIdentity === null
+          ) {
+            return { leaked: watchedPids };
+          }
 
           if (platform === 'win32') {
-            if (currentGuardPid !== null && isPidAlive(currentGuardPid)) {
-              terminateProcess(currentGuardPid);
-            } else if (currentRootPid !== null && isPidAlive(currentRootPid)) {
-              terminateProcess(currentRootPid);
+            if (identityApi.isAlive(currentGuardIdentity)) {
+              terminateProcessFn(currentGuardIdentity!.pid);
+            } else if (identityApi.isAlive(currentRootIdentity)) {
+              terminateProcessFn(currentRootIdentity!.pid);
             }
           } else if (currentRootPid !== null) {
             try {
@@ -1133,13 +1175,21 @@ function createSdkSession(params: {
 
           const deadline = Date.now() + killConfirmMs;
           while (Date.now() < deadline) {
-            const leftover = watched.filter(isPidAlive);
+            const leftover =
+              platform === 'win32'
+                ? identityApi.live(watchedIdentities).map((identity) => identity.pid)
+                : watchedPids.filter((pid) => isPidAliveFn(pid));
             if (leftover.length === 0) {
               return { leaked: [] };
             }
             await sleep(50);
           }
-          return { leaked: watched.filter(isPidAlive) };
+          return {
+            leaked:
+              platform === 'win32'
+                ? identityApi.live(watchedIdentities).map((identity) => identity.pid)
+                : watchedPids.filter((pid) => isPidAliveFn(pid)),
+          };
         }
       );
 
@@ -1199,6 +1249,10 @@ function createSdkSession(params: {
             });
             guardChild = child;
             currentGuardPid = platform === 'win32' ? (child.pid ?? null) : null;
+            currentGuardIdentity =
+              currentGuardPid === null
+                ? null
+                : identityApi.capture([currentGuardPid])[0] ?? null;
             attachStderrDrain(child.stderr, this.stderrLines);
 
             child.once('close', (code) => {
@@ -1207,6 +1261,7 @@ function createSdkSession(params: {
               }
               this.cancelPendingApprovals(`子进程已退出（code=${code ?? 'null'}）`);
               this.promptQueue.close();
+              childExited = true;
               exitedResolve(code);
             });
 
@@ -1214,13 +1269,14 @@ function createSdkSession(params: {
               jobInfoPromise = awaitJobInfoFile(child, jobInfoPath).then((info) => {
                 fs.rmSync(jobInfoPath, { force: true });
                 currentRootPid = info.rootPid;
+                currentRootIdentity = identityApi.capture([info.rootPid])[0] ?? null;
                 decoder.recordSpawnPid(info.rootPid);
                 this.updateRuntimeProcess(info.rootPid, currentGuardPid, info);
                 return info;
               });
               jobInfoPromise.catch(() => {
-                if (child.pid !== undefined && isPidAlive(child.pid)) {
-                  terminateProcess(child.pid);
+                if (identityApi.isAlive(currentGuardIdentity)) {
+                  terminateProcessFn(currentGuardIdentity!.pid);
                 }
                 fs.rmSync(jobInfoPath, { force: true });
               });
@@ -1350,6 +1406,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   private readonly clock?: () => string;
   private readonly envInjector?: AgentEnvInjector;
   private readonly authMode: AgentAuthMode;
+  private readonly identityApi: ProcessIdentityApi;
+  private readonly isPidAliveFn: (pid: number) => boolean;
+  private readonly terminateProcessFn: (pid: number) => void;
 
   constructor(options: ClaudeCodeAdapterOptions = {}) {
     this.platform = options.platform ?? process.platform;
@@ -1365,6 +1424,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.gatewayCheckTimeoutMs = options.gatewayCheckTimeoutMs ?? DEFAULT_GATEWAY_CHECK_TIMEOUT_MS;
     this.clock = options.clock;
     this.envInjector = options.envInjector;
+    this.identityApi = createProcessIdentityApi(options);
+    this.isPidAliveFn = options.isPidAliveFn ?? isPidAlive;
+    this.terminateProcessFn = options.terminateProcessFn ?? terminateProcess;
 
     this.registry =
       options.registry ??
@@ -1382,6 +1444,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         procguardPath: this.procguardPath,
         platform: this.platform,
         spawnFn: this.spawnFn,
+        isPidAliveFn: this.isPidAliveFn,
+        listProcessSnapshotsFn: options.listProcessSnapshotsFn,
+        terminateProcessFn: this.terminateProcessFn,
       });
   }
 
@@ -1522,6 +1587,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         decoder,
         opts,
         killConfirmMs: this.killConfirmMs,
+        identityApi: this.identityApi,
+        isPidAliveFn: this.isPidAliveFn,
+        terminateProcessFn: this.terminateProcessFn,
       });
     }
 

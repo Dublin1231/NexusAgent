@@ -11,14 +11,24 @@ import {
   type PolicyDecision,
 } from '../../orchestrator/policyEngine';
 import { buildAgentEnv } from '../../process/envWhitelist';
-import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../../process/errors';
+import {
+  AgentProcessTreeLeakError,
+  ExecutableResolutionError,
+  ProcessTreeUnverifiedError,
+} from '../../process/errors';
 import { safeRunId } from '../../process/pidFile';
+import {
+  createProcessIdentityApi,
+  type ProcessIdentityApi,
+} from '../../process/processIdentity';
 import { resolveNativeExecutable } from '../../process/resolveExecutable';
 import type { AgentAuthMode } from '../../config';
 import {
   collectProcessTreePids,
   isPidAlive,
   terminateProcess,
+  type ProcessIdentity,
+  type ProcessSnapshot,
 } from '../../process/windowsProcess';
 import { detectAgent } from '../detect';
 import {
@@ -114,6 +124,7 @@ export interface CodexCliAdapterOptions {
   resolveExecutableFn?: (command: string, platform: NodeJS.Platform) => string;
   terminateProcessFn?: (pid: number) => void;
   isPidAliveFn?: (pid: number) => boolean;
+  listProcessSnapshotsFn?: () => ProcessSnapshot[];
   collectProcessTreePidsFn?: (rootPid: number) => number[];
   clock?: () => string;
   rpcTimeoutMs?: number;
@@ -859,6 +870,8 @@ async function awaitProcguardJobInfo(options: {
 export class CodexAgentSession implements AgentSession {
   readonly pid: number | null;
   readonly guardPid: number | null;
+  readonly rootIdentity: ProcessIdentity | null;
+  readonly guardIdentity: ProcessIdentity | null;
   readonly jobInfo: CodexProcguardJobInfo | null;
   readonly codexHome: string;
 
@@ -883,6 +896,8 @@ export class CodexAgentSession implements AgentSession {
     child: ChildProcess;
     pid: number | null;
     guardPid: number | null;
+    rootIdentity: ProcessIdentity | null;
+    guardIdentity: ProcessIdentity | null;
     jobInfo: CodexProcguardJobInfo | null;
     codexHome: string;
     decoder: AppServerProtocolDecoder;
@@ -897,11 +912,14 @@ export class CodexAgentSession implements AgentSession {
     jobInfoPath: string | null;
     setupReadyFile: string | null;
     terminateProcessFn: (pid: number) => void;
+    identityApi: ProcessIdentityApi;
     isPidAliveFn: (pid: number) => boolean;
     collectProcessTreePidsFn: (rootPid: number) => number[];
   }) {
     this.pid = ctx.pid;
     this.guardPid = ctx.guardPid;
+    this.rootIdentity = ctx.rootIdentity;
+    this.guardIdentity = ctx.guardIdentity;
     this.jobInfo = ctx.jobInfo;
     this.codexHome = ctx.codexHome;
 
@@ -1501,23 +1519,45 @@ export class CodexAgentSession implements AgentSession {
         return { leaked: [] };
       }
 
-      const watched = this.collectWatchedPids();
+      const watchedPids = this.collectWatchedPids();
+      const watchedIdentities =
+        this.ctx.platform === 'win32' ? this.collectWatchedIdentities(watchedPids) : [];
+      if (
+        this.ctx.platform === 'win32' &&
+        !this.childExited &&
+        this.guardIdentity === null &&
+        this.rootIdentity === null
+      ) {
+        throw new AgentProcessTreeLeakError(
+          [this.guardPid, this.pid].filter((pid): pid is number => pid !== null)
+        );
+      }
       this.forceKillViaProcguard();
 
       const deadline = Date.now() + this.ctx.confirmKillMs;
       while (Date.now() < deadline) {
-        const leftover = watched.filter((p) => this.ctx.isPidAliveFn(p));
-        if (leftover.length === 0 && this.childExited) {
+        const leftover =
+          this.ctx.platform === 'win32'
+            ? this.ctx.identityApi.live(watchedIdentities).map((identity) => identity.pid)
+            : watchedPids.filter((pid) => this.ctx.isPidAliveFn(pid));
+        if (leftover.length === 0 && (this.childExited || this.ctx.platform === 'win32')) {
           return { leaked: [] };
         }
         await sleep(50);
       }
 
-      const leftover = watched.filter((p) => this.ctx.isPidAliveFn(p));
+      const leftover =
+        this.ctx.platform === 'win32'
+          ? this.ctx.identityApi.live(watchedIdentities).map((identity) => identity.pid)
+          : watchedPids.filter((pid) => this.ctx.isPidAliveFn(pid));
       if (leftover.length > 0) {
         return { leaked: leftover };
       }
-      if (!this.childExited && this.pid !== null) {
+      if (
+        !this.childExited &&
+        this.pid !== null &&
+        this.ctx.identityApi.isAlive(this.rootIdentity)
+      ) {
         return { leaked: [this.pid] };
       }
     }
@@ -1563,12 +1603,23 @@ export class CodexAgentSession implements AgentSession {
     return this.pid !== null ? [this.pid] : [];
   }
 
+  private collectWatchedIdentities(watchedPids: readonly number[]): ProcessIdentity[] {
+    const descendants = watchedPids.filter(
+      (pid) => pid !== this.pid && pid !== this.guardPid
+    );
+    return [
+      ...(this.guardIdentity ? [this.guardIdentity] : []),
+      ...(this.rootIdentity ? [this.rootIdentity] : []),
+      ...this.ctx.identityApi.capture(descendants),
+    ];
+  }
+
   private forceKillViaProcguard(): void {
     if (this.ctx.platform === 'win32') {
-      if (this.guardPid !== null && this.ctx.isPidAliveFn(this.guardPid)) {
-        this.ctx.terminateProcessFn(this.guardPid);
-      } else if (this.pid !== null && this.ctx.isPidAliveFn(this.pid)) {
-        this.ctx.terminateProcessFn(this.pid);
+      if (this.ctx.identityApi.isAlive(this.guardIdentity)) {
+        this.ctx.terminateProcessFn(this.guardPid!);
+      } else if (this.ctx.identityApi.isAlive(this.rootIdentity)) {
+        this.ctx.terminateProcessFn(this.rootIdentity!.pid);
       }
       return;
     }
@@ -1606,6 +1657,7 @@ export class CodexCliAdapter implements AgentAdapter {
   private readonly registry: AdapterRegistry;
   private readonly authMode: AgentAuthMode;
   private readonly cliCodexHome: string | null;
+  private readonly identityApi: ProcessIdentityApi;
 
   constructor(private readonly opts: CodexCliAdapterOptions = {}) {
     const platform = opts.platform ?? process.platform;
@@ -1627,6 +1679,7 @@ export class CodexCliAdapter implements AgentAdapter {
             platform,
           })
         : null;
+    this.identityApi = createProcessIdentityApi(opts);
     this.registry = new AdapterRegistry({
       capabilitiesPath: opts.capabilitiesPath ?? DEFAULT_CAPABILITIES_PATH,
       rawCapabilities: opts.rawCapabilities,
@@ -1905,6 +1958,8 @@ export class CodexCliAdapter implements AgentAdapter {
     let child: ChildProcess;
     let rootPid: number | null;
     let guardPid: number | null = null;
+    let rootIdentity: ProcessIdentity | null = null;
+    let guardIdentity: ProcessIdentity | null = null;
     let jobInfo: CodexProcguardJobInfo | null = null;
     let jobInfoPath: string | null = null;
     let setupReadyFile: string | null = null;
@@ -1946,6 +2001,9 @@ export class CodexCliAdapter implements AgentAdapter {
       } catch (err) {
         throw new AgentAdapterError('AGENT_START_FAILED', `拉起 Codex 子进程失败：${(err as Error).message}`);
       }
+      guardIdentity = child.pid === undefined
+        ? null
+        : this.identityApi.capture([child.pid])[0] ?? null;
 
       try {
         jobInfo = await awaitProcguardJobInfo({
@@ -1954,8 +2012,8 @@ export class CodexCliAdapter implements AgentAdapter {
           timeoutMs: this.opts.jobInfoTimeoutMs ?? DEFAULT_JOB_INFO_TIMEOUT_MS,
         });
       } catch (err) {
-        if (child.pid !== undefined && (this.opts.isPidAliveFn ?? isPidAlive)(child.pid)) {
-          (this.opts.terminateProcessFn ?? terminateProcess)(child.pid);
+        if (this.identityApi.isAlive(guardIdentity)) {
+          (this.opts.terminateProcessFn ?? terminateProcess)(guardIdentity!.pid);
         }
         fs.rmSync(jobInfoPath, { force: true });
         throw err;
@@ -1963,6 +2021,7 @@ export class CodexCliAdapter implements AgentAdapter {
 
       rootPid = jobInfo.rootPid;
       guardPid = child.pid ?? null;
+      rootIdentity = this.identityApi.capture([rootPid])[0] ?? null;
     } else {
       try {
         child = spawnFn(codexExe, codexArgs, {
@@ -1994,6 +2053,8 @@ export class CodexCliAdapter implements AgentAdapter {
       child,
       pid: rootPid,
       guardPid,
+      rootIdentity,
+      guardIdentity,
       jobInfo,
       codexHome,
       decoder: decoder as AppServerProtocolDecoder,
@@ -2008,6 +2069,7 @@ export class CodexCliAdapter implements AgentAdapter {
       jobInfoPath,
       setupReadyFile,
       terminateProcessFn: this.opts.terminateProcessFn ?? terminateProcess,
+      identityApi: this.identityApi,
       isPidAliveFn: this.opts.isPidAliveFn ?? isPidAlive,
       collectProcessTreePidsFn: this.opts.collectProcessTreePidsFn ?? collectProcessTreePids,
     });

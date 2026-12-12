@@ -19,10 +19,16 @@ import {
 } from './pidFile';
 import { resolveNativeExecutable } from './resolveExecutable';
 import {
+  createProcessIdentityApi,
+  type ProcessIdentityApi,
+} from './processIdentity';
+import {
   collectProcessTreePids,
   isPidAlive,
   readProcessSnapshot,
   terminateProcess,
+  type ProcessIdentity,
+  type ProcessSnapshot,
 } from './windowsProcess';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -41,6 +47,9 @@ export interface ProcessManagerOptions {
   platform?: NodeJS.Platform;
   spawnFn?: SpawnLike;
   now?: () => Date;
+  terminateProcessFn?: (pid: number) => void;
+  isPidAliveFn?: (pid: number) => boolean;
+  listProcessSnapshotsFn?: () => ProcessSnapshot[];
 }
 
 export interface SpawnAgentOptions {
@@ -86,6 +95,9 @@ export interface ReconcileOptions {
   dataDir: string;
   platform?: NodeJS.Platform;
   confirmMs?: number;
+  terminateProcessFn?: (pid: number) => void;
+  isPidAliveFn?: (pid: number) => boolean;
+  listProcessSnapshotsFn?: () => ProcessSnapshot[];
 }
 
 export interface ReconcileResult {
@@ -129,7 +141,11 @@ export class ManagedAgentProcess {
     readonly child: ChildProcess,
     private readonly dataDir: string,
     private readonly platform: NodeJS.Platform,
-    private readonly jobInfoPath: string | null
+    private readonly jobInfoPath: string | null,
+    private readonly rootIdentity: ProcessIdentity | null,
+    private readonly guardIdentity: ProcessIdentity | null,
+    private readonly identityApi: ProcessIdentityApi,
+    private readonly terminateProcessFn: (pid: number) => void
   ) {
     this.pidFilePath = pidFilePath(dataDir, runId);
     this.exited = new Promise<AgentExit>((resolve) => {
@@ -159,10 +175,10 @@ export class ManagedAgentProcess {
 
   async forceKill(): Promise<void> {
     if (this.platform === 'win32') {
-      if (this.guardPid !== null && isPidAlive(this.guardPid)) {
-        terminateProcess(this.guardPid);
-      } else if (isPidAlive(this.pid)) {
-        terminateProcess(this.pid);
+      if (this.identityApi.isAlive(this.guardIdentity)) {
+        this.terminateProcessFn(this.guardPid!);
+      } else if (this.identityApi.isAlive(this.rootIdentity)) {
+        this.terminateProcessFn(this.pid);
       }
       return;
     }
@@ -194,21 +210,65 @@ export class ManagedAgentProcess {
             (pid): pid is number => pid !== null
           ))]
         : [this.pid];
+    const watchedIdentities =
+      this.platform === 'win32'
+        ? [
+            ...(this.guardIdentity ? [this.guardIdentity] : []),
+            ...(this.rootIdentity ? [this.rootIdentity] : []),
+            ...this.identityApi.capture(
+              watched.filter((pid) => pid !== this.pid && pid !== this.guardPid)
+            ),
+          ]
+        : [];
+    if (
+      this.platform === 'win32' &&
+      this.exitInfo === null &&
+      this.rootIdentity === null &&
+      this.guardIdentity === null
+    ) {
+      throw new AgentProcessTreeLeakError([this.pid]);
+    }
 
     await this.forceKill();
 
     const deadline = Date.now() + confirmMs;
     while (Date.now() < deadline) {
-      const leftover = watched.filter(isPidAlive);
-      if (leftover.length === 0 && this.exitInfo !== null) {
-        this.dispose();
-        return { forced: true, exitCode: this.exitInfo.code, leftoverPids: [] };
+      if (this.platform === 'win32') {
+        if (this.identityApi.live(watchedIdentities).length === 0) {
+          this.dispose();
+          return {
+            forced: true,
+            exitCode: this.exitInfo?.code ?? this.child.exitCode,
+            leftoverPids: [],
+          };
+        }
+      } else {
+        const leftover = watched.filter(isPidAlive);
+        if (leftover.length === 0 && this.exitInfo !== null) {
+          this.dispose();
+          return { forced: true, exitCode: this.exitInfo.code, leftoverPids: [] };
+        }
       }
       await sleep(50);
     }
 
-    if (this.platform === 'win32' && this.guardPid !== null && isPidAlive(this.guardPid)) {
-      throw new AgentProcessTreeLeakError([this.guardPid]);
+    if (this.platform === 'win32' && this.identityApi.isAlive(this.guardIdentity)) {
+      throw new AgentProcessTreeLeakError([this.guardPid!]);
+    }
+
+    if (this.platform === 'win32') {
+      const leftover = this.identityApi.live(watchedIdentities);
+      if (leftover.length === 0) {
+        this.dispose();
+        return {
+          forced: true,
+          exitCode: this.exitInfo?.code ?? this.child.exitCode,
+          leftoverPids: [],
+        };
+      }
+      throw new AgentProcessTreeLeakError(
+        leftover.map((identity) => identity.pid)
+      );
     }
 
     const leftover = watched.filter(isPidAlive);
@@ -237,6 +297,8 @@ export class ProcessManager {
   private readonly platform: NodeJS.Platform;
   private readonly spawnFn: SpawnLike;
   private readonly now: () => Date;
+  private readonly identityApi: ProcessIdentityApi;
+  private readonly terminateProcessFn: (pid: number) => void;
 
   constructor(options: ProcessManagerOptions) {
     this.dataDir = options.dataDir;
@@ -245,6 +307,8 @@ export class ProcessManager {
     this.platform = options.platform ?? process.platform;
     this.spawnFn = options.spawnFn ?? (nodeSpawn as SpawnLike);
     this.now = options.now ?? (() => new Date());
+    this.identityApi = createProcessIdentityApi(options);
+    this.terminateProcessFn = options.terminateProcessFn ?? terminateProcess;
   }
 
   async spawnAgent(options: SpawnAgentOptions): Promise<ManagedAgentProcess> {
@@ -294,12 +358,17 @@ export class ProcessManager {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    const guardIdentity = child.pid === undefined
+      ? null
+      : this.identityApi.capture([child.pid])[0] ?? null;
 
     let rootPid: number;
     try {
       rootPid = await this.awaitJobInfo(child, jobInfoPath);
     } catch (err) {
-      if (child.pid !== undefined && isPidAlive(child.pid)) terminateProcess(child.pid);
+      if (this.identityApi.isAlive(guardIdentity)) {
+        this.terminateProcessFn(guardIdentity!.pid);
+      }
       fs.rmSync(jobInfoPath, { force: true });
       throw err;
     }
@@ -308,11 +377,15 @@ export class ProcessManager {
     const commandLine = snapshot?.commandLine ?? [executable, ...args].join(' ');
     const commandHash = hashCommandLine(commandLine);
     const startedAt = snapshot?.createdAt ?? this.now().toISOString();
-    const record: PidRecord = {
+    const rootIdentity: ProcessIdentity | null = snapshot
+      ? { pid: snapshot.pid, createdAt: snapshot.createdAt }
+      : null;
+    const record: PidRecord & { guardCreatedAt: string | null } = {
       version: 1,
       runId,
       pid: rootPid,
       guardPid: child.pid ?? null,
+      guardCreatedAt: guardIdentity?.createdAt ?? null,
       executable,
       commandHash,
       startedAt,
@@ -330,7 +403,11 @@ export class ProcessManager {
       child,
       this.dataDir,
       this.platform,
-      jobInfoPath
+      jobInfoPath,
+      rootIdentity,
+      guardIdentity,
+      this.identityApi,
+      this.terminateProcessFn
     );
   }
 
@@ -374,7 +451,11 @@ export class ProcessManager {
       child,
       this.dataDir,
       this.platform,
-      null
+      null,
+      null,
+      null,
+      this.identityApi,
+      this.terminateProcessFn
     );
   }
 
@@ -487,6 +568,8 @@ export class ProcessManager {
 export async function reconcilePidRecords(options: ReconcileOptions): Promise<ReconcileResult[]> {
   const platform = options.platform ?? process.platform;
   const confirmMs = options.confirmMs ?? DEFAULT_CONFIRM_MS;
+  const identityApi = createProcessIdentityApi(options);
+  const terminateProcessFn = options.terminateProcessFn ?? terminateProcess;
   const results: ReconcileResult[] = [];
 
   for (const { file, record } of readPidRecords(options.dataDir)) {
@@ -495,13 +578,17 @@ export async function reconcilePidRecords(options: ReconcileOptions): Promise<Re
       continue;
     }
 
-    if (!isPidAlive(record.pid)) {
-      fs.rmSync(file, { force: true });
-      results.push({ runId: record.runId, pid: record.pid, action: 'cleaned', reason: '进程已不存在' });
-      continue;
-    }
-
     if (platform !== 'win32') {
+      if (!isPidAlive(record.pid)) {
+        fs.rmSync(file, { force: true });
+        results.push({
+          runId: record.runId,
+          pid: record.pid,
+          action: 'cleaned',
+          reason: '进程已不存在',
+        });
+        continue;
+      }
       const commandLine = readPosixCommandLine(record.pid);
       if (commandLine === null || hashCommandLine(commandLine) !== record.commandHash) {
         fs.rmSync(file, { force: true });
@@ -523,6 +610,29 @@ export async function reconcilePidRecords(options: ReconcileOptions): Promise<Re
       continue;
     }
 
+    if (typeof record.startedAt !== 'string') {
+      fs.rmSync(file, { force: true });
+      results.push({
+        runId: record.runId,
+        pid: record.pid,
+        action: 'cleaned',
+        reason: '缺少 root createdAt',
+      });
+      continue;
+    }
+
+    const rootIdentity: ProcessIdentity = { pid: record.pid, createdAt: record.startedAt };
+    if (!identityApi.isAlive(rootIdentity)) {
+      fs.rmSync(file, { force: true });
+      results.push({
+        runId: record.runId,
+        pid: record.pid,
+        action: 'cleaned',
+        reason: '进程身份已不存在或 PID 已复用',
+      });
+      continue;
+    }
+
     const snapshot = readProcessSnapshot(record.pid);
     if (!snapshot || hashCommandLine(snapshot.commandLine) !== record.commandHash) {
       fs.rmSync(file, { force: true });
@@ -535,13 +645,18 @@ export async function reconcilePidRecords(options: ReconcileOptions): Promise<Re
       continue;
     }
 
-    if (record.guardPid !== null && isPidAlive(record.guardPid)) {
-      terminateProcess(record.guardPid);
+    const guardCreatedAt = (record as PidRecord & { guardCreatedAt?: unknown }).guardCreatedAt;
+    const guardIdentity =
+      record.guardPid !== null && typeof guardCreatedAt === 'string'
+        ? { pid: record.guardPid, createdAt: guardCreatedAt }
+        : null;
+    if (guardIdentity !== null && identityApi.isAlive(guardIdentity)) {
+      terminateProcessFn(guardIdentity.pid);
     } else {
-      terminateProcess(record.pid);
+      terminateProcessFn(record.pid);
     }
     const deadline = Date.now() + confirmMs;
-    while (Date.now() < deadline && isPidAlive(record.pid)) {
+    while (Date.now() < deadline && identityApi.isAlive(rootIdentity)) {
       await sleep(50);
     }
     fs.rmSync(file, { force: true });
