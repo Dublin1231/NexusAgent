@@ -155,10 +155,19 @@ export function resolveClaudeTimestamp(ts: unknown, clock: () => string): string
   return clock();
 }
 
+function isClaudeShellTool(toolName: string): boolean {
+  return (
+    toolName === 'Bash' ||
+    toolName === 'bash' ||
+    toolName === 'PowerShell' ||
+    toolName === 'powershell' ||
+    toolName === 'pwsh'
+  );
+}
+
 export function mapClaudeToolKind(toolName: string): AgentItemKind {
+  if (isClaudeShellTool(toolName)) return 'command';
   switch (toolName) {
-    case 'Bash':
-    case 'bash':
     case 'KillShell':
       return 'command';
     case 'Write':
@@ -173,7 +182,7 @@ export function mapClaudeToolKind(toolName: string): AgentItemKind {
 
 export function buildClaudeToolTitle(toolName: string, input: unknown): string {
   if (isPlainObject(input)) {
-    if ((toolName === 'Bash' || toolName === 'bash') && isNonEmptyString(input.command)) {
+    if (isClaudeShellTool(toolName) && isNonEmptyString(input.command)) {
       return `${toolName}: ${input.command}`;
     }
     const filePath = input.file_path ?? input.path ?? input.notebook_path;
@@ -200,7 +209,7 @@ export function extractPermissionTarget(
   let command: string | undefined;
 
   if (isPlainObject(input)) {
-    if ((toolName === 'Bash' || toolName === 'bash') && typeof input.command === 'string') {
+    if (isClaudeShellTool(toolName) && isNonEmptyString(input.command)) {
       command = input.command;
     }
     for (const key of ['file_path', 'path', 'notebook_path', 'target_file', 'cwd', 'directory']) {
