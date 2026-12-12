@@ -112,7 +112,7 @@
 | 运行列表 | ~~3 个演示运行~~ real 分页读取运行列表；demo 仍用 `INITIAL_RUNS` | `src/stores/runsStore.ts:161-208` | `GET /api/v1/runs` | real 已接入 |
 | 运行详情 | ~~`steps` 演示日志~~ real 读取运行详情、步骤游标和单事件；demo 仍用种子数据 | `src/stores/runsStore.ts:209-344` | `GET /api/v1/runs/:id`、`/steps`、`/events/:seq` | real 已接入 |
 | 暂停/继续 | demo 仍本地改状态；real 后端没有暂停/恢复接口 | `togglePauseRun` | `PATCH /runs/:id/state` | **MVP 不做（暂停/恢复已暂缓）**；依据 PRD FR-RUN-08、S-06，real 模式应隐藏控件 |
-| 终止 | ~~本地改 `已终止`、running 步骤转 failed~~ real 调终止接口并刷新运行；demo 仍本地改 | `src/stores/runsStore.ts:490-528` | `POST /api/v1/runs/:id/terminate` | real 已接入；当前后端先改库并作废审批，适配器会话在事件循环到达下一事件时才 stop，子单 C 正在改这一缺口 |
+| 终止 | ~~本地改 `已终止`、running 步骤转 failed~~ real 调终止接口并刷新运行；demo 仍本地改 | `src/stores/runsStore.ts:490-528` | `POST /api/v1/runs/:id/terminate` | real 已接入；当前基线先改库并作废审批，适配器会话在事件循环到达下一事件时才 stop，运行中会话的提前停止仍是缺口 |
 | 下发指令 | 运行页 real 仍禁用并提示未接入；后端会话消息接口已支持运行中 steer 或无能力时下一轮降级 | `sendRunInstruction`；`conversationService` | `POST /api/v1/conversations/:id/messages` | 部分实现；运行页尚未调用，独立 `/runs/:id/steer` 不存在 |
 | 保存步骤为存证 | ~~本地新增存证~~ real 调 `save-evidence`，服务端计算哈希并幂等重放；demo 仍本地 | `src/stores/runsStore.ts:583-620` | `POST /api/v1/runs/:id/save-evidence` | real 已接入 |
 | 沙箱终端 | ~~只读演示文本~~ real 读取只读日志并按游标续拉；demo 仍回放演示文本 | `src/stores/runsStore.ts:345-390`；`RunsModule.tsx:1457-1493` | `GET /api/v1/runs/:id/logs` | real 日志已接入；未连接交互式 PTY |
