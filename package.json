@@ -15,6 +15,7 @@
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test \"src/**/*.test.ts\" \"src/**/*.test.tsx\" \"server/**/*.test.ts\"",
     "test:e2e": "playwright test",
+    "test:qa502": "node --import tsx --test \"server/test/real/qa502-journey-b.test.ts\"",
     "test:real-agents": "node scripts/verify-agent-adapters.mjs",
     "build:procguard": "node tools/procguard/build.mjs",
     "test:procguard": "cargo test --manifest-path tools/procguard/Cargo.toml"
