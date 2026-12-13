@@ -43,6 +43,7 @@ import {
 } from '../../utils/sidebarHelpers';
 import { AgentIcon } from '../common/AgentIcon';
 import { safeCopyText } from '../../utils/clipboard';
+import { useGoalSearch, type GoalSearchItem } from '../../hooks/useGoalSearch';
 
 interface GoalContextPopoverProps {
   goal: Conversation;
@@ -77,6 +78,18 @@ const renderOutputIcon = (kind: GoalOutputItem['kind']) => {
     default:
       return <FileText className="w-4 h-4 text-[var(--color-text-secondary)] shrink-0" />;
   }
+};
+
+const SEARCH_KIND_LABEL: Record<GoalSearchItem['kind'], string> = {
+  output: '消息',
+  file: '存证',
+  task: '任务',
+};
+
+const searchJumpTarget = (item: GoalSearchItem): NavigateTarget | null => {
+  if (item.kind === 'task') return { module: 'tasks', focus: { type: 'task', id: item.refId } };
+  if (item.kind === 'file') return { module: 'files', focus: { type: 'evidence', id: item.refId } };
+  return null;
 };
 
 export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
@@ -114,7 +127,13 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
   const [progressExpanded, setProgressExpanded] = useState(true);
   const [previewDraft, setPreviewDraft] = useState<CustomerReplyDraftData | null>(null);
   const [copiedDraft, setCopiedDraft] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
+  const goalSearch = useGoalSearch(goal.id);
+
+  useEffect(() => {
+    setSearchInput('');
+  }, [goal.id]);
 
   const contextData = useMemo(
     () =>
@@ -369,10 +388,127 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
             {/* Section 2.5: 子智能体与变更摘要 */}
             {isRealDataMode && (
               <div className="p-3.5 border-t border-[var(--color-border)]" data-testid="goal-popover-section-search">
-                <div className="text-[13px] font-semibold text-[var(--color-text)] mb-1.5">目标内搜索</div>
-                <div className="text-[11.5px] text-[var(--color-text-secondary)] leading-relaxed">
-                  后端已提供 /goals/:id/search；共享标签页接线由 W 完成后即可在此检索本目标的真实消息、存证与任务。
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[13px] font-semibold text-[var(--color-text)]">目标内搜索</span>
+                  {goalSearch.state.status === 'success' && (
+                    <span
+                      className="text-[11px] font-mono text-[var(--color-text-muted)] shrink-0"
+                      data-testid="goal-popover-search-total"
+                    >
+                      {goalSearch.state.total} 条
+                    </span>
+                  )}
                 </div>
+                <form
+                  className="flex items-center gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void goalSearch.search(searchInput);
+                  }}
+                >
+                  <input
+                    type="search"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder="搜索消息、存证与任务"
+                    aria-label="目标内搜索关键词"
+                    maxLength={200}
+                    data-testid="goal-popover-search-input"
+                    className="min-w-0 flex-1 h-7 px-2 rounded-[6px] bg-[var(--color-surface-muted)] border border-[var(--color-border)] text-[12.5px] text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] select-text focus:outline-none focus:border-[var(--color-focus-border)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={goalSearch.state.status === 'loading'}
+                    data-testid="goal-popover-search-submit"
+                    className="h-7 px-2 rounded-[6px] bg-[var(--color-surface-muted)] border border-[var(--color-border)] text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                  >
+                    搜索
+                  </button>
+                </form>
+
+                {goalSearch.state.status === 'loading' && (
+                  <div
+                    className="mt-2 px-2 py-1.5 text-[12px] text-[var(--color-text-muted)]"
+                    data-testid="goal-popover-search-loading"
+                  >
+                    正在搜索…
+                  </div>
+                )}
+
+                {goalSearch.state.status === 'error' && (
+                  <div
+                    className="mt-2 px-2 py-1.5 text-[12px] text-[var(--color-danger)] break-words"
+                    data-testid="goal-popover-search-error"
+                  >
+                    {goalSearch.state.error}
+                  </div>
+                )}
+
+                {goalSearch.state.status === 'success' && goalSearch.state.items.length === 0 && (
+                  <div
+                    className="mt-2 px-2 py-1.5 text-[12px] text-[var(--color-text-muted)]"
+                    data-testid="goal-popover-search-empty"
+                  >
+                    没有匹配结果
+                  </div>
+                )}
+
+                {goalSearch.state.items.length > 0 && (
+                  <div className="mt-2 space-y-0.5">
+                    {goalSearch.state.items.map((item) => {
+                      const target = searchJumpTarget(item);
+                      const content = (
+                        <>
+                          <span className="shrink-0 px-1 py-0.5 rounded-[4px] bg-[var(--color-surface-muted)] text-[10px] text-[var(--color-text-secondary)]">
+                            {SEARCH_KIND_LABEL[item.kind]}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-[12.5px] text-[var(--color-text)] truncate">
+                              {item.title || item.snippet}
+                            </span>
+                            <span className="block text-[11px] text-[var(--color-text-muted)] truncate">
+                              {item.snippet}
+                            </span>
+                          </span>
+                          {target && (
+                            <ChevronRight className="w-3.5 h-3.5 text-[var(--color-text-muted)] shrink-0" />
+                          )}
+                        </>
+                      );
+                      const itemClass = 'w-full px-2 py-1.5 rounded-[8px] flex items-center gap-2 text-left';
+                      return target ? (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleJump(target)}
+                          data-testid="goal-popover-search-item"
+                          data-search-kind={item.kind}
+                          className={`${itemClass} hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer`}
+                        >
+                          {content}
+                        </button>
+                      ) : (
+                        <div
+                          key={item.id}
+                          data-testid="goal-popover-search-item"
+                          data-search-kind={item.kind}
+                          className={itemClass}
+                        >
+                          {content}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {goalSearch.state.status === 'success' && goalSearch.state.hasMore && (
+                  <div
+                    className="mt-1.5 px-2 text-[11px] text-[var(--color-text-muted)]"
+                    data-testid="goal-popover-search-more"
+                  >
+                    共 {goalSearch.state.total} 条，仅显示前 {goalSearch.state.items.length} 条
+                  </div>
+                )}
               </div>
             )}
 
