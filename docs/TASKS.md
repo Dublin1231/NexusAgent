@@ -287,7 +287,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 |---|---|---|
 | QA-501 | Playwright（fake adapter）覆盖旅程 A/B/C/D/E；AC-01～AC-28 每条映射到用例 ID（见附录） | 全绿 |
 | QA-502 | 真实 Agent 冒烟脚本 `test:real-agents`：Codex 和 Claude 各跑一遍旅程 B（只读任务 + 写文件任务 + 触发删除审批 + 合并 + 存证核验） | a 段已完成（gateway，2026-12-12）：Codex 与 Claude 各跑真实五步；Codex 4/4，证据 `C:/Users/35647/AppData/Local/nexus-p2b/qa502/2026-12-12T08-36-54-923Z-005fdb`；Claude 4/4，证据 `C:/Users/35647/AppData/Local/nexus-p2b/qa502/2026-12-12T09-04-48-126Z-977fef`；预算 seq 17-19 / 23-25。b 段未验证（cli）：Claude cli 预检误报已登录；Codex cli 需要用户亲手登录 cli-shared。 |
-| QA-503 | 故障演练：运行中杀后端进程 → 重启恢复；断网 10 秒 → SSE 续传（AC-26）；预算 ¥1 → 软停 | QA-503-a ✅ 已交付（2026-12-13，RC-1-E 合入 `merge/rc-1`）：服务端故障演练由 `server/test/qa503-fault-drills.test.ts:242`（重启中断标为已终止）、`:300`（SSE 续传补齐断线事件且无缺失无重复）、`:371`（超窗 409 与 40903）、`:404`（预算软停）、`:463`（100% 时 40904）覆盖。<br>QA-503-b 未开始：浏览器侧断网 10 秒恢复、运行中杀进程/重启恢复的 e2e |
+| QA-503 | 故障演练：运行中杀后端进程 → 重启恢复；断网 10 秒 → SSE 续传（AC-26）；预算 ¥1 → 软停 | QA-503-a ✅ 已交付（2026-12-13，RC-1-F 合入 `merge/rc-1`）：服务端故障演练由 `server/test/qa503-fault-drills.test.ts:242`（重启中断标为已终止）、`:300`（SSE 续传补齐断线事件且无缺失无重复）、`:371`（超窗 409 与 40903）、`:404`（预算软停）、`:463`（100% 时 40904）覆盖。<br>QA-503-b 未开始：浏览器侧断网 10 秒恢复、运行中杀进程/重启恢复的 e2e |
 | QA-504 | 安全扫描：日志/响应里的 Key；只监听回环；Origin 伪造请求被拒 | QA-504-a ✅ 已交付（2026-12-13，RC-1-E 合入 `merge/rc-1`）：Origin 写路由动态枚举抽样（`server/test/qa504-security-matrix.test.ts:184`）、非回环绑定拒绝（`:285`）、Key 脱敏（`:354`、`:382`）由 `server/test/qa504-security-matrix.test.ts` 覆盖。<br>QA-504-b 未开始：实际 listener 枚举（对运行中的监听套接字逐个核对绑定地址） |
 | QA-505 | 你亲手跑一遍（总纲 1.6） | 签字确认 MVP |
 
