@@ -68,7 +68,9 @@ test('M1-4 W：demo 模式不挂载存证补充路由，原有鉴权与接口锚
 
     const extra = await srv.api('/api/v1/evidence/archived/list');
     assert.equal(extra.status, 404);
-    assert.equal(typeof extra.body, 'string');
+    assert.equal(typeof extra.body, 'object');
+    assert.equal(extra.body.code, ApiStatusCode.NOT_FOUND);
+    assert.match(String(extra.body.message), /demo 模式尚未实现该接口/);
   } finally {
     await srv.close();
   }

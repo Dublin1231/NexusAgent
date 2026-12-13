@@ -21,7 +21,6 @@ import { createInboxRouter, type InboxRouter } from './routes/inboxRoutes';
 import { createConversationRouter } from './routes/conversationRoutes';
 import { createEvidenceExtraRouter } from './routes/evidenceExtraRoutes';
 import { createGatewayRouter } from './routes/gatewayRoutes';
-import { createDemoLegacyRouter } from './routes/demoLegacyRoutes';
 import { createDomainRouter } from './routes/domainRoutes';
 import { createDomainService, type DomainHooks } from './services/domainService';
 import { createMergeService, type MergeService } from './services/mergeService';
@@ -198,7 +197,6 @@ export function createApp(ctx: AppContext): CreatedApp {
   });
 
   let projects: ProjectService;
-  let demoStoreRef: ReturnType<typeof createDemoStore> | undefined;
   // demo：内存 SQLite + 种子数据；real：磁盘 SQLite。两者共用同一套领域服务与状态机
   const db = config.dataMode === 'real' ? ctx.db! : openDatabase(':memory:', config.sqliteDriver);
   const hub = new EventHub(db, ctx.stream);
@@ -260,37 +258,33 @@ export function createApp(ctx: AppContext): CreatedApp {
   const conversationCards = createConversationCards({ db, hub });
   if (config.dataMode === 'real') {
     projects = createSqliteProjectService(db, config.allowedRoots);
-    app.get('/api/v1/bootstrap', (_req, res) => {
-      // real 模式只返回已落库数据；未接入的领域为空数组，绝不回落到演示数据
-      const snap = domain.snapshot();
-      res.json(
-        okResponse({
-          dataMode: 'real',
-          projects: projects.list(),
-          conversations: snap.conversations,
-          tasks: snap.tasks,
-          evidenceFiles: evidence.all(),
-          runs: runs.listActive(),
-          workflows: [],
-          agents: [],
-          approvals: snap.approvals,
-          notifications: notifications.list().items,
-          worktreeRetentionDays:
-            ctx.worktreeBootstrap?.worktreeRetentionDays ?? settings.get().worktreeRetentionDays,
-          orphanedDiskWorktrees: ctx.worktreeBootstrap?.orphanedDiskWorktrees ?? [],
-        })
-      );
-    });
   } else {
     const store = createDemoStore();
-    demoStoreRef = store;
     runMigrations(db);
     seedDemoDatabase(db, store);
     projects = createDemoProjectService(db, store.projects, config.fsMode, config.allowedRoots);
-    app.get('/api/v1/bootstrap', (_req, res) => {
-      res.json(okResponse(store));
-    });
   }
+  // 两种模式共用同一个 bootstrap 构造：全部从 DB 与服务层读取；workflows/agents 与 real 合同一致固定 []
+  app.get('/api/v1/bootstrap', (_req, res) => {
+    const snap = domain.snapshot();
+    res.json(
+      okResponse({
+        dataMode: config.dataMode,
+        projects: projects.list(),
+        conversations: snap.conversations,
+        tasks: snap.tasks,
+        evidenceFiles: evidence.all(),
+        runs: runs.listActive(),
+        workflows: [],
+        agents: [],
+        approvals: snap.approvals,
+        notifications: notifications.list().items,
+        worktreeRetentionDays:
+          ctx.worktreeBootstrap?.worktreeRetentionDays ?? settings.get().worktreeRetentionDays,
+        orphanedDiskWorktrees: ctx.worktreeBootstrap?.orphanedDiskWorktrees ?? [],
+      })
+    );
+  });
 
   seedBuiltinPricing(db);
 
@@ -314,16 +308,13 @@ export function createApp(ctx: AppContext): CreatedApp {
     Object.assign(domainHooks, buildRealDomainHooks({ db, dispatcher, runs }));
   }
 
-  // 领域接口先于 demo 旧接口挂载：同路径（POST /tasks、/approvals/:id/decision）由真实状态机处理
+  // 领域接口统一由真实状态机处理（demo 与 real 一致）
   app.use(createDomainRouter(db, domain, dispatcher));
   app.use(
     createM3Router({ db, evidence, catalog, budget, settings, usage, runs, dispatcher, dataMode: config.dataMode })
   );
   app.use(createStreamRouter(hub, { heartbeatMs: ctx.stream?.heartbeatMs }));
   app.use(createAgentRouter({ registry: adapterRegistry }));
-  if (config.dataMode === 'demo') {
-    app.use(createDemoLegacyRouter(demoStoreRef!));
-  }
 
   app.use(createFsRouter(config, guard));
   app.use(createProjectRouter(projects, guard));
@@ -334,39 +325,44 @@ export function createApp(ctx: AppContext): CreatedApp {
   if (config.dataMode === 'real') {
     app.use(createMergeRouter({ merges }));
     app.use(createEvidenceExtraRouter({ db, evidence }));
-    app.use(createConversationRouter(conversations));
-    const realInboxRouter = createInboxRouter({
-      db,
-      registry: adapterRegistry,
-      domain,
-      notifications,
-      hub,
-      outbox,
-    });
-    inboxRouter = realInboxRouter;
-    // 运行期服务都挂在 db 上：把 real 模式的 db.close 收敛为唯一关闭入口，
-    // 任何调用方（server.ts、测试夹具）只关库时也先停发布再关库，
-    // 避免 300ms 防抖定时器在库关闭后写 sse_log。
-    const closeDb = db.close.bind(db);
-    let dbClosing = false;
-    db.close = () => {
-      if (dbClosing) return;
-      dbClosing = true;
-      stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards });
-      closeDb();
-    };
-    app.use(realInboxRouter);
     app.use(createGatewayRouter({ gateway: null, catalog }));
   }
 
-  // real 模式下未实现的 /api/v1 接口统一返回 404 包络，避免落到前端 HTML 兜底
-  if (config.dataMode === 'real') {
-    app.use('/api/v1', (req, res) => {
-      res
-        .status(404)
-        .json(failResponse(ApiStatusCode.NOT_FOUND, `real 模式尚未实现该接口：${req.method} ${req.baseUrl}${req.path}`));
-    });
-  }
+  // 会话与收件箱路由两种模式共用同一套依赖与挂载点
+  app.use(createConversationRouter(conversations));
+  inboxRouter = createInboxRouter({
+    db,
+    registry: adapterRegistry,
+    domain,
+    notifications,
+    hub,
+    outbox,
+  });
+  app.use(inboxRouter);
+
+  // 运行期服务都挂在 db 上：把 db.close 收敛为唯一关闭入口，两种模式一致；
+  // 任何调用方（server.ts、测试夹具）只关库时也先停发布再关库，
+  // 避免 300ms 防抖定时器在库关闭后写 sse_log。
+  const closeDb = db.close.bind(db);
+  let dbClosing = false;
+  db.close = () => {
+    if (dbClosing) return;
+    dbClosing = true;
+    stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards });
+    closeDb();
+  };
+
+  // 两种模式下未实现的 /api/v1 接口统一返回 404 包络，避免落到前端 HTML 兜底
+  app.use('/api/v1', (req, res) => {
+    res
+      .status(404)
+      .json(
+        failResponse(
+          ApiStatusCode.NOT_FOUND,
+          `${config.dataMode} 模式尚未实现该接口：${req.method} ${req.baseUrl}${req.path}`
+        )
+      );
+  });
 
   if (config.dataMode === 'real' && ctx.startBackgroundProjectors) {
     evidenceAutoRegistrar.start();
