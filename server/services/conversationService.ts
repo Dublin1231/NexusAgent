@@ -160,6 +160,7 @@ export interface ConversationServiceDeps {
 export interface PatchGoalInput {
   title?: string;
   pinned?: boolean;
+  approvalMode?: 'on_request' | 'full_access';
   /** null 表示取消归档 */
   archivedAt?: string | null;
   /** 与 archivedAt 同义的数据库列名，便于调用方直接按字段名传参 */
@@ -167,7 +168,14 @@ export interface PatchGoalInput {
   expectedVersion: number;
 }
 
-const PATCH_GOAL_FIELDS = new Set(['title', 'pinned', 'archivedAt', 'archived_at', 'expectedVersion']);
+const PATCH_GOAL_FIELDS = new Set([
+  'title',
+  'pinned',
+  'approvalMode',
+  'archivedAt',
+  'archived_at',
+  'expectedVersion',
+]);
 
 interface GoalRow {
   id: string;
@@ -184,6 +192,7 @@ interface GoalRow {
   goal_auto_classified: number;
   split_suggestion_dismissed: number;
   pinned: number;
+  approval_mode: 'on_request' | 'full_access';
   version: number;
   created_at: string;
   updated_at: string;
@@ -325,6 +334,7 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
       goalAutoClassified: r.goal_auto_classified === 1,
       goalTaskIds: preloadedTaskIds ?? goalTaskIds(r.id),
       splitSuggestionDismissed: r.split_suggestion_dismissed === 1,
+      approvalMode: r.approval_mode ?? 'on_request',
       messages: [],
       version: Number(r.version),
       archivedAt: r.archived_at,
@@ -953,7 +963,7 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
           unknown.map((field) => ({
             field,
             rule: 'readonly',
-            message: `${field} 不在目标可修改字段白名单（title / pinned / archivedAt / archived_at）内`,
+            message: `${field} 不在目标可修改字段白名单（title / pinned / approvalMode / archivedAt / archived_at）内`,
           }))
         );
       }
@@ -961,7 +971,12 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
         throw validationFailed([{ field: 'archivedAt', rule: 'match', message: 'archivedAt 与 archived_at 不能同时传入不同值' }]);
       }
       const archivedAt = input.archivedAt !== undefined ? input.archivedAt : input.archived_at;
-      if (input.title === undefined && input.pinned === undefined && archivedAt === undefined) {
+      if (
+        input.title === undefined &&
+        input.pinned === undefined &&
+        input.approvalMode === undefined &&
+        archivedAt === undefined
+      ) {
         throw validationFailed([{ field: 'body', rule: 'min:1', message: '至少提供一个可修改字段' }]);
       }
 
@@ -980,6 +995,10 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
         if (input.pinned !== undefined) {
           sets.push('pinned = ?');
           params.push(input.pinned ? 1 : 0);
+        }
+        if (input.approvalMode !== undefined) {
+          sets.push('approval_mode = ?');
+          params.push(input.approvalMode);
         }
         if (archivedAt !== undefined) {
           sets.push('archived_at = ?');

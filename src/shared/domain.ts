@@ -16,6 +16,7 @@ import type {
   AgentConfig,
   AgentRun,
   ApprovalItem,
+  ApprovalMode,
   Conversation,
   CustomModelVendor,
   EvidenceFile,
@@ -228,6 +229,19 @@ export type GoalThreadStatus = NonNullable<Conversation['threadStatus']>;
 
 /** 目标类型。 */
 export type GoalKind = NonNullable<Conversation['goalKind']>;
+
+/** 目标权限模式。与后端 `goals.approval_mode` 一一对应。 */
+export type GoalApprovalMode = ApprovalMode;
+
+const APPROVAL_MODE_LABELS: Record<ApprovalMode, string> = {
+  full_access: '完全访问',
+  on_request: '按需确认',
+};
+
+/** 权限模式的中文展示名；中英文映射只在这里维护。 */
+export function approvalModeLabel(mode: ApprovalMode | null | undefined): string {
+  return mode === 'full_access' ? APPROVAL_MODE_LABELS.full_access : APPROVAL_MODE_LABELS.on_request;
+}
 
 // ============================================================================
 // 4. 网关、预授权、工作树、用量等契约补充

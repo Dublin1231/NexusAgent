@@ -1,4 +1,4 @@
-import type { Conversation } from '../../types/platform';
+import type { ApprovalMode, Conversation } from '../../types/platform';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -54,6 +54,7 @@ import { MarkdownView } from '../common/MarkdownView';
 import { MiddleEllipsisText } from '../common/MiddleEllipsisText';
 import { CustomSelect } from '../common/CustomSelect';
 import { safeCopyText } from '../../utils/clipboard';
+import { approvalModeLabel } from '../../shared/domain';
 import {
   shouldBlockEnterSend,
   evaluateScrollPosition,
@@ -133,6 +134,7 @@ export const ChatModule: React.FC = () => {
     discardCustomerReplyDraft,
     sendMessage,
     confirmRouterDispatch,
+    updateGoalApprovalMode,
     createNewConversation,
     tasks,
     createTaskFromInput,
@@ -151,6 +153,7 @@ export const ChatModule: React.FC = () => {
     discardCustomerReplyDraft: s.discardCustomerReplyDraft,
     sendMessage: s.sendMessage,
     confirmRouterDispatch: s.confirmRouterDispatch,
+    updateGoalApprovalMode: s.updateGoalApprovalMode,
     createNewConversation: s.createNewConversation,
     tasks: s.tasks,
     createTaskFromInput: s.createTaskFromInput,
@@ -205,7 +208,9 @@ export const ChatModule: React.FC = () => {
 
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [inputText, setInputText] = useState('');
-  const [execMode, setExecMode] = useState<'自动执行' | '需要确认'>('自动执行');
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(
+    isRealDataMode ? 'on_request' : 'full_access'
+  );
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [showMentionMenu, setShowMentionMenu] = useState<boolean>(false);
@@ -1139,6 +1144,23 @@ export const ChatModule: React.FC = () => {
 
   const showStartPage = spaceMode === 'single' && isStartPage;
 
+  // 线程页的选择器展示目标真实权限模式；起始页保留用户当前选择，用于新建目标
+  useEffect(() => {
+    if (showStartPage || !currentConv.id) return;
+    setApprovalMode(currentConv.approvalMode ?? 'on_request');
+  }, [showStartPage, currentConv.id, currentConv.approvalMode]);
+
+  const handleApprovalModeChange = useCallback(
+    async (mode: ApprovalMode) => {
+      const previous = approvalMode;
+      setApprovalMode(mode);
+      if (showStartPage || !currentConv.id) return;
+      const ok = await updateGoalApprovalMode(currentConv.id, mode);
+      if (!ok) setApprovalMode(previous);
+    },
+    [approvalMode, showStartPage, currentConv.id, updateGoalApprovalMode]
+  );
+
   const sidebarContent = (
     <div className="flex-1 flex flex-col min-h-0 select-none">
       {/* Dev-only Mode Switcher Bar (?dev=1) */}
@@ -1557,8 +1579,8 @@ export const ChatModule: React.FC = () => {
           onModelChange={setSelectedModel}
           reasoningEffort={reasoningEffort}
           onReasoningEffortChange={setReasoningEffort}
-          execMode={execMode}
-          onExecModeChange={setExecMode}
+          approvalMode={approvalMode}
+          onApprovalModeChange={handleApprovalModeChange}
         />
       ) : (
         <div ref={splitContainerRef} className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
@@ -2151,7 +2173,7 @@ export const ChatModule: React.FC = () => {
                                     project: currentProject.name,
                                     branch: currentProject.branch,
                                     executors: msg.routerDispatch.steps.map((step) => step.agentName),
-                                    approvalMode: execMode === '自动执行' ? '完全访问' : '按需确认',
+                                    approvalMode: approvalModeLabel(currentConv.approvalMode),
                                     budgetUsedRmb: dailyUsedRmb,
                                     budgetLimitRmb: dailyBudgetRmb,
                                   })}
@@ -2433,8 +2455,8 @@ export const ChatModule: React.FC = () => {
                   placeholder="和 NexusAgent 一起工作"
                   isGenerating={isGenerating}
                   isBudgetPaused={isBudgetPaused}
-                  execMode={execMode}
-                  onExecModeChange={setExecMode}
+                  approvalMode={approvalMode}
+                  onApprovalModeChange={handleApprovalModeChange}
                   selectedModel={selectedModel}
                   onModelChange={setSelectedModel}
                   reasoningEffort={reasoningEffort}
