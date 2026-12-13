@@ -539,8 +539,8 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | 17 | 运行日志 / 暂停恢复接口 | 部分实现 | `GET /runs`、`/:id/steps`、`/:id/logs`、`/:id/events/:seq`、`POST /:id/resume` 已实现；暂停/状态控制属 MVP 不做。终止端点为 `POST /runs/:id/terminate`。 |
 | 18 | 预授权规则与低危自动放行 | 真实未实现 | 只有审批单与类型枚举；规则仍是前端本地设置。 |
 | 19 | SSE 客户端重连策略 | 已实现 | `src/services/sseClient.ts` 采用 1→2→5→10→30 秒退避、自动携带 Last-Event-ID，40903 时刷新快照；`src/services/sseClient.test.ts:46` 起覆盖。 |
-| 20 | 模型来源 / 执行者分页过滤 | 真实未实现 | `GET /model-providers` 仍忽略 `kind/enabled/page/pageSize`；`GET /executors` 仍一次性返回全部（`server/routes/m3Routes.ts:135-186`）。 |
-| 21 | 前端 SSE 类型 | 真实未实现 | `src/services/sseClient.ts:4-24` 的 `STREAM_EVENT_TYPES` 仍无 `change.updated`；后端会发该事件，但前端尚未消费。 |
+| 20 | 模型来源 / 执行者分页过滤 | 已实现 | RE-2 C（`e509f85`，合并 `4718787`）：`GET /model-providers` 支持 `kind/enabled/page/pageSize` 并按 `id` 升序；`GET /executors` 支持 `providerId/permission/page/pageSize`，两个接口统一返回 `{items,total,page,pageSize,hasMore}`（`server/routes/m3Routes.ts:47-65,180-242`）。 |
+| 21 | 前端 SSE 类型 | 已实现 | RE-2 D（`6e5d6bc`，合并 `4b007f9`）：`STREAM_EVENT_TYPES` 已含 `change.updated`（`src/services/sseClient.ts:14`），前端收到后刷新变更列表。遗留 21-b：`changesStore` 是单例，组件卸载时把 activeTask 置空，同屏有多个变更视图时会互相干扰。 |
 
 ---
 
@@ -573,7 +573,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | e2e 预算步骤原先通过 API 设置，未验证设置页 UI | 已改：e2e 点击顶栏预算 → 设置页输入/保存 → 返回应用断言顶栏；再清空并断言“未设置预算”。`e2e/smoke.spec.ts:43-70` |
 | real 模型来源订阅 `models` 仍来自静态目录 | 未改行为：前端明确标注“未验证模型名”；是否在 API 层置空需产品确认。已列入第九节第 11 项。 |
 | 执行者删除无后端接口 | 已实现：`DELETE /api/v1/executors/:id` 软删除与前端入口已接线（第九节第 12 项）；本节保留为历史问题记录。 |
-| `GET /model-providers` / `GET /executors` 忽略分页过滤 | 未改行为：当前返回全量；已列入第九节第 20 项。 |
+| `GET /model-providers` / `GET /executors` 忽略分页过滤 | 已修：两个接口均支持过滤与分页并返回分页对象（第九节第 20 项；RE-2 C `e509f85`）。 |
 | `BACKEND_API_CONTRACT.md` 多处仍把已实现接口标为“待实现/只回显” | 已修：同步目标域、任务、审批、存证、执行者、SSE、健康接口与 §17 状态。 |
 | `docs/DOMAIN_MODEL.md` §2.12/2.13/§7 仍写 demo 固定值与“待定” | 已修：补 real 可空字段、未验证语义、预算来源与 OQ-04 决策。 |
 | `node:sqlite` 返回无原型行对象，严格 deepEqual 失败 | 上一轮已修：比较前展开普通对象；两种驱动均通过。 |
@@ -678,7 +678,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 
 **遗留（非阻断）**
 
-- 前端 SSE 类型还没有 `change.updated`，BE-501b 的后端事件前端暂不消费。
+- ~~前端 SSE 类型还没有 `change.updated`，BE-501b 的后端事件前端暂不消费。~~ RE-2 D（`6e5d6bc`）已把 `change.updated` 加入 `STREAM_EVENT_TYPES` 并刷新变更列表。
 - ~~`GET /runs` 已从数组改为分页对象，FE-04 未适配前不能直接切换。~~ FE-04a（M1-2，`eb99710`）已完成分页对象适配。
 - 402b、509b 的待办见上表；508b 已由 M1-4 完成，508c 待真实 CLI 原生续接实测；501b 快照触发时机待决。
 - 501a 旧遗留不变：`assertSafeRelativePath` 不做 Windows 反斜杠归一化；`revert-incomplete` 在 `update-ref` 之后抛出前未调用 `syncWorktreeState`。
@@ -703,7 +703,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 
 - ~~`inbox.updated` 防抖定时器在数据库关闭后仍会触发，报 `The database connection is not open`；当前 `createInboxRouter()` 返回的 `stop()` 未接入应用关闭流程。~~ W（M1-3，`5e884f3`）已把 `inboxRouter` / `evidenceAutoRegistrar` / `conversationCards` 的 `stop()` 接入统一关闭顺序；单测日志中的同句仍是事件发布层夹具告警，尚未消除。
 - real 下网关路由以 `gateway: null` 运行，`GET /gateway` 如实返回未配置，启停返回 `42201`，待 BE-402b。
-- `change.updated` 尚未进入前端 `STREAM_EVENT_TYPES`，见第九节第 21 条，M1-1 已记录，本节不重复。
+- ~~`change.updated` 尚未进入前端 `STREAM_EVENT_TYPES`，见第九节第 21 条，M1-1 已记录，本节不重复。~~ RE-2 D（`6e5d6bc`，合并 `4b007f9`）已解决。
 
 ---
 

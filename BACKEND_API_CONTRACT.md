@@ -231,9 +231,9 @@ export interface ValidationFieldError {
 | 04 | 目标 Goals | `GET/POST /api/v1/goals`、`POST /api/v1/goals/:id/split`、`GET /api/v1/goals/:id/context` | `[部分实现]` | 创建/列表/拆分已实现；`GET /goals/:id/context` 未实现 |
 | 05 | 对话与 SSE | `GET /api/v1/conversations`、`POST /api/v1/conversations/:id/messages`、`GET /api/v1/conversations/:id/stream` | `[部分实现]` | 会话流已实现（领域事件）；会话列表与消息 POST 未实现，real 发消息返回 42201 |
 | 06 | 任务 Tasks | `GET /api/v1/tasks`、`POST /api/v1/tasks`、`PATCH /api/v1/tasks/:id/status` | `[已实现]` | SQLite 落库、集中状态机、乐观锁与幂等 |
-| 07 | 模型来源 Providers | `GET/POST /api/v1/model-providers`、`DELETE /api/v1/model-providers/:id`、`POST /api/v1/model-providers/:id/test` | `[部分实现]` | 列表/创建/删除已实现；连接测试未实现；Key 仅后端，响应只回 `hasKey/apiKeyLast4` |
+| 07 | 模型来源 Providers | `GET/POST /api/v1/model-providers`、`DELETE /api/v1/model-providers/:id`、`POST /api/v1/model-providers/:id/test` | `[已实现]` | 列表（支持 `kind/enabled/page/pageSize`，按 `id` 升序）/创建/删除/连接测试已实现；Key 仅后端，响应只回 `hasKey/apiKeyLast4` |
 | 08 | 内置模型网关 | `GET /api/v1/model-gateway/status`、`POST /api/v1/model-gateway/start`、`POST /api/v1/model-gateway/stop` | `[待实现]` | 管理 Magpie 子进程，动态端口 + 健康检查 |
-| 09 | 执行者 Executors | `GET/POST /api/v1/executors`、`PATCH /api/v1/executors/:id` | `[部分实现]` | 列表/创建/更新已实现；删除未实现 |
+| 09 | 执行者 Executors | `GET/POST /api/v1/executors`、`PATCH/DELETE /api/v1/executors/:id` | `[已实现]` | 列表（支持 `providerId/permission/page/pageSize`）/创建/更新/软删除已实现 |
 | 10 | 审批 Approvals | `GET /api/v1/approvals`、`POST /api/v1/approvals/:id/decision`、`POST /api/v1/approvals/:id/resubmit` | `[已实现]` | 状态机、驳回重提、终态保护、Commit SHA 校验 |
 | 11 | 运行 Runs | `GET /api/v1/runs`、`POST /api/v1/runs/:id/steer`、`PATCH /api/v1/runs/:id/state`、`GET /api/v1/runs/:id/logs` | `[部分实现]` | 列表/详情/创建/终止已实现（仅 Fake）；steer/暂停恢复/日志未实现 |
 | 12 | 存证 Evidence | `GET/POST /api/v1/evidence`、`PATCH /api/v1/evidence/:fileId/verify` | `[已实现]` | 服务端 SHA-256、二次确认、核验记录、终态保护 |
@@ -1136,7 +1136,7 @@ data: {"latencySec":1.82,"tokens":412}
 
 **注意**：返回的是 `ModelProviderConfig`，不是 `CustomModelVendor[]`；厂商在 `gatewayVendors` 内。
 
-**模式差异（2026-11-25）**：上方是 demo 示例（`gatewayActualPort: 64288`、演示厂商）。real 模式不返回演示账号、`loggedIn: true`、固定网关端口或演示厂商；订阅来源的 `accountLabel/loggedIn/loginCheckStatus` 为 `null`，`custom-api` 的 `gatewayStatus/gatewayPort/gatewayActualPort` 为 `null`，`gatewayVendors` 来自数据库（未配置为空数组）。订阅来源的 `models` 仍取自静态目录，前端标注“未验证模型名”。当前 `GET` 忽略 `kind/enabled/page/pageSize`，返回全量列表。
+**模式差异（2026-11-25）**：上方是 demo 示例（`gatewayActualPort: 64288`、演示厂商）。real 模式不返回演示账号、`loggedIn: true`、固定网关端口或演示厂商；订阅来源的 `accountLabel/loggedIn/loginCheckStatus` 为 `null`，`custom-api` 的 `gatewayStatus/gatewayPort/gatewayActualPort` 为 `null`，`gatewayVendors` 来自数据库（未配置为空数组）。订阅来源的 `models` 仍取自静态目录，前端标注“未验证模型名”。`GET` 已支持 `kind/enabled/page/pageSize`，默认按 `id` 升序返回分页对象（RE-2 C `e509f85`，合并 `4718787`）。
 
 **幂等**：只读。
 
@@ -1208,7 +1208,7 @@ data: {"latencySec":1.82,"tokens":412}
 
 **幂等**：删除不存在的厂商返回 `40400`；重复删除同一 ID 返回 `{ id, deleted: true }`（已实现，软删除）。
 
-### 10.4 `POST /api/v1/model-providers/:id/test` `[待实现]`
+### 10.4 `POST /api/v1/model-providers/:id/test` `[已实现]`
 
 **响应**
 
@@ -1285,7 +1285,7 @@ data: {"latencySec":1.82,"tokens":412}
 
 **错误码**：`50301`、`50400`。
 
-### 10.6 执行者接口 `[部分实现]`
+### 10.6 执行者接口 `[已实现]`
 
 #### `GET /api/v1/executors`
 
@@ -1339,7 +1339,7 @@ data: {"latencySec":1.82,"tokens":412}
 
 **错误码**：`40002`、`40400`、`42201`（来源未登录/不可用）。
 
-**当前实现差异**：`GET` / `POST` / `PATCH` 已实现并落库；`DELETE /api/v1/executors/:id` 未实现（real 模式前端删除按钮禁用）。`GET` 暂不支持 `page/pageSize`，返回全量 `items`。
+**当前实现差异**：`GET` / `POST` / `PATCH` / `DELETE` 已实现并落库（`DELETE` 为软删除）。`GET` 已支持 `providerId/permission/page/pageSize`，返回 `{items,total,page,pageSize,hasMore}`（RE-2 C `e509f85`，合并 `4718787`）。
 
 ---
 

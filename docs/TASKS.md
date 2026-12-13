@@ -189,7 +189,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 | FE-00 | 拆分 `PlatformContext`（纯重构，不改 UI） | 按域拆成 stores/hooks；统一 `sseClient`（lastEventId、退避重连、`40903` 刷新快照、按 version 去重）；`realDataApi` 按域拆文件 | ✅ 已完成（2026-11-26）；现有测试和 e2e 全绿；UI 截图对比无变化 | — |
 | FE-01 | 全局 | 项目列表/刷新/归档、最近项目改用后端、引导状态改用 app-state、预算胶囊三态 + 明细、断线提示；S-07 引导第 3 步预算预填 ¥20（可改），不设上限需显式点「不设上限」 | FR-ONB、FR-BGT-02/03/06；AC-01～03<br>01a ✅ 已合入（2026-12-11，M1-2 `eb99710`）：项目列表/打开/刷新/归档走真实接口，最近项目按后端 `last_opened_at`，引导状态改 app-state，预算胶囊三态与明细、S-07 预算预填、断线提示已接入<br>01b 待办：real 下登录态检测仍禁用并标注「未接入」 | BE-509、327 |
 | FE-02 | 任务 | 列表/详情/提交/交付物/日志、依赖图、去掉标题匹配回退、进度改“已完成 n 步 · 用时 x” | FR-TASK 全部<br>FE-02a 已合入（M1-6 合并 `da3f044`；源分支 `feat/fe-02`，提交 `1803b4a`）：详情、commits（`historyBounded` / `boundaryReason` 文案）、交付物分页、运行日志；real 下只剩 cancel / retry / accept 三种 state 动作；40400、40900、42230 原文透传；进度改为「已完成 n 步 · 用时 x」；去掉运行日志的标题匹配回退；依赖基础分层视图<br>未交付：依赖图拓扑布局（无对应后端字段，界面如实显示「拓扑布局未接入」）；real 新建任务仍禁用；本单未新增 e2e | BE-506、508 |
-| FE-03 | 对话 | 会话列表、消息分页、卡片渲染（真实 payload）、起始页提交 → goals、拆分确认 → dispatch、42210 原因 + 跳转、进行中追加消息（steer / 下一轮提示）、输入框权限模式选择器（完全访问 / 按需确认）接 `goals.approvalMode`；S-10 派发卡加一行摘要（项目、分支、执行者、权限、超时档、预算余额）；派发卡摘要行要包含「防误写 + 高危审批 + 进程可回收」完整口径（来自 FE-10 走查项）；S-14 起始页 3 个示例目标胶囊（点击只填入，不派发） | FR-CHAT、FR-SPLIT；AC-04～08<br>03a 未交付：approvalMode 权限选择器未接入；后端 Goal DTO 与 `PATCH /goals/:id` 都没有该字段（PATCH 白名单仅 `title` / `pinned` / `archivedAt`），前端派发摘要硬编码「完全访问 / 按需确认」<br>03b 待办：目标内搜索与右侧页联动；`/goals/:id/search` 已有，但 `GoalContextPopover` 目前只展示占位说明，尚未把检索结果接入共享右侧页<br>其余已交付（M1-3 `b20845d` + M1-5 `19481ae`；源分支 `feat/fe-03`，提交 `57267e9`，修复 `2a68cdf`、`92eb90c`）：real 会话列表/消息分页/卡片 payload、起始页提交 → goals、拆分确认 → dispatch、42210 原因提示与跳转、进行中追加消息、S-10 摘要行与完整安全口径、S-14 建议胶囊；`e2e/journey-b.spec.ts` AC-06/07 已激活，覆盖刷新后派发卡恢复和排队位 | BE-504、505、325、333 |
+| FE-03 | 对话 | 会话列表、消息分页、卡片渲染（真实 payload）、起始页提交 → goals、拆分确认 → dispatch、42210 原因 + 跳转、进行中追加消息（steer / 下一轮提示）、输入框权限模式选择器（完全访问 / 按需确认）接 `goals.approvalMode`；S-10 派发卡加一行摘要（项目、分支、执行者、权限、超时档、预算余额）；派发卡摘要行要包含「防误写 + 高危审批 + 进程可回收」完整口径（来自 FE-10 走查项）；S-14 起始页 3 个示例目标胶囊（点击只填入，不派发） | FR-CHAT、FR-SPLIT；AC-04～08<br>03a ✅ 已交付（2026-12-13，RE-2 A 提交 `3dfeab3`，合并 `ed1266a`）：输入框权限模式选择器接 `goals.approvalMode`，默认 `on_request`，非法值返回 `40002`；后端 Goal DTO 与 `PATCH /goals/:id` 白名单已加入 `approvalMode`；派发摘要显示真实权限<br>03b-a ✅ 已交付（2026-12-13，RE-2 B 提交 `0fc6f16`，合并 `0ee9724`）：目标内搜索已接入 `GoalContextPopover`（结果列表、空态、错误态、跳转目标计算）<br>03b-b 未交付：点击搜索结果打开共享右侧页需要改 `ChatModule`；加载更多需要 API 分页<br>其余已交付（M1-3 `b20845d` + M1-5 `19481ae`；源分支 `feat/fe-03`，提交 `57267e9`，修复 `2a68cdf`、`92eb90c`）：real 会话列表/消息分页/卡片 payload、起始页提交 → goals、拆分确认 → dispatch、42210 原因提示与跳转、进行中追加消息、S-10 摘要行与完整安全口径、S-14 建议胶囊；`e2e/journey-b.spec.ts` AC-06/07 已激活，覆盖刷新后派发卡恢复和排队位 | BE-504、505、325、333 |
 | FE-04 | 运行 | 列表分段、步骤时间线（虚拟列表 + 展开原始事件）、只读日志流、用量来源标注、终止确认、排位/取消/提到队首、干预框按能力门禁 | FR-RUN 全部；AC-09/10<br>04a ✅ 已合入（2026-12-11，M1-2 `eb99710`）：real 运行列表/详情/分页、步骤时间线与原始事件、只读日志、用量来源、终止、排队位/取消/提到队首、steer 能力查询与门禁展示<br>04b 部分交付（M1-5 `3f4250d`；源分支 `feat/fe-04b`，提交 `3a43d24`）：运行步骤「保存为存证」已接 `POST /runs/:id/save-evidence`，服务端计算哈希并按幂等结果提示<br>04b 未交付：real 下 steer、发起新运行仍未接入；暂停/继续按 PRD 属 MVP 不做，RC1-A 已交付 real 下隐藏暂停控件（`e2e/real-mode-text.spec.ts:89,178`）；后端没有 `PATCH /runs/:id/state`，UI 仍提示「运行时干预未接入」「发起新运行 · 未接入」 | BE-508、325 |
 | FE-05 | 变更与合并 | 文件列表、单文件 diff（折叠/二进制）、撤销确认、合并确认框（S-15）、冲突三选项 | FR-CHG；AC-15/16<br>05 ✅ 已完成（2026-12-11，M1-3 `b20845d`；源分支 `feat/fe-05`，提交 `cf4707a`）：real 从 `GET /tasks/:id/changes` 拉取文件列表与单文件 diff，覆盖折叠、二进制、截断；撤销走应用内确认后调用 `POST /changes/revert`；合并确认框调用 `POST /tasks/:id/merge-request`；`40910/40911` 原文与 extra 保留，冲突三选项均接真实路由；`changesApi`/`mergeApi`/`fe05-changes-merge` 测试覆盖 | BE-501、502 |
 | FE-06 | 审批与待我决策 | 审批卡字段齐全、退回必填、拒绝二次确认、待我决策聚合与排序、顶栏下拉（高风险只能看详情）、通知列表；S-11 高风险审批要先展开命令原文，「批准放行」才可点；S-02 涉及凭据、外网、删除的阻塞解除改走审批，只有非高危阻塞保留一键解除；**文案约束（R-13）：网络未在 OS 层拦截，S-02「外网审批」仅覆盖可识别命令，UI 文案不得表述为“隔离外网”**；S-13「被中断的运行 · 继续」入口（按能力门禁显示：**`supportsNativeResume=true` 且 VR-208 实测通过才显示**）；**Codex 命令类任务需 VR-212 Codex 通过才可派发**（门禁禁用重派发/继续按钮并处理 `42230` 提示文案：“Codex 进程树隔离尚未验证通过，暂不可派发命令类任务（42230），请改用 Claude Code 或等待 VR-212 通过”；Claude 不受影响）。`AgentsModule.tsx` 权限选项已由 P2 收尾改名（'无限制沙箱执行'→'仅保留高危审批'、'完全开放外网'→'高危命令审批放行' 等），语义已变；BE-507 接入时选项值须与后端策略枚举一一对齐，并确认是否需要恢复'完全开放'类选项。审批卡需为 `credential` 类型提供独立文案。 | FR-APV、FR-INBOX；AC-11～14；全页文案扫描无“隔离外网”表述<br>06a ✅ 已完成（2026-12-11，M1-3 `b20845d`；源分支 `feat/fe-06`，提交 `dc12cf2`）：审批字段、退回必填、拒绝二次确认、Inbox 聚合/排序/等待时长、顶栏高风险仅看详情、通知列表与 read-all、S-11 命令原文展开门禁、S-02 分类审批与仅 dependency 一键解除、credential 独立文案、`42230` 原文提示；real 拒绝/通知/收件箱与源码禁词测试覆盖<br>06b-1 已交付（M1-5 `36d4548`；源分支 `feat/fe-06b`，提交 `d7db1a7`）：S-13 real「被中断的运行 · 继续」已接 `POST /runs/:id/resume`，按 `canResume` / `supportsNativeResume` / `actions` 门禁显示；成功后刷新 run 与 inbox；`42230` 原文提示且不追加本地错误码，含防重复提交测试<br>06b-2 未交付：`AgentsModule.tsx` 的权限/审批选项与后端策略枚举仍未真实对齐，是否恢复「完全开放」类选项待后端接口与产品确认 | BE-507、326 |
@@ -223,7 +223,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
   - 全量测试并发度偏高（准备阶段约 9.8s），可以考虑限制 `--test-concurrency`，待议。
   - RD-2 run2 违规复跑（已披露）。
   - 诊断修正曾经 stash 中转。
-  - P2 全量首轮仍出现强杀后 16 个 PID 残留（`rd-2-r-test-default.log:502`），复跑通过；属已知 P2 抖动，另立后端单。
+  - P2 全量首轮仍出现强杀后 16 个 PID 残留（`rd-2-r-test-default.log:502`），复跑通过；属已知 P2 抖动，根因已由 RE-1 修复（`8ede6a9`，合并 `efb4b94`）：进程树遍历改为按父子 createdAt 校验，不再把 PID 复用后的无关进程计入。
 
 ---
 
@@ -236,7 +236,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
   1. 无目标任务 retry 返回 404/40400 是否作为正式契约。
   2. ARCHITECTURE.md 说「进行中」可以重试，代码只允许从「已阻塞」「已完成」发起 retry，以哪边为准。
   3. retry 先派发、后做带 version 条件的 UPDATE，并发冲突时派发不会撤回。
-  4. approvalMode：03a 未交付，DB 列 goals.approval_mode 已存在，DTO 和 PATCH 都没有。
+  4. ~~approvalMode：03a 未交付，DB 列 goals.approval_mode 已存在，DTO 和 PATCH 都没有。~~ 已由 RE-2 A（`3dfeab3`，合并 `ed1266a`）交付。
   5. S-10 摘要有一部分来自前端 store；dispatch_card 更新在事务之外，也没有 SSE 推送。
   6. BE-503b 服务端默认是否排除已归档存证。
   7. 测试侧遗留：workbenchHelpers.m15-r2.test.ts 只是回归守卫，不能复现原问题，而且含 1 个 CRLF；C 的 e2e 由 W 补写；AC-11 仍是 fixme（e2e/approvals.spec.ts:266）。
@@ -293,6 +293,33 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 - f) `remainingTasks` 对每个任务单独查询（N+1）；自动建单在运行槽位释放前执行。
 - g) 上一批 42 个清理对象被执行策略拒绝，仍然保留。
 - h) 派发前置校验按自由文本推断 `willExecuteCommand`，判不出时按会执行命令处理（fail-closed）。fake 适配器的 `processTreeKill=false`，所以测试夹具必须使用带只读线索的 prompt。用户在界面上写的 prompt，如果不带只读线索，也会按命令类任务受能力门禁约束（只对 fake 和未验证的适配器生效）。
+
+**RE 批次（2026-12-13）**
+
+- RE-1：已完成（`8ede6a9`，合并 `efb4b94`）：进程树遍历按父子 `createdAt` 校验，防 PID 复用误纳无关进程。
+- RE-2 A：已完成（`3dfeab3`，合并 `ed1266a`）：FE-03a approvalMode 前后端打通。
+- RE-2 B：已完成（`0fc6f16`，合并 `0ee9724`）：FE-03b-a 目标内搜索接入弹层。
+- RE-2 C：已完成（`e509f85`，合并 `4718787`）：模型来源与执行者列表过滤分页。
+- RE-2 D：已完成（`6e5d6bc`，合并 `4b007f9`）：前端接收 `change.updated` 刷新变更列表。
+- RE-2 E：只读 recon，无代码提交（产出 `_logs/re-2-e-recon.log`）。
+- RE-2F：已完成（`9aa8d86`，合并 `f1f4723`）：设置页模型来源初始 tab 不再依赖接口返回顺序。
+- 合并与验证：`merge/re-2` = `f1f4723`；两种驱动 `npm test` 均 tests 885 / pass 877 / fail 0 / cancelled 0 / skipped 8（`_logs/re-2-f-m-test-default.log:982-990`）；e2e 1 skipped / 22 passed，`EXIT=0`（`_logs/re-2-f-m-e2e.log:62-64`）。
+
+**RE 遗留与待决**
+
+1. 进程树遍历在根进程已退出时不再纳入后代，泄漏检测变弱，靠 Job 兜底；48844 被复用一环是推断出来的；系统时间回拨时会漏掉后代；真实 claude 残留用例没有运行。
+2. `ARCHITECTURE.md:433`「默认值取自设置」没有落实，当前固定为 `on_request`（待决）。demo 下新建目标会跟随选择器。运行中修改权限模式的语义：已启动的运行用自己的快照；排队未启动的运行读到新值；resume 优先用快照。
+3. 03b-b 和搜索分页：点击搜索结果打开共享右侧页需要改 `ChatModule`；加载更多需要 API 分页。
+4. 两个列表接口统一返回分页对象；模型来源按 `id` 升序，tab 的显示顺序对用户可见。初始 tab 是 `useState` 的初值，store 晚于组件挂载加载完时不会更新。其他顺序依赖点：`SettingsModule.tsx:614`、`SettingsModule.tsx:2374-2379`、`DirectThreadComponents.tsx:861`、`settingsStore.ts:642`、demo 下的 `SettingsModule.tsx:586-590`。
+5. #21-b：`changesStore` 是单例，组件卸载时把 activeTask 置空，同屏有多个变更视图时会互相干扰。
+6. 流程偏离：D 越出白名单改了 `RightPanelTabViews.tsx`（已接受）；B 修了 `kinds` 改为逗号拼接的真实缺陷（已接受）；C 首轮误在主仓库跑了 `npm ci`；`re-2-f-final-audit.log:24` 日志拼行。
+7. BE-510b 拆单建议（原文摘自 `_logs/re-2-e-recon.log`）：
+   - 510b-1 steer 真路由：新增 `POST /api/v1/runs/:id/steer`，接 `RunService.steer`，删 legacy 回显（`:138`）。
+   - 510b-2 死路由与 agents 决策：删 3 条已被遮蔽的 legacy，决定 `POST /agents` 删除或实现（`:139`）。
+   - 510b-3 demo 挂真实路由 + bootstrap 统一 + 种子补齐（`:140`）。
+   - 510b-4 前端 demo 走 API：拆 `dataMode` 与 `apiBacked`，保留 demo 文案/入口（`:141`）。
+   - 510b-5 demoStore 收敛：bootstrap 不再返回 store，`demoStore` 只保留种子源或删除（`:142`）。
+   - 推荐顺序：510b-2 → 510b-1 → 510b-3 → 510b-4 → 510b-5（`:144`）。
 
 ---
 
