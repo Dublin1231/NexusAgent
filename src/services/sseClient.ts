@@ -11,6 +11,7 @@ export const STREAM_EVENT_TYPES = [
   'approval.created',
   'approval.decided',
   'approval.resubmitted',
+  'change.updated',
   'evidence.created',
   'evidence.verified',
   'run.queued',
