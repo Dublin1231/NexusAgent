@@ -204,8 +204,10 @@ async function checkFilesPage(
   await expect(page.getByTestId('files-main-list')).toBeVisible();
   if (real) {
     await expect(page.getByTestId('files-batch-cleanup-btn')).toHaveCount(0);
+    await expect(page.getByTestId('files-register-evidence-btn')).toHaveCount(0);
   } else {
     await expect(page.getByTestId('files-batch-cleanup-btn')).toBeVisible();
+    await expect(page.getByTestId('files-register-evidence-btn')).toBeVisible();
   }
 
   const row = evidenceId

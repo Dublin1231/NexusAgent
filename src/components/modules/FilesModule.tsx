@@ -519,16 +519,19 @@ export const FilesModule: React.FC = () => {
 
   const leftSidebarNode = (
     <div className="flex flex-col h-full select-none">
-      <div className="p-3 border-b border-[var(--color-border)] shrink-0">
-        <button
-          type="button"
-          onClick={handleRegisterNewEvidence}
-          className="w-full h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-text)] text-[12.5px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
-          <span>登记存证</span>
-        </button>
-      </div>
+      {!isRealDataMode && (
+        <div className="p-3 border-b border-[var(--color-border)] shrink-0">
+          <button
+            type="button"
+            data-testid="files-register-evidence-btn"
+            onClick={handleRegisterNewEvidence}
+            className="w-full h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[var(--color-text)] text-[12.5px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
+            <span>登记存证</span>
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto px-2 py-3 space-y-5">
         <div>
