@@ -1047,6 +1047,13 @@ export function createRunService(deps: {
           },
         },
       });
+      if (getRow(runId).status === '已终止') {
+        sessionEstablished = true;
+        await session.stop('user', 5000).catch((err) => {
+          diagnostic(runId, 'session.stop_failed', { reason: 'user', message: (err as Error).message });
+        });
+        return;
+      }
       if (mode === 'resume') {
         // run.resumed 已在 resume() 写入；这里只补新会话的 pid/sessionRef，不重复写 run.started
         db.prepare(
@@ -1153,6 +1160,9 @@ export function createRunService(deps: {
       }
     } catch (err) {
       diagnostic(runId, 'adapter.error', { message: (err as Error).message });
+      if (getRow(runId).status === '已终止') {
+        return;
+      }
       if (mode === 'resume' && !sessionEstablished) {
         restoreInterrupted(runId, `续接失败：${(err as Error).message}`);
       } else if (!sessionEstablished && isStartFailure(err)) {
