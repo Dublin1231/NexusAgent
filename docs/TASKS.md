@@ -106,7 +106,7 @@ C 写实验脚本，Y 在本机执行，结果写进 `AGENT_ADAPTER_VERIFICATION
 | BE-308b | `stateEvents.ts` 的 `redactPayload`/`redactText` 改为复用 `server/logging.ts` 的 `redact()`/`redactText()`（修 `sk-` 短 key 漏打码、Error/循环引用不处理） | `server/events/stateEvents.ts`、`server/test/stateEventsRedact.test.ts`、`server/test/migrate.test.ts`（同步新打码格式） | ✅ 已完成（2026-11-28）；复用 `server/logging.ts` 的 `redact()`/`redactText()` 并补齐短 key/Error/循环引用单测，双驱动 349 tests（347 pass / 2 skipped）全过；**备注**：stateEvents 占位符从 `[REDACTED]` 改为 `sk-****`/`****` 前缀格式，历史存证正文不可变仍自洽；客户端 `clientHash` 需按新 `redactText` 计算，FE-07 接入 BE-503 时扫一遍 `[REDACTED]` 字面量 | 308 |
 | QA-W2a | 测试稳定性：procguard 写 job-info 改为「写临时文件 + 原子改名」（修 P8 读到半截 JSON）；`reconcile.test.ts` R1 去掉对固定 `stepDelayMs` 的时间依赖；不允许用读侧重试掩盖 | `tools/procguard/src/main.rs`、`server/test/reconcile.test.ts` | ✅ 已完成（2026-11-28）；job-info 原子写（临时文件+改名）、R1 去时间依赖，消除 P8/R1 竞态，读侧无重试；procguard 单测/集成测试与双驱动 349 tests（347 pass / 2 skipped）全过 | 305、307、310 |
 | BE-310c | BE-310c（分支 `feat/be-310b-job-members`，合入 `4ab766c`；历史上误称 310b）：procguard job-info 运行期刷新 Job 成员 PID（`--job-info-interval-ms`，默认 0 时不变），processManager 保留 job-info 并提供 `readJobMembers`（源分支 @ `6401113`）。BE-310 第二段：Codex 一半已满足（2026-12-09 产品宿主 + Job 成员查询复测通过）；Claude 一半仍缺产品宿主复测，第二段暂不关闭；Codex 命令类任务已放开（1d95fc1） | ✅ 已完成（4ab766c） | 遗留：轮询（1000ms）会漏掉短命进程；`process-jobs/` 在自然退出和崩溃后都会残留，清理责任未定；`refreshFailures` 已在 VR-212 脚本单补上（`7d725b7`）；`updatedAt` 是毫秒级 epoch 数字；`thread::spawn` 失败时会泄漏句柄；~~P2 的断链断言对时序敏感，建议改成有界轮询~~；FIX-S2（`2ef4f3a`）改为按父子 `createdAt` 判定断链，未采用有界轮询 | — |
-| BE-PID-PROD | **生产侧进程身份校验**：整改 `processManager.ts`、`codexAdapter.ts`、`claudeAdapter.ts` 中共 15 处只用 PID 号判断进程存活的 `isPidAlive` / `isPidAliveFn` 调用点，避免 PID 复用时误报泄漏或误杀 | `processManager.ts`、`codexAdapter.ts`、`claudeAdapter.ts` | BE-PID-PROD-a ✅ 已交付（2026-12-13，RC-1-B 合入 `merge/rc-1`）：Windows 终止与判活按 pid + createdAt 身份校验，POSIX 保持原语义；`server/test/processIdentity.test.ts`、`server/test/process.test.ts` 覆盖。<br>BE-PID-PROD-b 未开始（6 项）：① `PidRecord` 类型未声明 `guardCreatedAt`；② 旧记录缺 `guardCreatedAt` 时回退终止 root；③ 身份集合为空时 `stop()` 可能在 close 之前返回；④ capture 异常路径没有测试；⑤ `processManager.ts` 拿不到快照时 `startedAt` 回退为 `now()`，reconcile 时身份永远对不上，记录会被直接清除、进程不终止、不留痕迹，应改为标记身份未知并保留遗留记录；⑥ Windows 下每次 `isAlive` 都启动一个 PowerShell 读取 CIM 全量快照，确认循环里调用频繁（15 秒内最多约 300 次），WMI 卡住时会放大阻塞；单次 30 秒超时时两条记录理论最长约 180 秒；RC-2 fix1 的 R4 实际耗时 2711087ms 已证实是 S3 睡眠所致（`rc-2-fix2-evidence.log`），不是代码回归 | BE-P2ID、FIX-S2、RC-2 fix2 |
+| BE-PID-PROD | **生产侧进程身份校验**：整改 `processManager.ts`、`codexAdapter.ts`、`claudeAdapter.ts` 中共 15 处只用 PID 号判断进程存活的 `isPidAlive` / `isPidAliveFn` 调用点，避免 PID 复用时误报泄漏或误杀 | `processManager.ts`、`codexAdapter.ts`、`claudeAdapter.ts` | BE-PID-PROD-a ✅ 已交付（2026-12-13，RC-1-B 合入 `merge/rc-1`）：Windows 终止与判活按 pid + createdAt 身份校验，POSIX 保持原语义；`server/test/processIdentity.test.ts`、`server/test/process.test.ts` 覆盖。<br>BE-PID-PROD-b ✅ 已交付（2026-12-13，RD-1-A 合入 `merge/rd-1`，提交 `0edf0a8`）：① `PidRecord` 声明可选 `guardCreatedAt`；② 旧记录缺 `guardCreatedAt` 时不按裸 PID 终止 guard，改为终止已校验的 root、由 Job 关闭收尾；③ Windows 下身份集合为空时 `stop()` 先等 child close（有界 `graceMs`，超时 fail-closed）再返回；④ capture 异常路径由 `server/test/process.test.ts`、`server/test/processIdentity.test.ts` 覆盖；⑤ 拿不到 CIM 快照时 `startedAt=null` + `identityUnknown`，reconcile 标 `leftover` 保留记录待人工确认，不再伪造 `now()`；⑥ CIM 读取改为 250ms 最小间隔 + 廉价 `isPidAlive` 预检 + 同一轮共用快照。RC-2 fix1 的 R4 实际耗时 2711087ms 已证实是 S3 睡眠所致（`rc-2-fix2-evidence.log`），不是代码回归 | BE-P2ID、FIX-S2、RC-2 fix2 |
 
 ---
 
@@ -204,11 +204,26 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 |---|---|---|---|---|
 | RC1-A | AC-27 运行页（real） | real 下隐藏暂停控件；AC-27 扩展到运行详情、步骤展开（含原始事件加载完成）和运行日志弹层 | RC1-A-a ✅ 已交付（2026-12-13，合入 `merge/rc-1`）：real 下暂停控件隐藏，`e2e/real-mode-text.spec.ts:89` 覆盖运行详情/步骤展开/运行日志弹层，`:178` 为 demo 正向对照；「日志文案」一项经核实是 RC-0 误判，`RunsModule.tsx:1207` 在 demo 分支，real 下不可达，无需修改。<br>RC1-A-b 未交付：real 下「发起新运行」仍未接入（FE-04） | FE-04 |
 | RC1-C | 运行中终止 | 运行中终止先落「已终止 / cancelled」终态，再对活动会话执行 `stop('user', 5000)`；`createSession` 窗口内只 stop 新会话，不写 `run.started`，不产生第二终态 | ✅ 已交付（2026-12-13，合入 `merge/rc-1`）：`server/test/rc1c-terminate-active.test.ts:270`（活动会话只 stop 一次、只落一个 cancelled 终态）、`:303`（createSession 窗口）、`:336`（resume 建会话窗口）、`:455`（终止与自然结束并发只落一个终态） | BE-324 |
-| RC-FE-2 | real+dev 26 处分类复核 | RC-0 报告的 real+dev 26 处文案/控件，动手前必须按渲染分支（`isRealDataMode` / `dataMode` 三元或条件、dev 判断）重新核对分类 | 未开始；不得直接按 RC-0 的行号清单改代码 | RC-0 |
-| RC-FE-3 | real 假存证 | `src/components/modules/FilesModule.tsx:409-414,523-530` 的「登记存证」在 real 下生成本地假存证（`ev-${Date.now()}` 加固定 hash） | 未开始；待修 | — |
-| RC-BE-4 | e2e 关闭期 `inbox.updated` 发布失败 | e2e 服务关闭时出现 `inbox.updated 发布失败 The database connection is not open`（`rc-2-fix2-e2e.log:40`） | 未开始；待查是否为关闭顺序或防抖定时器未清理 | BE-507 |
+| RC-FE-2 | real+dev 26 处分类复核 | RC-0 报告的 real+dev 26 处文案/控件，动手前必须按渲染分支（`isRealDataMode` / `dataMode` 三元或条件、dev 判断）重新核对分类 | ✅ 已交付（2026-12-13，RD-1-D 合入 `merge/rd-1`，提交 `2089cf3`，只改 `docs/FRONTEND_MOCK_GAPS.md`）：按渲染分支复核 145 处「演示/仿真/模拟」命中——real 默认可见 0 处、仅 real+`?dev=1` 26 处、`AgentsModule.tsx` 未挂载死代码 3 处、有 real/demo 分支保护的 demo 侧 25 处、仅 demo 60 处、测试 9 处、注释/类型 22 处；并确认 `?dev=1` 不是数据模式开关。遗留：`AgentsModule.tsx` 未挂载死代码（待决） | RC-0 |
+| RC-FE-3 | real 假存证 | `src/components/modules/FilesModule.tsx:409-414,523-530` 的「登记存证」在 real 下生成本地假存证（`ev-${Date.now()}` 加固定 hash） | RC-FE-3-a ✅ 已交付（2026-12-13，RD-1-B 合入 `merge/rd-1`，提交 `32289f9`）：real 下隐藏「登记存证」入口，不再生成本地假存证；demo 保留入口。`src/components/modules/FilesModule.test.tsx` 覆盖 real 不渲染 / demo 渲染，`e2e/real-mode-interactions.spec.ts:207` 断言 real `toHaveCount(0)`、demo 可见。<br>RC-FE-3-b 待产品决定：real 下是否需要真实的登记存证入口 | — |
+| RC-BE-4 | e2e 关闭期 `inbox.updated` 发布失败 | e2e 服务关闭时出现 `inbox.updated 发布失败 The database connection is not open`（`rc-2-fix2-e2e.log:40`） | ✅ 已交付（2026-12-13，RD-1-C 合入 `merge/rd-1`，提交 `ac51cef`）：real 模式把 `db.close` 收敛为唯一关闭入口，先 `stopRuntimeServices` 停 inbox / 存证自动登记 / 会话卡片再关库，只关库的调用方也不再触发该错误；`server/test/rd1c-inbox-shutdown.test.ts` 覆盖关闭前更新照常发布、有待发更新时直接关库不产生发布尝试与错误输出；e2e 全量签名计数 0（`rd-2-r-e2e.log`）。遗留：属组装层耦合（改写 `db.close`） | BE-507 |
 
 - R4 偶发失败事件：`rc-2-fix1-test-default.log:611` 的 R4 耗时 2711087ms；`rc-2-fix2-evidence.log` 证实 S3 睡眠 09:44:02–10:29:09 覆盖执行窗口；`rc-2-fix2-r4-diag-1..5.log` 五次定向诊断全通过；fix2 已补 `[R4 diag]` 与失败时 `steps` 详情，按环境事件处理，不计代码回归。
+
+### RD-2 合并收口与遗留（2026-12-13）
+
+- 合并子单：A `0edf0a8`（BE-PID-PROD-b）、B `32289f9`（RC-FE-3 real 假存证）、C `ac51cef`（RC-BE-4 inbox 关闭顺序）、D `2089cf3`（RC-FE-2 复核）、E `830462d`（QA-504-b listener）；测试时序收口 `e4d1131`。
+- 遗留：
+  - 文件页「登记存证」在 real 下隐藏（待产品决定是否提供真实登记入口）。
+  - `AgentsModule.tsx` 未挂载死代码（待决）。
+  - C 以改写 `db.close` 收敛关闭入口，属组装层耦合。
+  - E 每次 listener 枚举约 1s。
+  - `rd-1-a-npmci.log` 末行缺 `EXIT`。
+  - RB-1B 全量负载下曾超时（`rd-2-test-default.log:968`），已改为「正确性 + 存活」语义（30s 上限），延迟由 `t.diagnostic` 观测。
+  - 全量测试并发度偏高（准备阶段约 9.8s），可以考虑限制 `--test-concurrency`，待议。
+  - RD-2 run2 违规复跑（已披露）。
+  - 诊断修正曾经 stash 中转。
+  - P2 全量首轮仍出现强杀后 16 个 PID 残留（`rd-2-r-test-default.log:502`），复跑通过；属已知 P2 抖动，另立后端单。
 
 ---
 
@@ -288,7 +303,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 | QA-501 | Playwright（fake adapter）覆盖旅程 A/B/C/D/E；AC-01～AC-28 每条映射到用例 ID（见附录） | 全绿 |
 | QA-502 | 真实 Agent 冒烟脚本 `test:real-agents`：Codex 和 Claude 各跑一遍旅程 B（只读任务 + 写文件任务 + 触发删除审批 + 合并 + 存证核验） | a 段已完成（gateway，2026-12-12）：Codex 与 Claude 各跑真实五步；Codex 4/4，证据 `C:/Users/35647/AppData/Local/nexus-p2b/qa502/2026-12-12T08-36-54-923Z-005fdb`；Claude 4/4，证据 `C:/Users/35647/AppData/Local/nexus-p2b/qa502/2026-12-12T09-04-48-126Z-977fef`；预算 seq 17-19 / 23-25。b 段未验证（cli）：Claude cli 预检误报已登录；Codex cli 需要用户亲手登录 cli-shared。 |
 | QA-503 | 故障演练：运行中杀后端进程 → 重启恢复；断网 10 秒 → SSE 续传（AC-26）；预算 ¥1 → 软停 | QA-503-a ✅ 已交付（2026-12-13，RC-1-F 合入 `merge/rc-1`）：服务端故障演练由 `server/test/qa503-fault-drills.test.ts:242`（重启中断标为已终止）、`:300`（SSE 续传补齐断线事件且无缺失无重复）、`:371`（超窗 409 与 40903）、`:404`（预算软停）、`:463`（100% 时 40904）覆盖。<br>QA-503-b 未开始：浏览器侧断网 10 秒恢复、运行中杀进程/重启恢复的 e2e |
-| QA-504 | 安全扫描：日志/响应里的 Key；只监听回环；Origin 伪造请求被拒 | QA-504-a ✅ 已交付（2026-12-13，RC-1-E 合入 `merge/rc-1`）：Origin 写路由动态枚举抽样（`server/test/qa504-security-matrix.test.ts:184`）、非回环绑定拒绝（`:285`）、Key 脱敏（`:354`、`:382`）由 `server/test/qa504-security-matrix.test.ts` 覆盖。<br>QA-504-b 未开始：实际 listener 枚举（对运行中的监听套接字逐个核对绑定地址） |
+| QA-504 | 安全扫描：日志/响应里的 Key；只监听回环；Origin 伪造请求被拒 | QA-504-a ✅ 已交付（2026-12-13，RC-1-E 合入 `merge/rc-1`）：Origin 写路由动态枚举抽样（`server/test/qa504-security-matrix.test.ts:184`）、非回环绑定拒绝（`:285`）、Key 脱敏（`:354`、`:382`）由 `server/test/qa504-security-matrix.test.ts` 覆盖。<br>QA-504-b ✅ 已交付（2026-12-13，RD-1-E 合入 `merge/rd-1`，提交 `830462d`）：`server/test/qa504b-listeners.test.ts` 对 real / demo 运行中的实际监听套接字逐个核对绑定地址，含 real、demo 正向对照与非回环反证三条。遗留：每次 listener 枚举约 1s |
 | QA-505 | 你亲手跑一遍（总纲 1.6） | 签字确认 MVP |
 
 ---
