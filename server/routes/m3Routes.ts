@@ -44,6 +44,50 @@ function readInteger(raw: unknown, field: string, min: number, max: number, fall
   return value;
 }
 
+function readPageParams(req: express.Request): { page: number; pageSize: number } {
+  const q = req.query as Record<string, unknown>;
+  return {
+    page: readInteger(q.page, 'page', 1, Number.MAX_SAFE_INTEGER, 1),
+    pageSize: readInteger(q.pageSize, 'pageSize', 1, 100, 20),
+  };
+}
+
+function paginate<T>(items: T[], page: number, pageSize: number) {
+  const total = items.length;
+  const start = (page - 1) * pageSize;
+  return {
+    items: items.slice(start, start + pageSize),
+    total,
+    page,
+    pageSize,
+    hasMore: start + pageSize < total,
+  };
+}
+
+function readEnumQuery<T extends string>(raw: unknown, field: string, values: readonly T[]): T | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !values.includes(raw as T)) {
+    throw validationFailed([{ field, rule: `enum:${values.join('|')}`, message: `${field} 必须是 ${values.join(' / ')} 之一` }]);
+  }
+  return raw as T;
+}
+
+function readBoolQuery(raw: unknown, field: string): boolean | undefined {
+  if (raw === undefined) return undefined;
+  if (raw !== 'true' && raw !== 'false') {
+    throw validationFailed([{ field, rule: 'enum:true|false', message: `${field} 必须是 true 或 false` }]);
+  }
+  return raw === 'true';
+}
+
+function readOptionalStringQuery(raw: unknown, field: string): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw validationFailed([{ field, rule: 'type:string', message: `${field} 必须是非空字符串` }]);
+  }
+  return raw.trim();
+}
+
 function readRunStatuses(req: express.Request): RunQueryStatus[] | undefined {
   const raw = (req.query as Record<string, unknown>).status;
   if (raw === undefined) return undefined;
@@ -136,11 +180,13 @@ export function createM3Router(d: M3Deps): express.Router {
   r.get(
     '/api/v1/executors',
     handle((req) => {
-      const c = new Checker(req.query as Record<string, unknown>);
+      const q = req.query as Record<string, unknown>;
+      const c = new Checker(q);
       const permission = c.oneOf('permission', PERMISSIONS);
       c.done();
-      const items = d.catalog.listExecutors({ providerId: queryStr(req, 'providerId'), permission });
-      return { items, total: items.length, page: 1, pageSize: items.length, hasMore: false };
+      const { page, pageSize } = readPageParams(req);
+      const items = d.catalog.listExecutors({ providerId: readOptionalStringQuery(q.providerId, 'providerId'), permission });
+      return paginate(items, page, pageSize);
     })
   );
   r.post(
@@ -181,10 +227,20 @@ export function createM3Router(d: M3Deps): express.Router {
   );
 
   // ---------------- model providers ----------------
-  r.get('/api/v1/model-providers', handle(() => {
-    const items = d.catalog.listProviders(d.dataMode === 'real' ? createRealModelProviders() : createInitialModelProviders());
-    return { items, total: items.length, page: 1, pageSize: items.length, hasMore: false };
-  }));
+  r.get(
+    '/api/v1/model-providers',
+    handle((req) => {
+      const q = req.query as Record<string, unknown>;
+      const kind = readEnumQuery(q.kind, 'kind', ['subscription', 'custom-api'] as const);
+      const enabled = readBoolQuery(q.enabled, 'enabled');
+      const { page, pageSize } = readPageParams(req);
+      const items = d.catalog
+        .listProviders(d.dataMode === 'real' ? createRealModelProviders() : createInitialModelProviders())
+        .filter((provider) => (kind === undefined || provider.kind === kind) && (enabled === undefined || provider.enabled === enabled))
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      return paginate(items, page, pageSize);
+    })
+  );
   r.post(
     '/api/v1/model-providers',
     handle((req) => {
