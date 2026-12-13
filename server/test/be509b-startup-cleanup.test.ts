@@ -266,6 +266,7 @@ test('BE-509b bootstrap 字段：从实际仓库与数据库生成孤儿目录�
 
 test('BE-509b demo wrapper：refresh/archive 转发到内存项目服务', async () => {
   const db = openDatabase(':memory:', DRIVER);
+  runMigrations(db);
   const project: ProjectItem = {
     id: 'proj-demo-be509b',
     name: 'Demo Project',

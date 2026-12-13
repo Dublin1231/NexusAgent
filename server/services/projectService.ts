@@ -66,7 +66,7 @@ export function createMemoryProjectService(
   };
 }
 
-/** demo：内存项目列表 + 落库 upsert；保留 refresh/archive 供项目路由转发 */
+/** demo：内存项目列表 + 落库 upsert；archive/refresh 同步 DB，保证 bootstrap 与 GET /projects 一致 */
 export function createDemoProjectService(
   db: SqlDatabase,
   projects: ProjectItem[],
@@ -79,6 +79,23 @@ export function createDemoProjectService(
     async open(rawPath) {
       const result = await memory.open(rawPath);
       upsertDemoProject(db, result.project);
+      return result;
+    },
+    async refresh(id) {
+      const dto = await memory.refresh(id);
+      const updatedAt = nowIso();
+      db.prepare(
+        'UPDATE projects SET version = version + 1, updated_at = ? WHERE id = ? AND archived_at IS NULL'
+      ).run(updatedAt, id);
+      const project = projects.find((item) => item.id === id);
+      if (project) project.updatedAt = updatedAt;
+      return { ...dto, updatedAt };
+    },
+    archive(id) {
+      const result = memory.archive(id);
+      db.prepare(
+        'UPDATE projects SET archived_at = ?, version = version + 1, updated_at = ? WHERE id = ? AND archived_at IS NULL'
+      ).run(result.archivedAt, result.archivedAt, id);
       return result;
     },
   };

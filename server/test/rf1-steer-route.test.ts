@@ -282,7 +282,8 @@ test('RF-1 demo legacy 清理：死路由仍由真实路由响应，POST /agents
       json: { name: 'fullstack-dev', runtime: 'Codex', model: 'gpt-5.3-codex' },
     });
     assert.equal(agents.status, 404);
-    assert.equal(typeof agents.body, 'string', 'demo 下 POST /agents 不再回显 agent');
+    assert.equal(agents.body.code, ApiStatusCode.NOT_FOUND, 'demo 下 POST /agents 不再回显 agent');
+    assert.equal(typeof agents.body, 'object', 'demo 下未命中 /api/v1 统一返回 404 包络');
   } finally {
     await srv.close();
   }
