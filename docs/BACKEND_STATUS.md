@@ -2,7 +2,9 @@
 
 > 日期：2026-11-25（第二轮：后端骨架清理与“诚实化”）
 > 范围：在 M1–M4 骨架上消除 real 模式演示内容、接三处前端真实数据、补齐测试缺口、同步文档。本轮不新增功能与依赖，不修改 `docs/TASKS.md`，不修改已决策事项。
-> 说明：M1–M4 是事后按领域归组，不表示四次独立提交。`docs/TASKS.md` 当前不存在，本轮未创建、未修改。
+> 说明：M1–M4 是事后按领域归组，不表示四次独立提交。`docs/TASKS.md` 在本轮（2026-11-25）当时不存在；按 `rc-mainline@3f99517` 复核，该文件现已存在且包含 AC 映射。
+>
+> 2026-12-12 RC-1-D 复核：以下“未实现项清单”和各节状态已按 `rc-mainline@3f99517` 重新核对；历史小节保留当时结论，但与当前事实冲突处已在原处加注。
 
 ---
 
@@ -37,7 +39,7 @@ Windows 本机未出现 `better-sqlite3` 安装失败，因此没有需要抄录
 {"ok":true,"mode":"real","dataMode":"real","sqliteDriver":"better-sqlite3"}
 ```
 
-实现位置：`server.ts:52-53`、`server/app.ts:73-75`。现有健康接口是 `/api/health`，没有另建 `/api/v1/health`；用户要求允许“或现有健康接口”。
+实现位置：`server.ts:56`、`server/app.ts:188-191`。现有健康接口是 `/api/health`，没有另建 `/api/v1/health`；用户要求允许“或现有健康接口”。
 
 ### 测试数量明细
 
@@ -66,20 +68,20 @@ Windows 本机未出现 `better-sqlite3` 安装失败，因此没有需要抄录
 
 | 项 | 结果 | 证据 |
 | :--- | :--- | :--- |
-| real 不挂载 legacy Gemini 兜底 | `/api/gemini/chat` 与 `/api/gemini/generate-workflow` 返回 HTTP 422 + `42201`，`message: "对话后端未接入"`，`data: null`，不含 `reply/workflow` | `server/routes/geminiRoutes.ts:5-12`；`server/app.ts:155`；`server/test/realModeHonesty.test.ts` |
+| real 不挂载 legacy Gemini 兜底 | **已移除（BE-510a `06577b5`）**：`geminiRoutes.ts` 在基线中已不存在，`server/app.ts` 不再导入或挂载 `/api/gemini/*`，也不再有旧的 42201 兜底 | `server/app.ts:19-53`（路由导入清单无 gemini）；`docs/ARCHITECTURE.md:654` |
 | real `GET /api/v1/model-providers` 不返回演示内容 | 不返回“演示账号”、`loggedIn: true`、固定 `gatewayActualPort: 64288`、`vendor-deepseek`；订阅来源 `accountLabel/loggedIn/loginCheckStatus` 为 `null`，`custom-api` 网关字段为 `null`，`gatewayVendors` 来自数据库 | `src/data/agentCatalog.ts:292-330`；`server/routes/m3Routes.ts:131-133`；`server/test/realModeHonesty.test.ts` |
-| real 前端 `sendMessage` 不伪造助手回复 | 42201 时只追加“对话后端未接入”系统提示；网络失败或其他非 200 在 real 模式也只追加“对话请求失败，未生成回复”，不再走本地 `fallbackContent` 伪造回复；demo 行为不变 | `src/context/PlatformContext.tsx:1169-1260` |
+| real 前端 `sendMessage` 不伪造助手回复 | real 只调用 `POST /api/v1/conversations/:id/messages` 并在成功后刷新快照；失败只弹“消息追加未成功”，不追加本地助手回复。demo 仍本地追加“对话后端未接入”系统提示 | `src/stores/goalsStore.ts:333-348,370-445`；`src/services/api/conversationsApi.ts:120-124` |
 | 类型放宽 | `ModelProviderConfig.accountLabel/loggedIn/loginCheckStatus/gatewayStatus` 允许 `null` | `src/types/platform.ts:74-82` |
 
 ### B. 前端接真实后端（三处）
 
 | 项 | 结果 | 证据 |
 | :--- | :--- | :--- |
-| 顶栏预算 | real 读取 `GET /api/v1/budget`；`dailyBudgetRmb=null` 显示“未设置预算”，不告警不拦截；有预算显示 `预算 ¥x · 已用 ¥y`；设置页保存/清除调用 `PUT /api/v1/budget` | `src/context/PlatformContext.tsx:481-489,579-595,827-845`；`src/components/layout/ProjectTopBar.tsx:146-166`；`src/components/modules/SettingsModule.tsx:1366-1420` |
+| 顶栏预算 | real 读取 `GET /api/v1/budget`；`dailyBudgetRmb=null` 显示“未设置预算”，不告警不拦截；有预算显示 `今日 ¥x / ¥y`；设置页保存/清除调用 `PUT /api/v1/budget` | `src/stores/budgetStore.ts:50-78,91-97`；`src/stores/platformStores.ts:60-77`；`src/components/layout/ProjectTopBar.tsx:299-307`；`src/components/modules/SettingsModule.tsx:674-690,1489-1517` |
 | 设置 → 模型来源 | real 读取 `GET /api/v1/model-providers`；自定义厂商新增/删除走真实 API；Key 只显示“已配置 / 末四位”；订阅登录态显示“未验证”；网关启停/模拟失败/连接测试在 real 禁用或提示未接入 | `src/components/modules/SettingsModule.tsx:1584-1848`；`src/components/modules/CustomModelSourcesPanel.tsx` |
-| 设置 → 执行者 | real 读取 `GET /api/v1/executors`；新建/编辑走 `POST/PATCH`；状态显示“未验证”；删除按钮禁用并提示后端无删除接口 | `src/components/modules/SettingsModule.tsx:1855-1973`；`src/context/PlatformContext.tsx:791-825` |
+| 设置 → 执行者 | real 读取 `GET /api/v1/executors`；新建/编辑走 `POST/PATCH`，删除走软删除；状态显示“未验证” | `src/stores/settingsStore.ts:350-422`；`src/components/modules/SettingsModule.tsx:2038-2216` |
 | 层测试 | 预算读取/设置/清除、模型来源读取/创建/删除、执行者读取/创建/更新各 1 条 | `src/services/realDataApi.test.ts`（6 条） |
-| e2e | real 模式在设置页设置预算 → 顶栏显示 `预算 ¥100`；清空后 → 顶栏显示“未设置预算” | `e2e/smoke.spec.ts:28-47` |
+| e2e | real 模式在设置页设置预算 → 顶栏包含 `100`；清空后 → 顶栏显示“未设置预算” | `e2e/smoke.spec.ts:43-70` |
 
 ### C. 测试缺口补齐
 
@@ -90,8 +92,8 @@ Windows 本机未出现 `better-sqlite3` 安装失败，因此没有需要抄录
 | Evidence | 6 条未覆盖合法转换全部通过 | `server/test/m3Api.test.ts` |
 | 审批 actor | AGENT / SYSTEM 直接调用 service 创建、决策、重新提交均返回 `40300` | `server/test/stateMachinesApi.test.ts` |
 | 幂等 | tasks / approvals / evidence / executors 同键不同请求体返回 `40901` | `server/test/domainApi.test.ts`、`server/test/m3Api.test.ts` |
-| 并发 | 未设置时默认上限 4，第 5 个排队；`runQueueTimeoutMs` 接入 `settingsService`，未设置不超时 | `server/test/m3Api.test.ts:152-186`；`server/app.ts:104`；`server/services/runService.ts:174` |
-| SSE 清理 | 启动时执行一次 `pruneDisk()`，之后每小时执行；定时器 `unref()`；测试注入定时器 | `server/events/eventHub.ts:155-160`；`server/app.ts:145`；`server/test/streamApi.test.ts:106-145` |
+| 并发 | 未设置时默认上限 4，第 5 个排队；`runQueueTimeoutMs` 接入 `settingsService`，未设置不超时 | `server/test/m3Api.test.ts:189-223`；`server/app.ts:251`；`server/services/runService.ts:214,764` |
+| SSE 清理 | 启动时执行一次 `pruneDisk()`，之后每小时执行；定时器 `unref()`；测试注入定时器 | `server/events/eventHub.ts:157-163`；`server/app.ts:298`；`server/test/streamApi.test.ts:138-184` |
 
 ### D. 文档同步
 
@@ -178,7 +180,7 @@ curl.exe -s -H $H http://127.0.0.1:4393/api/v1/bootstrap
 - `better-sqlite3` 优先、失败回退 `node:sqlite`：已实现；启动日志与 `/api/health.sqliteDriver` 可观测。
 - real 模式项目落库、重复打开同一目录返回同一项目、项目状态事件追加：已实现。
 - 启动时 SSE 过期日志清理：已实现（M4 接线）。
-- worktree 创建/清理：未实现（OQ-02 明确本阶段只留接口位置）。
+- ~~worktree 创建/清理：未实现（OQ-02 明确本阶段只留接口位置）~~。这是 M1 当时的状态；按 `rc-mainline@3f99517` 已实现创建、复用、清理与启动恢复，见第九节第 2 条。
 
 ---
 
@@ -252,7 +254,7 @@ curl.exe -s -H $H http://127.0.0.1:4393/api/v1/approvals/<APPROVAL_ID>
 - 非法状态转换：统一返回 `40003 INVALID_STATE_TRANSITION`（HTTP 409），不是 `40002`。
 - `40002` 仅用于参数校验失败，例如缺 `expectedVersion`、缺驳回意见、非法枚举值。
 - 审批 actor：仅 USER；AGENT/SYSTEM 在 service 层被拒绝，已有测试。
-- Goal 的 `threadStatus`（running / pending_approval / idle）自动转换：未实现。
+- ~~Goal 的 `threadStatus`（running / pending_approval / idle）自动转换：未实现~~。按 `rc-mainline@3f99517`，`server/services/goalProjector.ts:12-57` 已由运行/审批/任务状态自动投影，并有 `server/test/goalProjector.test.ts` 覆盖。
 
 ---
 
@@ -323,7 +325,7 @@ curl.exe -s -X POST -H "content-type: application/json" -H $H -H "idempotency-ke
 - API Key AES-256-GCM 加密、只返回 `hasKey/apiKeyLast4`、SSE/状态事件/日志脱敏：已实现；有综合扫描测试。
 - 预算 80% 预警 / 100% 硬停 / `null` 不拦截：已实现；拦截创建目标、创建任务、接受拆分、启动运行。
 - real 模型来源不返回演示账号/登录态/固定端口/演示厂商：已实现；订阅来源 `models` 仍是静态目录，前端标注“未验证模型名”。
-- 真实 Agent 适配器、worktree、Job Object、运行超时：未实现（见第九节）。
+- ~~真实 Agent 适配器、worktree、Job Object、运行超时：未实现~~。按 `rc-mainline@3f99517` 复核：Codex / Claude 适配器、worktree 生命周期、procguard Job 树与运行超时跟踪器均已有实现；仍缺 `NEXUS_ADAPTER=auto` 自动选择、真实 CLI 的原生续接实测，以及按 chat/coding/long 选择超时档（当前固定 `coding`）。详见第九节。
 - 预算实际用量累计（网关 token + 价格表）：运行事件侧已接入（BE-327，2026-12-01：`runService.emitUsage` 调 `usageService.recordUsage()`，并累加 `runs` 汇总列）；网关侧 token 采集与真实价格表仍未接入，内置 6 条价格为占位值。
 
 ---
@@ -377,7 +379,7 @@ curl.exe -s -N --max-time 3 -H $H `
 - 目标过滤流、缺 token 401、非法 Last-Event-ID 400、事务回滚事件不推送：已实现。
 - 磁盘 `sse_log` 7 天读取窗口、`pruneDisk()`、启动时清理一次 + 每小时定时清理（`unref()`）：已实现。
 - 前端 real 接入：项目、目标、任务、审批、存证、预算、模型来源、执行者；其余见第八节。
-- SSE 客户端重连退避与最大重试次数：未实现/待确认。
+- SSE 客户端重连退避与最大重试次数：已实现。`src/services/sseClient.ts` 采用 1→2→5→10→30 秒退避且不限次数；`src/services/sseClient.test.ts:46` 覆盖退避，`:82` 覆盖 `Last-Event-ID`，`:124` 覆盖 `40903` 后刷新快照。
 
 ---
 
@@ -385,14 +387,14 @@ curl.exe -s -N --max-time 3 -H $H `
 
 ### 1. 状态机
 
-**结论：Task / Approval / Evidence 的合法与非法转换已补齐测试；Run 只有创建/完成/终止路径；Goal threadStatus 未实现。**
+**结论：Task / Approval / Evidence 的合法与非法转换已补齐测试；Run 有创建、排队、运行、完成、终止与中断续接路径；Goal threadStatus 已由投影器自动推进。**
 
 - Task 9 条合法边全部成功且版本递增；11 条非法边全部 `409 + 40003`：`server/test/stateMachinesApi.test.ts`。
 - Approval `待审批 → 已拒绝`、`已拒绝` 终态再决策/再提交 `40003`：同文件。
 - Approval 驳回 → 重新提交保留历史版本：`server/test/domainApi.test.ts` 的“approvals：驳回 → 已驳回 → 发起人重新提交（复用原单、revision+1、保留历史）”。
 - Evidence 6 条未覆盖合法转换：`server/test/m3Api.test.ts` 的“evidence：补齐 6 条合法转换”。
-- Run：`server/services/runService.ts` 负责排队/运行/完成/终止；测试覆盖 Fake 完整跑通、乱序/重复结束/未知事件/非 0 退出码/缺结束事件、排队取消、已结束再终止 `40003`。Run 暂停/恢复/待人工干预/steer 未实现。
-- Goal：创建、拆分、拆分决策状态机已实现；`threadStatus` 自动转换未实现。
+- Run：`server/services/runService.ts` 负责排队、运行、完成、终止与中断续接；测试覆盖 Fake 完整跑通、乱序/重复结束/未知事件、非 0 退出码、缺结束事件、排队取消、已结束再终止 `40003`。待人工干预与运行中 steer 已由审批/会话链路覆盖；暂停/继续按 PRD FR-RUN-08 与 S-06 明确不属于 MVP，real 模式应隐藏该控件。
+- Goal：创建、拆分、拆分决策状态机已实现；`threadStatus` 由 `server/services/goalProjector.ts:12-57` 自动转换，`server/test/goalProjector.test.ts` 覆盖 running / pending_approval / idle。
 - 非法转换统一 `40003`（HTTP 409），`40002` 仅参数校验；与 OQ C-01 一致。
 
 ### 2. 乐观锁与幂等
@@ -425,7 +427,7 @@ curl.exe -s -N --max-time 3 -H $H `
 - 100% 拦截创建目标、接受拆分并创建任务、创建任务、启动运行，返回 `40904`。
 - 测试：`server/test/units.test.ts` 覆盖 null / 80% / 100% / 本机时区切日；`server/test/m3Api.test.ts` 覆盖未设置不拦截、80% 预警不拦截、100% 拦截、修改预算解除。
 - real 前端顶栏/设置页读取 `GET /api/v1/budget`，`null` 显示“未设置预算”；demo 仍本地 `18.4/null`。
-- 已实现（BE-327，2026-12-01）：运行事件（`run.usage`）经 `emitUsage` 写入 `usage_records` 并累加 `runs` 的 `input_tokens/output_tokens/cost_rmb/usage_source`；仍未接入：网关 token 采集、真实价格表（内置价为占位值）。发送消息/运行指令后端接口不存在，因此没有对应拦截点。
+- 已实现（BE-327，2026-12-01）：运行事件（`run.usage`）经 `emitUsage` 写入 `usage_records` 并累加 `runs` 的 `input_tokens/output_tokens/cost_rmb/usage_source`；仍未接入：网关 token 采集、真实价格表（内置价为占位值）。`POST /api/v1/conversations/:id/messages` 已调用 `budget.assertNotPaused('发送消息')`，运行中 steer 亦在 `runService.steer()` 前检查预算；独立 `/runs/:id/steer` 不是当前契约。
 
 ### 5. 密钥
 
@@ -439,7 +441,7 @@ curl.exe -s -N --max-time 3 -H $H `
 
 **结论：主领域没有回落到演示数据；legacy Gemini SDK/路由与模型来源演示字段已移除。**
 
-- real `/api/v1/bootstrap` 只返回落库数据，未接领域为空数组：`server/app.ts:106-124`。
+- real `/api/v1/bootstrap` 只返回落库数据，未接领域为空数组：`server/app.ts:263-283`（`workflows` / `agents` 在 `:274-275`）。
 - legacy Gemini SDK 与 `/api/gemini/*` 路由已随 BE-510a（M1-6 `06577b5`）移除，不再挂载 `42201` 兜底：`server/app.ts`；`package.json`。
 - real `GET /api/v1/model-providers` 不返回演示账号、`loggedIn:true`、`64288`、演示厂商：`server/test/realModeHonesty.test.ts`。
 - real 前端 `sendMessage` 只追加用户消息，不生成伪造助手回复；demo 追加“对话后端未接入”系统提示。
@@ -453,24 +455,24 @@ curl.exe -s -N --max-time 3 -H $H `
 - 心跳：`server/routes/streamRoutes.ts`；测试 `server/test/streamApi.test.ts`。
 - 内存续传、磁盘重放、超出 7 天 40903：同文件。
 - 目标过滤、401、非法 Last-Event-ID 400、事务回滚不推送：同文件。
-- `pruneDisk()` 启动清理一次 + 每小时定时清理 + `unref()`：`server/events/eventHub.ts:155-160`；测试 `server/test/streamApi.test.ts:106-145`。
-- 未实现：客户端重连退避与最大重试次数（前端策略未定）。
+- `pruneDisk()` 启动清理一次 + 每小时定时清理 + `unref()`：`server/events/eventHub.ts:157-163`；测试 `server/test/streamApi.test.ts:138-184`。
+- 已实现：客户端重连退避为 1→2→5→10→30 秒且不限次数，自动携带 `Last-Event-ID`，收到 `40903` 后刷新快照（`src/services/sseClient.ts`；`src/services/sseClient.test.ts:46,82,124`）。
 
 ### 8. 并发槽位
 
 **结论：上限 4、排队、取消、优先级、超时均有测试；运行队列超时已接线。**
 
-- 默认上限 4、第 5 个排队：`server/test/m3Api.test.ts:152-167`。
+- 默认上限 4、第 5 个排队：`server/test/m3Api.test.ts:189-204`。
 - 优先级/排队/同优先级先到先得、取消、槽位超时、上限实时调整：`server/test/units.test.ts`。
-- 运行集成：上限 2 时第 3 个排队、排队中终止、已结束再终止 `40003`：`server/test/m3Api.test.ts:130-150`。
-- `runQueueTimeoutMs` 读取 `settingsService`，未设置不超时：`server/app.ts:104`、`server/services/runService.ts:174`、`server/test/m3Api.test.ts:169-186`。
-- 未实现：真实 worktree 并发与进程级槽位（当前槽位只包住 Fake 运行）。
+- 运行集成：上限 2 时第 3 个排队、排队中终止、已结束再终止 `40003`：`server/test/m3Api.test.ts:167-187`。
+- `runQueueTimeoutMs` 读取 `settingsService`，未设置不超时：`server/app.ts:251`、`server/services/runService.ts:214,764`、`server/test/m3Api.test.ts:206-223`。
+- 已实现全局运行槽位（`SlotService` 上限来自 `settingsService.worktreeMaxParallel`，真实与 Fake 运行共用）；未实现的是按 worktree/进程单独计量的资源配额，不是“槽位只包住 Fake 运行”。
 
 ### 9. FakeAgentAdapter
 
 **结论：real 模式默认禁用；事件序号、唯一结束事件、非 0 退出码不算成功均有测试。**
 
-- real 默认 `NEXUS_ADAPTER=none`；只有 `fake` 注入适配器：`server/config.ts`、`server/app.ts:103`。
+- real 默认 `NEXUS_ADAPTER=none`；只有 `fake` 注入适配器：`server/config.ts:108`、`server/app.ts:300-303`。
 - real 默认启动运行返回 `42210` / `agent_unavailable`：`server/test/m3Api.test.ts`。
 - 事件校验：`server/agents/runEventValidator.ts`；单元与集成测试覆盖乱序、重复结束、未知事件、非 0 退出码、缺结束事件。
 - Fake 确定性、只能启动一次、不支持 steer：`server/test/units.test.ts`。
@@ -490,46 +492,55 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 
 | 页面/区域 | 现状 | 证据 |
 | :--- | :--- | :--- |
-| 运行页 `RunsModule` | demo 仍用 `INITIAL_RUNS`；real 已接列表/步骤/日志/终止/排队（FE-04a），steer、暂停/继续、发起新运行、保存为存证仍禁用 | `src/stores/runsStore.ts`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
-| 编排页 `WorkflowsModule` | `INITIAL_WORKFLOWS`；新建/发布/试运行本地模拟 | `src/context/PlatformContext.tsx:459`；`docs/FRONTEND_MOCK_GAPS.md` §6 |
-| 智能体模块 | `INITIAL_AGENTS`；能力/模型配置为演示目录 | `src/context/PlatformContext.tsx:463` |
+| 运行页 `RunsModule` | demo 仍用 `INITIAL_RUNS`；real 已接列表/详情/步骤/原始事件/只读日志/终止/排队/步骤保存为存证（FE-04a、BE-503b）；运行页 steer 与发起新运行仍禁用；暂停/继续属于 MVP 范围外，real 应隐藏而非展示“未接入” | `src/stores/runsStore.ts`；`src/components/modules/RunsModule.tsx`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
+| 编排页 `WorkflowsModule` | `INITIAL_WORKFLOWS`；新建/发布/试运行本地模拟 | `src/data/initialData.ts:1183-1191`；`src/stores/runsStore.ts:154-156`；`docs/FRONTEND_MOCK_GAPS.md` §6 |
+| 智能体模块 | `INITIAL_AGENTS`；能力/模型配置为演示目录 | `src/stores/settingsStore.ts:206`；`src/data/initialData.ts:1363` |
 | 收件箱通知 | ~~审批已 real；通知后端已落库（BE-507a），但前端 `notifications` 仍是 `INITIAL_NOTIFICATIONS`~~ FE-06a（M1-3，`b20845d`）已接通知列表/read-all 与收件箱 real 数据 | `src/stores/inboxStore.ts`；`server/services/notificationService.ts` |
 | 设置-预授权/工作树/好友/归档/钩子 | 预授权/好友/归档/钩子仍为组件内 `useState`；~~工作树为本地状态~~ FE-08a 已接 worktree 列表/清理/`40920` | `src/components/modules/SettingsExtendedPanels.tsx`；`src/services/api/worktreesApi.ts` |
-| 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/context/PlatformContext.tsx:408-410` |
+| 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/stores/settingsStore.ts:205,537-542` |
 | 空间/私信 | `INITIAL_SPACE_CHANNELS` / `INITIAL_DM_THREADS` | `src/components/modules/ChatModule.tsx:151-152` |
 | 对话消息发送/工具卡片/推理摘要/侧边聊天 | real 经 `POST /api/v1/conversations/:id/messages` 追加用户消息，不生成助手回复；`/api/gemini` 调用已移除（BE-510a），AI 会话后端仍未接入；demo 仅本地追加系统提示 | `src/stores/goalsStore.ts:370-444`；`src/services/api/conversationsApi.ts:120`；`docs/FRONTEND_MOCK_GAPS.md` §2.2 |
 | 任务交付物/提交/日志 | real 任务列表来自 bootstrap 快照；详情、提交、交付物分页、运行日志与状态动作已由 FE-02（M1-6 `da3f044`）接入；依赖图仅基础分层，拓扑布局与 real 新建任务仍待接 | `src/components/modules/TasksPanelViews.tsx`；`src/services/api/tasksApi.ts`；`docs/FRONTEND_MOCK_GAPS.md` §3 |
 | 存证截屏/补登/删除 | 列表与核验已 real；截屏占位、补登/删除仍有本地路径 | `docs/FRONTEND_MOCK_GAPS.md` §4 |
-| 项目最近列表/分支刷新 | 项目列表/打开已 real；最近项目在 `localStorage`，分支/Commit 不自动刷新 | `src/context/PlatformContext.tsx:390-396`；`docs/FRONTEND_MOCK_GAPS.md` §1 |
+| 项目最近列表/分支刷新 | 项目列表/打开已 real；最近项目在 `localStorage`，分支/Commit 不自动刷新 | `src/utils/workbenchHelpers.ts:425-449`；`src/stores/goalsStore.ts:151-158`；`docs/FRONTEND_MOCK_GAPS.md` §1 |
 | 右侧面板子智能体/变更/终端/新标签搜索 | 子智能体/终端/新标签仍本地派生；~~变更本地派生~~ FE-05（M1-3，`b20845d`）已接真实 changes/merge API | `src/components/modules/RightPanelTabViews.tsx`；`src/services/api/changesApi.ts` |
 
 ---
 
 ## 九、未实现项清单
 
-以下均为“未实现”或“占位”，不能按真实能力汇报：
+> 2026-12-12 按 `rc-mainline@3f99517` 逐条复核。状态只使用四类：**已实现**、**部分实现**、**真实未实现**、**MVP 不做**。本节只描述该基线，其他分支的后续改动不在本单范围内。
 
-1. **真实 Agent 适配器**：Codex CLI / Claude Code 子进程、登录态检测、结构化事件均未接入；当前只有 FakeAgentAdapter，real 默认 `none`。
-2. **Worktree 生命周期**：~~创建、清理、未提交改动保护、手动清理入口均未实现~~ 509a（M1-1，`408c1a3`）已实现 `/worktrees` 列表、cleanup、`40920` 预检（`dirty` / `unmerged_commits`）与 `worktreeRetentionDays`；509b（M1-3，`b20845d`）已补 bootstrap 的 `orphanedDiskWorktrees`/保留天数、启动自动清理与 demo wrapper 转发；前端展示已随 FE-08a 接入。
-3. **Windows 进程树终止 / Job Object**：未实现；运行终止只改数据库状态并调用适配器 `stop()`。
-4. **运行超时执行**：OQ-03 的 chat/coding/long 超时只写进 `settingsService` 默认值，没有执行器读取或计时。
-5. **预算用量的网关侧采集**：运行事件侧已接入（BE-327，2026-12-01）；网关 token 采集与真实价格表未接入，内置 6 条价格为占位值，需人工核实替换。
-6. **发送消息 / 运行指令拦截**：~~没有 `/api/v1/conversations/:id/messages`（real）~~ 504b（M1-3，`b20845d`）已实现运行中 steer 与下一轮降级；仍无独立 `/runs/:id/steer`，预算只拦截目标/任务/运行创建。
-7. **Goal threadStatus 自动转换**：running / pending_approval / idle 的自动推进未实现。
-8. **Run 暂停/恢复/待人工干预/steer**：~~未实现~~ 504b 已实现通过 `POST /conversations/:id/messages` 进行运行中 steer，507a 已提供待人工干预/可续接筛选；508b（M1-4，`b3efcc3`）已实现 `POST /runs/:id/resume`、S-13 门禁（real 注入 `assertRunResumeAllowed`，demo 和未注入时 fail-closed）、`42230` 正反测试、先排队取得槽位再建会话、`run_steps` 承载审批请求和结果以及错误步骤；508c 待真实 Codex thread / Claude session 原生续接实测（需要真实 CLI 调用；P2b 预算已用完，需产品负责人重新批预算）；`PATCH /runs/:id/state` 暂停/状态控制仍未实现。
-9. **真实 AI 拆分/派发**：`classifyGoal`（BE-330 起在 `server/orchestrator/splitPlanner.ts`）与 `buildDispatchPlan` 是规则判定，非 AI；状态事件 payload 字段为 `ruleSource: 'rule'`（原 `isDemoRule: true` 已随 BE-330 替换）；预计用量 `usageMultiplier` 在无真实历史估算前恒为 `null`（“暂无法估算”），不再用步骤数冒充倍数。
-10. **独立 Change 表 / change.goal_id**：~~OQ-13 要求 task/run/evidence/change 均带 `goal_id`；当前 tasks/runs/evidence/artifacts 有 `goal_id`，没有独立 `changes` 表，变更仍由前端派生。~~ 501b（M1-1，`408c1a3`）已写入 `changes` 表并落 `goal_id`；502（M1-2，`eb99710`）已补上合并成功后任务完成与 worktree/changes 状态更新。
-11. **真实模型网关/登录态**：~~Magpie 子进程、动态端口、健康检查、登录态检测均未接入~~ 402a（M1-1，`408c1a3`）已实现 GatewayManager 生命周期与数据目录 ACL（fake ProcessManager 验证）；403a/404a（M1-2，`eb99710`）已实现厂商同步客户端、待同步重试与网关/连通测试路由；402b 仍待真实 Magpie 资源（`SHA256SUMS` 为空，返回 `MANIFEST_EMPTY`）、真实 procguard Job 树、生产 ACL、生产接入，以及端口改为 `:0` 加 `gateway.json` 消除选端口竞争窗口；生产动态地址与 Admin Key 注册、生产启停仍归 402b，登录态检测仍未接。资源固定与 SHA256 校验已实现（BE-401，`server/gateway/magpieVerify.ts`），但尚无生产调用方，启动流程未接。
-12. **执行者删除接口**：~~`DELETE /api/v1/executors/:id` 未实现；real 前端删除按钮禁用。~~ 509a（M1-1，`408c1a3`）已实现执行者软删除；FE-08a（M1-3，`b20845d`）已接真实删除入口。
-13. **模型来源连接测试**：~~`POST /api/v1/model-providers/:id/test` 未实现；real 前端明确提示未接入。~~ 404a（M1-2，`eb99710`）已实现连接测试路由；FE-08a（M1-3，`b20845d`）已接真实调用，真实网关不可用时按后端状态显示未接入。
-14. **会话后端**：BE-504 已实现 `conversationService.ts`/`conversationRoutes.ts`（列表搜索/置顶/归档、seq 游标分页、白名单元数据更新）；~~路由未在 `server/app.ts` 注册，生产端点仍 404~~ 504b（M1-3，`b20845d`）已注册路由并实现 real 消息 POST/PATCH；token 级流式事件仍未实现，SSE 只推领域状态事件。
-15. **工作流/智能体/通知后端**：工作流与智能体 real bootstrap 仍返回空数组，没有对应 CRUD/查询接口；~~通知无落库/查询后端~~ 507a（M1-2，`eb99710`）已实现通知落库、查询与 read-all。
-16. **目标上下文/子智能体/变更/回滚**：501b（M1-1，`408c1a3`）已实现运行结束快照、`changes` 表写入、`change.updated` 与 `changeRoutes` 注册；~~路由未在 `server/app.ts` 注册，生产端点仍 404~~。505（M1-4，`b3efcc3`）已实现 `GET /goals/:id/context`、`GET /goals/:id/subagents` 与 `GET /goals/:id/search`；~~BE-502 合并状态更新仍未实现~~ 502（M1-2，`eb99710`）已补上任务完成与 worktree/changes 状态更新；501b 目前只在 `succeeded` 时自动快照，与 ARCHITECTURE「运行结束快照」的写法有差异，记为待决。
-17. **运行日志/暂停恢复接口**：~~`GET /runs/:id/logs`~~ 508a（M1-1，`408c1a3`）已实现 `GET /runs`（分页对象）、`/runs/:id/steps`、`/logs`、`/events/:seq` 与排队位；508b（M1-4，`b3efcc3`）已实现 `POST /runs/:id/resume`、S-13 门禁（real 注入 `assertRunResumeAllowed`，demo 和未注入时 fail-closed）、`42230` 正反测试、先排队取得槽位再建会话、`run_steps` 承载审批请求和结果以及错误步骤；508c 待真实 Codex thread / Claude session 原生续接实测（需要真实 CLI 调用；P2b 预算已用完，需产品负责人重新批预算）；`PATCH /runs/:id/state` 仍未实现。
-18. **预授权规则与低危自动放行**：只有审批单和类型枚举；预授权规则仍是前端本地设置。
-19. **SSE 客户端重连策略**：服务端心跳/续传已实现；客户端退避与最大重试次数未定。
-20. **模型来源/执行者分页过滤**：`GET /model-providers` 忽略 `kind/enabled/page/pageSize`；`GET /executors` 不支持 `page/pageSize`。
-21. **前端 SSE 类型**：`STREAM_EVENT_TYPES` 还没有 `change.updated`；BE-501b 的后端事件前端暂不消费，随 FE-05 接入。
+本轮指定项的直接证据：
+
+- `server/app.ts:348` 仍以 `createGatewayRouter({ gateway: null, catalog })` 注册网关路由；`GET /gateway` 如实返回未配置，启停返回 `42201`，不能把 GatewayManager 的单测当成生产已接线。
+- `server/app.ts:274-275` 的 real bootstrap 中 `workflows` 与 `agents` 均为空数组；`server/app.ts:323` 的 `createAgentRouter` 只注册 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:75-132`），不存在 `GET /api/v1/agents`、`POST /api/v1/agents` 等智能体 CRUD。
+- `server/services/runService.ts:37` 的 `TIMEOUT_CLASS` 固定为 `coding`；`RunTimeoutTracker` 已实际执行，但 goals/tasks 尚无 `timeout_class` 字段，不能按 chat/coding/long 动态选档。
+- `server/services/runService.ts:1374-1392` 的 `terminate()` 当前只取消排队或把数据库中的运行状态改为「已终止」，并作废挂起审批；运行中的适配器会话要等到事件循环下一条事件才在 `runService.ts:1131-1133` 调用 `session.stop('user', 5000)`。终止的 HTTP 入口是 `POST /api/v1/runs/:id/terminate`（`server/routes/m3Routes.ts:355`）；`PATCH /api/v1/runs/:id/state` 属于 **MVP 不做（暂停/恢复已暂缓，`docs/PRD.md:108`、`:323`、`:533`、`:548`）**，不是遗漏接口。
+
+| # | 项目 | 2026-12-12 结论 | 证据 / 仍缺什么 |
+| :---: | :--- | :--- | :--- |
+| 1 | 真实 Agent 适配器 | 部分实现 | Codex / Claude 适配器、协议解析、能力门禁与显式 `codex-cli` / `claude-code` 工厂已存在（`server/agents/adapterFactory.ts:30-61`）；real 默认 `none`，`auto` 仍是占位（`server/config.ts:108-112`）。仍缺真实 CLI 的完整产品旅程与原生续接实测，见 AC-29。 |
+| 2 | Worktree 生命周期 | 已实现 | `server/worktree/worktreeService.ts`、`server/routes/worktreeRoutes.ts`；创建/复用/脏工作区与未合并提交 `40920`/清理/启动恢复均有测试（`server/test/worktree.test.ts:237` 起）。 |
+| 3 | Windows 进程树终止 / Job Object | 已实现 | `server/process/processManager.ts` 经 `tools/procguard` 建立 Job；Codex / Claude 的 `stop()` 走协议中断与 procguard 强杀兜底（`server/agents/codex/codexAdapter.ts:1481`、`server/agents/claude/claudeAdapter.ts:745`）；`server/test/process.test.ts:214` 起覆盖强杀与 0 残留。 |
+| 4 | 运行超时执行 | 部分实现 | `server/process/timeouts.ts` 提供 chat/coding/long 阈值与暂停扣除；`runService.ts:1106-1116` 已接 `RunTimeoutTracker`。缺按任务档位选择，当前固定 coding。 |
+| 5 | 预算用量的网关侧采集 | 部分实现 | 运行事件侧入账与 `runs` 汇总已实现（`server/services/usageService.ts`、`server/test/rb2a-usage-cost-parity.test.ts:115`）；网关 token 采集与真实价格表仍未接。 |
+| 6 | 发送消息 / 运行指令拦截 | 已实现 | `POST /api/v1/conversations/:id/messages` 已实现发送消息、运行中 steer 与无能力时下一轮降级（`server/services/conversationService.ts:864-938`），并调用预算门禁 `assertNotPaused('发送消息')`；独立 `/runs/:id/steer` 不是当前契约。 |
+| 7 | Goal threadStatus 自动转换 | 已实现 | `server/services/goalProjector.ts:12-57` 根据运行/审批/任务状态投影 running / pending_approval / idle，并写状态事件。 |
+| 8 | Run 暂停 / 恢复 / 待人工干预 / steer | 部分实现 | 暂停/继续属 **MVP 不做（暂停/恢复已暂缓）**：PRD `:108`、`:323`（FR-RUN-08）、`:533`、`:548`（S-06）明确其不在 MVP，real 模式应隐藏，`PATCH /runs/:id/state` 不实现。运行中 steer 见第 6 条；中断运行续接已由 `POST /runs/:id/resume` 与 S-13 门禁实现（`server/test/be508b-resume.test.ts:973`）。用户终止使用 `POST /runs/:id/terminate`。 |
+| 9 | 真实 AI 拆分 / 派发 | 真实未实现 | `server/orchestrator/splitPlanner.ts` 仍是规则判定，`ruleSource: 'rule'`，`usageMultiplier: null`（`server/test/splitPlanner.test.ts:40`）；没有 AI 拆分器。 |
+| 10 | 独立 Change 表 / `change.goal_id` | 已实现 | `changes` 表、快照与 `change.updated` 已落库；合并成功后任务、worktree、changes 状态已更新（`server/services/changeService.ts`、`server/test/be501b-snapshot.test.ts`、`server/test/be502-merge.test.ts`）。 |
+| 11 | 真实模型网关 / 登录态 | 部分实现 | GatewayManager、Magpie 校验、厂商同步与路由单测存在；生产仍以 `gateway: null` 注册（`server/app.ts:348`）。缺真实 Magpie 资源、生产启停与登录态探测。 |
+| 12 | 执行者删除接口 | 已实现 | 软删除与真实前端入口已接线；`server/test/be509-executor-delete.test.ts:57`。 |
+| 13 | 模型来源连接测试 | 已实现 | `POST /model-providers/:id/test` 与前端调用已接线；`server/test/be404-gatewayRoutes.test.ts:428` 起覆盖。 |
+| 14 | 会话后端 | 部分实现 | 列表/搜索/置顶/归档、消息分页、发送与目标元数据更新已实现（`server/services/conversationService.ts`、`server/routes/conversationRoutes.ts`）；仍不生成助手回复，token 级流式事件尚未接。 |
+| 15 | 工作流 / 智能体 / 通知后端 | 部分实现 | 通知已落库并支持查询/read-all（`server/services/notificationService.ts`、`server/test/be507-inbox.test.ts:359`）；工作流没有 CRUD/查询路由，智能体只有 detect/capabilities，real bootstrap 仍返回空数组（`server/app.ts:274-275,323`）。 |
+| 16 | 目标上下文 / 子智能体 / 变更 / 回滚 | 部分实现 | `GET /goals/:id/context`、`/subagents`、`/search` 与 changes/revert 已实现；约定是只在 `succeeded` 运行结束自动快照，仍是与「所有运行结束都快照」有待产品确认的差异。 |
+| 17 | 运行日志 / 暂停恢复接口 | 部分实现 | `GET /runs`、`/:id/steps`、`/:id/logs`、`/:id/events/:seq`、`POST /:id/resume` 已实现；暂停/状态控制属 MVP 不做。终止端点为 `POST /runs/:id/terminate`。 |
+| 18 | 预授权规则与低危自动放行 | 真实未实现 | 只有审批单与类型枚举；规则仍是前端本地设置。 |
+| 19 | SSE 客户端重连策略 | 已实现 | `src/services/sseClient.ts` 采用 1→2→5→10→30 秒退避、自动携带 Last-Event-ID，40903 时刷新快照；`src/services/sseClient.test.ts:46` 起覆盖。 |
+| 20 | 模型来源 / 执行者分页过滤 | 真实未实现 | `GET /model-providers` 仍忽略 `kind/enabled/page/pageSize`；`GET /executors` 仍一次性返回全部（`server/routes/m3Routes.ts:135-186`）。 |
+| 21 | 前端 SSE 类型 | 真实未实现 | `src/services/sseClient.ts:4-24` 的 `STREAM_EVENT_TYPES` 仍无 `change.updated`；后端会发该事件，但前端尚未消费。 |
 
 ---
 
@@ -538,17 +549,17 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | 决策 | 状态 | 说明 |
 | :--- | :--- | :--- |
 | OQ-01 存储与数据目录 | 符合 | 单文件 SQLite、`%LOCALAPPDATA%\NexusAgent`、`NEXUS_DATA_DIR` 覆盖；启动日志与 health 可观测驱动。 |
-| OQ-02 Worktree | 阶段性未实现 | 粒度和清理策略未落地；只有设置项与并发上限，符合“本阶段只留接口位置”的豁免，但不能当成已实现。 |
-| OQ-03 超时/进程树 | 阶段性未实现 | 超时配置有默认值但未执行；Job Object/taskkill 未实现；运行队列超时已接线。 |
-| OQ-04 预算 | 部分符合 | 80%/100%/null/本机时区、后端拦截、real 前端读取/保存已实现；实际 token 计量、项目级预算、发送消息/运行指令拦截未实现。 |
+| OQ-02 Worktree | 符合 | 每任务 worktree、创建/复用、脏改动与未合并提交保护、保留天数、自动/手动清理和启动恢复均已实现；真实产品旅程仍待 AC-06/AC-25 的 UI 级验收。 |
+| OQ-03 超时/进程树 | 部分符合 | procguard Job 树、优雅停止后强杀和运行超时跟踪器已实现；`timeout_class` 动态选档未实现，当前固定 coding。 |
+| OQ-04 预算 | 部分符合 | 80%/100%/null/本机时区、后端拦截、real 前端读取/保存、运行中发送消息的 `assertNotPaused('发送消息')` 已实现；网关侧 token 采集、真实价格表、项目级预算未实现。 |
 | OQ-05 审批策略 | 部分符合 | 高危审批类型、USER-only、自审批禁止已实现；预授权规则、低危自动放行未实现。 |
 | OQ-06 存证 | 符合 | 永久保留、服务端 SHA-256、`verifiedBy/verifiedAt/note`、二次确认、禁止物理删除；删除项目只归档（当前没有删除项目接口）。 |
-| OQ-07 事件日志 | 部分符合 | 5 分钟/2048 条内存 + 磁盘 7 天 + 40903 + 启动/每小时清理已实现；客户端重连退避未定。 |
-| OQ-08 多项目并发 | 部分符合 | 全局上限 4 + 排队 + 优先级 + 取消 + 槽位/队列超时；真实 worktree/进程级并发未实现。 |
+| OQ-07 事件日志 | 符合 | 5 分钟/2048 条内存 + 磁盘 7 天 + 40903 + 启动/每小时清理已实现；客户端 1→2→5→10→30 秒退避、Last-Event-ID 续传和 40903 快照刷新已实现。 |
+| OQ-08 多项目并发 | 部分符合 | 全局上限 4 + 排队 + 优先级 + 取消 + 槽位/队列超时已实现，真实运行共用同一槽位；尚未按 worktree/进程单独计量资源配额。 |
 | OQ-09 Magpie | 部分符合 | 资源已固定到 `resources/magpie/0.1.4651/` 并实现 SHA256 校验（BE-401），但校验尚未接入启动流程；无版本矩阵、无升级流程，网关子进程仍未接入。 |
-| OQ-10 本地鉴权 | 已接受折中 | 回环 + token + 同源校验；token 同时写入 HTML meta 供前端 header 使用（`server/app.ts:168-185`、`src/services/realDataApi.ts:24-27`），HttpOnly cookie 仍保留；未绑定 OS 用户。2026-11-25 已在 OQ-10 记录“已接受折中”。 |
-| OQ-11 Agent 范围 | 部分符合 | 首批目标仍是 Codex CLI + Claude Code；当前只有适配器接口和 Fake，真实两者未接入。 |
-| OQ-12 Mock 替换节奏 | 部分符合 | real 已接项目/目标/任务/审批/存证/预算/模型来源/执行者/运行页；编排、智能体、通知前端、会话消息仍未接。 |
+| OQ-10 本地鉴权 | 已接受折中 | 回环 + token + 同源校验；token 同时写入 HTML meta 供前端 header 使用（`server/app.ts:376-377`、`src/services/realDataApi.ts:24-27`），HttpOnly cookie 仍保留；未绑定 OS 用户。2026-11-25 已在 OQ-10 记录“已接受折中”。 |
+| OQ-11 Agent 范围 | 部分符合 | 首批 Codex CLI / Claude Code 适配器、协议、能力门禁和 procguard 已实现；real 默认仍为 `none`，`auto` 未实现，真实 CLI 的原生续接与完整旅程仍待资源验收。 |
+| OQ-12 Mock 替换节奏 | 部分符合 | real 已接项目/目标/任务/审批/存证/预算/模型来源/执行者/运行页/通知/会话消息/引导完成状态；工作流、智能体 CRUD、引导页登录态检测与部分右侧面板仍为本地数据或未接线。 |
 | OQ-13 Goal 建模 | 部分符合 | `goals` 主键为 `conv-*`，tasks/runs/evidence/artifacts/changes 均有 `goal_id`；合并状态更新已由 BE-502 补齐。 |
 | OQ-14 驳回语义 | 符合 | `已驳回`、重新提交、revision+1、历史快照、`已拒绝` 终态均已实现并有测试。 |
 
@@ -558,10 +569,10 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 
 | 问题 | 处理 |
 | :--- | :--- |
-| real `sendMessage` 在非 42201 失败时仍可能生成本地伪造助手回复 | 已修：real 模式任何非 200/网络失败都只显示“未生成回复”系统提示；demo 保持原 fallback。`src/context/PlatformContext.tsx:1169-1260` |
-| e2e 预算步骤原先通过 API 设置，未验证设置页 UI | 已改：e2e 点击顶栏预算 → 设置页输入/保存 → 返回应用断言顶栏；再清空并断言“未设置预算”。`e2e/smoke.spec.ts:28-47` |
+| real `sendMessage` 在非 42201 失败时仍可能生成本地伪造助手回复 | 已修：real 只调用会话消息接口，失败仅提示“消息追加未成功”，不再生成本地伪造助手回复；demo 保持原“对话后端未接入”提示。`src/stores/goalsStore.ts:333-348,370-445` |
+| e2e 预算步骤原先通过 API 设置，未验证设置页 UI | 已改：e2e 点击顶栏预算 → 设置页输入/保存 → 返回应用断言顶栏；再清空并断言“未设置预算”。`e2e/smoke.spec.ts:43-70` |
 | real 模型来源订阅 `models` 仍来自静态目录 | 未改行为：前端明确标注“未验证模型名”；是否在 API 层置空需产品确认。已列入第九节第 11 项。 |
-| 执行者删除无后端接口 | 未改行为：real 前端删除按钮禁用并提示；已列入第九节第 12 项。 |
+| 执行者删除无后端接口 | 已实现：`DELETE /api/v1/executors/:id` 软删除与前端入口已接线（第九节第 12 项）；本节保留为历史问题记录。 |
 | `GET /model-providers` / `GET /executors` 忽略分页过滤 | 未改行为：当前返回全量；已列入第九节第 20 项。 |
 | `BACKEND_API_CONTRACT.md` 多处仍把已实现接口标为“待实现/只回显” | 已修：同步目标域、任务、审批、存证、执行者、SSE、健康接口与 §17 状态。 |
 | `docs/DOMAIN_MODEL.md` §2.12/2.13/§7 仍写 demo 固定值与“待定” | 已修：补 real 可空字段、未验证语义、预算来源与 OQ-04 决策。 |
@@ -614,7 +625,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | 合入方式 | `merge/be-333-fe-09-fe-10` 以 `--ff-only` 合入 main，HEAD `2891264`；三个源分支 `feat/be-dispatch-branch-queue-sse` @ `7cead70`、`feat/fe-09-workflow-preview` @ `5a1b4ce`、`feat/fe-10-real-hide` @ `8d598de`；BE-333b 随后以 `merge/be-333b` 快进合入 main `1cdbef1`；BE-310c（分支 `feat/be-310b-job-members`，历史上误称 310b）随后以 `merge/be-310b` 合入 main `4ab766c`；VR-212 脚本随后以 `merge/vr212-product-procguard` 合入 main `7d725b7`；S1 随后以 `merge/s1-codex-gate` 合入 main `1d95fc1`；S1-tail 随后以 `merge/s1-tail` 合入 main `37e2ccb`（源 `feat/s1-tail` @ `9efcfce`） |
 | BE-333a | ✅ 已完成（`7cead70`）：`DispatchResult` / `DispatchRunItem.branch`（string \| null）；`run.queued` / `run.updated` payload 带 `queuePosition`；`run.started` payload 带 `branch`；SlotService 五种队列变化（入队、放行、cancel、promote、超时移除）都有回调。333b ✅ 已完成（`1cdbef1`）：按 OQ-07 维持「事件只通知、不带业务数据」，`RunDto` 增加 queuePosition/branch 计算字段，bootstrap 返回活跃 runs，requeue 补发 `run.queued`，前端 `STREAM_EVENT_TYPES` 加 `run.updated` |
 | FE-09 | ✅ 已完成（`a6facf1`、`5a1b4ce`）：real 模式预览横幅、禁用单步调试与试运行入口、去除“仿真”文案、编排页 AC-27；`?dev=1` 例外：real + `?dev=1` 下运行入口仍可用 |
-| FE-10 | 10a 已完成（`8d598de`）：real 模式隐藏 Gemini 兜底、侧边聊天、仿真入口、暂停/继续、设置里无关分区，资料页演示统计、存证「演示」角标、开发者开关不再显示，短文案替换完成；走查 H4：基线 5 处（AuthModal:904、SpaceAndCodexModals:515、AgentsModule:1623/1714、SettingsModule:2299），4 处已改成短说法，SettingsModule:2303 保留；派发卡（RouterDispatchCard）当前没有这句完整口径，随 FE-03 S-10 摘要行处理。10b 已交付并合入（2026-12-10，子单 a1、a2a–a2e、a3、a4、b；集成合并提交 `5273016`）：real 下删除 / 批量清理入口隐藏，不物理删除（AC-19）；撤销 / 停止隐藏；检查更新、检测登录态、2FA、API key 复制改为禁用或「未接入」，由 e2e 矩阵 `e2e/real-mode-interactions.spec.ts` 覆盖。无 content 时下载按钮禁用：real 不可达，仅源码守卫（`POST /api/v1/evidence` 的 content 必填）。e2e 现有 3 个 webServer（4317 real / 4318 demo / 4319 real-interactions；端口可用 `E2E_INTERACT_PORT` 覆盖），CI 需要放行这 3 个端口。后续项：需后端接口的撤销、停止、刷新、清空记忆、2FA、检查更新、登录态检测、API key |
+| FE-10 | 10a 已完成（`8d598de`）：real 模式隐藏 Gemini 兜底、侧边聊天、仿真入口、暂停/继续、设置里无关分区，资料页演示统计、存证「演示」角标、开发者开关不再显示，短文案替换完成；走查 H4：基线 5 处（AuthModal:904、SpaceAndCodexModals:515、AgentsModule:1623/1714、SettingsModule:2299），4 处已改成短说法，SettingsModule:2303 保留；派发卡（RouterDispatchCard）当前没有这句完整口径，随 FE-03 S-10 摘要行处理。10b 已交付并合入（2026-12-10，子单 a1、a2a–a2e、a3、a4、b；集成合并提交 `5273016`）：real 下删除 / 批量清理入口隐藏，不物理删除（AC-19）；撤销 / 停止隐藏；检查更新、检测登录态、2FA、API key 复制改为禁用或「未接入」，由 e2e 矩阵 `e2e/real-mode-interactions.spec.ts` 覆盖。无 content 时下载按钮禁用：real 不可达，仅源码守卫（`POST /api/v1/evidence` 的 content 必填）。e2e 现有 3 个 webServer（4317 real / 4318 demo / 4319 real-interactions；端口可用 `E2E_INTERACT_PORT` 覆盖），CI 需要放行这 3 个端口。后续项：需后端接口的撤销、停止、刷新、清空记忆、2FA、检查更新、登录态检测、API key。按 `rc-mainline@3f99517` 复核：real 模式仍渲染禁用的「暂停 · 未接入 / 继续 · 未接入」按钮（`src/components/modules/RunsPanelViews.tsx:186-205,807-823`），10a 的“real 已隐藏暂停/继续”结论与基线不符；该缺口由 RC1-A 处理，本单不记其交付结果。 |
 | S1 | 部分解除（`1d95fc1`）：Codex `processTreeKill = verified`，只读 + 命令任务放开；可写 / 需审批仍返回 `42230`（缺 `worktreeCompatible`，待 VR-210 托管 unelevated 验证）；预算文件改到 `%LOCALAPPDATA%` 且缺失时 fail-closed；脚本输出改为独立证据文件 |
 | S1-tail | ✅ 已完成（`37e2ccb`，源 `9efcfce`）：预算文件只认 `%LOCALAPPDATA%`，未设置或为相对路径时直接 fail-closed（不再回退 `%TEMP%`），vr211/vr212 托管目录同步；损坏文件与带 BOM 文件处理，`server/test/p2bBudget.test.ts` T1–T7；`capabilities.json` 的 `generatedAt` 对齐 `f69ccec`（`2026-12-09T20:25:31+08:00`）；`errors.ts` 注释按现场更正；P2 `assertAllDead` 改为有界轮询并输出 `[CIM-DIAG]` 诊断 |
 | 验证 | `npm ci`、`npm run lint`、`npm test` 通过（507 tests / 500 pass / 0 fail / 7 skipped，默认驱动与 node:sqlite 两种驱动结果相同）；build、e2e（16 tests / 13 passed / 3 skipped）、procguard（17 tests / 0 failed）、doctor、dev:fake（首页、`/api/health`、`/api/v1/bootstrap` 均 200，`runs` 为数组）均已复验 |
@@ -639,15 +650,15 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - 重新批预算的办法：产品负责人在 `%LOCALAPPDATA%\nexus-p2b\call-budget.json` 手工写入新的 limit，必须使用无 BOM 的 UTF-8；带 BOM 会让 `JSON.parse` 失败。S1-tail 合入后 `%LOCALAPPDATA%\nexus-p2b\call-budget.json` 不存在，预算视为耗尽（预期行为）；代码不再读取 `%TEMP%\nexus-p2b\call-budget.json`，该文件暂时保留，由用户自行处理。
 - vr210、vr211 脚本也读新的预算路径，同样按 8/8 被拦（预期行为）。
 - ~~`server/process/errors.ts` 的 `processTreeKill=unverified` 字面量命名容易误导；预算 fail-closed 没有单测；`capabilities.json` 的 `generatedAt` 没更新。~~ 已在 S1-tail（`37e2ccb`）处理：`errors.ts` 注释按现场更正（能力门禁走 `CodexCapabilityGateError` / `42230`，不走 `ProcessTreeUnverifiedError`）；fail-closed 单测见 T1–T7；`generatedAt` 已更新。
-- `GET /api/v1/agents` 在 real 模式未实现（`40400`），能力查询走 `/api/v1/agents/:id/capabilities`。
+- `GET /api/v1/agents` 在 real 模式仍不存在，会落到统一 `40400`；现有路由只有 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:75-132`），没有智能体 CRUD。
 - ~~P2 在 `merge-s1` 默认驱动第一轮失败，失败点在强杀之后的 `assertAllDead`（PID 31720 被 CIM 查到，`isPidAlive` 判为已退出），和前两次强杀前的夹具抖动不是同一种失败；整轮重跑通过；建议补充残留进程的身份诊断信息，以便区分 PID 复用和真实残留。~~ 已在 S1-tail（`37e2ccb`）改为有界轮询（3s、每 200ms）并输出 `[CIM-DIAG]` 身份诊断，最终断言仍为 0 残留；合并验证 3 轮未复现。BE-P2ID（`e6555d1`）已经按 pid + createdAt 做身份判定，不再只打印诊断。
 - `ProcessTreeUnverifiedError` 类名不准确：21 处 `throw` 全部来自 procguard、Job 与启动失败，没有一处是能力门禁；以后单独改名。
 - `p2b-vr211-gateway.mjs` 第 330、909 行 `path.resolve(process.env.LOCALAPPDATA || '')`：`LOCALAPPDATA` 未设置时会解析成 cwd，ACL 快照会对错目录；连同 `p2b-lib.mjs:570` 的 Magpie 路径、`scripts/p2/gateway-verify.mjs:24`，合成一张单子统一处理。
 - ~~`assertAllDead` 超时后最后一轮诊断会重复打印一遍（外观问题）。~~ BE-P2ID（`e6555d1`）已处理。
 - `LOCALAPPDATA` 为相对路径时，报错文案也写「未设置」（文案不准确，行为正确）。
 - 生产侧 15 处只用 PID 号判断进程身份，待后端单处理。
-- AC-27 下 `?dev=1` 是否算 real，口径待产品负责人确认。
-- `settingsStore.ts:110` 用子串匹配 `dev=1`。
+- AC-27 只认默认 real（不带 `?dev=1`）；`?dev=1` 是开发者模式，依据 `docs/PRD.md:271`、`:525`。
+- ~~`settingsStore.ts:110` 用子串匹配 `dev=1`~~ 已确认基线用 `URLSearchParams` 精确匹配 `dev === '1'`（`settingsStore.ts:183-186`），该遗留项失效。
 - `e2e/` 下 16 处 `.first()` 待清理。
 - `%TEMP%` 下 `nexus-e2e-*` 目录和 `H:/NexusAgent-wt` 根目录 17 个 11 月旧日志的清理策略待定。
 - BE-P2ID 的 reused 分支在真实运行中还没有触发过，只由纯函数单测覆盖。
@@ -684,8 +695,8 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | BE-507 | 507a 已合入：Inbox 聚合/排序/等待时长、`inbox.updated` 防抖、通知落库/查询/read-all、S-02 分类解除、S-13 条件筛选与 `42230` 门禁、`POST /tasks/:id/unblock`；507b 待办：S-13 的真实续接执行归 BE-508b（M1-4 `b3efcc3` 已完成 508b；508c 待真实 CLI 原生续接实测） |
 | BE-403 | 403a 已合入：厂商新建/修改/删除事务提交后同步 Magpie，密钥随 `provider_secrets` 更新，网关失败记录待同步并可重试，AC-23 脱敏覆盖接口/日志/SSE/数据库/待同步快照；403b 待办：生产动态网关地址与 Admin Key 注册，依赖 BE-402b |
 | BE-404 | 404a 已合入：`GET /gateway`、`POST /gateway/start|stop`、`POST /model-providers/:id/test` 路由与契约测试；404b 待办：生产启停依赖 BE-402b，当前 `server/app.ts` 以 `gateway: null` 注册 |
-| FE-04 | 04a 已合入：real 运行列表/详情/分页、步骤时间线与原始事件、只读日志、用量来源、终止、排队位/取消/提到队首、steer 能力查询与门禁展示；04b 待办：real 下 steer、暂停/继续、发起新运行、保存为存证仍禁用或提示未接入 |
-| FE-01 | 01a 已合入：项目列表/打开/刷新/归档、最近项目按 `last_opened_at`、app-state 引导、预算胶囊三态与明细、S-07 预算预填、断线提示；01b 待办：real 下登录态检测仍禁用并标注「未接入」 |
+| FE-04 | 04a 已合入：real 运行列表/详情/分页、步骤时间线与原始事件、只读日志、用量来源、终止、排队位/取消/提到队首、steer 能力查询与门禁展示；04b 待办：real 下 steer、暂停/继续、发起新运行仍禁用或提示未接入。按 `rc-mainline@3f99517` 复核：步骤保存为存证已在 real 接线（`src/stores/runsStore.ts:583-620`、`POST /runs/:id/save-evidence`）；暂停/继续按 PRD 属 MVP 不做。 |
+| FE-01 | 01a 已合入：项目列表/打开/刷新/归档、最近项目按 `last_opened_at`、app-state 引导、预算胶囊三态与明细、S-07 预算预填、断线提示；01b 当时待办：real 下登录态检测仍禁用并标注「未接入」。后续 FE-08a 已把设置页检测接到 `GET /agents/detect`；首次启动引导页按钮仍禁用，见第九节第 15 条与 QA 矩阵 AC-01/02。 |
 | 验证 | `NEXUS_SQLITE_DRIVER=node:sqlite npm test`：612 tests / 605 pass / 0 fail / 7 skipped；`npm run build:procguard` EXIT 0；文档改动只检查 `git diff --check`、UTF-8 无 BOM 与原换行 |
 
 **遗留（非阻断）**
