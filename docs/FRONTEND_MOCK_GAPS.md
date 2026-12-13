@@ -97,7 +97,7 @@
 | 核验锁定 | ~~本地 `verifyEvidence` 改状态/链~~ real 调核验接口，服务端校验确认/备注/版本并落库；demo 仍本地 | `src/stores/evidenceStore.ts:323-358`；`server/services/evidenceService.ts` | `PATCH /api/v1/evidence/:fileId/verify` | real 已接入；二次确认由前端发起 |
 | 补登存证 | 补登按钮把状态改为「待归档」；运行步骤另走真实 `save-evidence` 保存正文 | `FilesModule`；`runsStore.saveRunStepAsEvidence` | `PATCH /evidence/:fileId/verify`、`POST /runs/:id/save-evidence` | 部分实现；没有“为已有存证补正文”的专用接口 |
 | 删除存证 | real 不提供物理删除，只能归档；demo 仍可本地删除 | `deleteEvidenceFile`；`evidenceApi.archiveEvidence` | `POST /api/v1/evidence/:id/archive` | 按 PRD 保留不可物理删除；demo 删除不适用于 real |
-| 新增存证 | UI「新增存证」仍本地生成 `ev-${Date.now()}` 与固定 hash；真实入口是运行步骤保存为存证 | `addEvidenceFile`；`saveRunStepAsEvidence` | `POST /api/v1/evidence`、`POST /api/v1/runs/:id/save-evidence` | **生产缺陷/待修**：real 下未禁用本地新增按钮，可能插入假存证；接口本身已存在 |
+| 登记存证 | UI「登记存证」仍本地生成 `ev-${Date.now()}` 与固定 hash；真实入口是运行步骤保存为存证 | `FilesModule.tsx:409-414,523-530`；`addEvidenceFile`（`src/stores/evidenceStore.ts:470-489`）；`saveRunStepAsEvidence` | `POST /api/v1/evidence`、`POST /api/v1/runs/:id/save-evidence` | **生产缺陷/待修**：real 下未禁用本地登记按钮，可能插入假存证；接口本身已存在 |
 | SHA-256 | ~~演示 64 位十六进制~~ real 由服务端计算并校验；demo 仍用固定值 | `server/services/evidenceService.ts`；`server/test/m3Api.test.ts:226` | `EvidenceFile.hash` | real 已接入 |
 | 截屏预览 | `previewContent` 为路径或 `SCREENSHOT_PREVIEW` 占位 | `getEvidenceScreenshotUrl` | `EvidenceFile.previewContent` | 占位返回 null |
 | 证据链总览 | ~~本地合并所有 chain~~ real 读取目标证据链；demo 仍本地聚合 | `EvidencePanelViews.tsx:1937-1983`；`src/stores/evidenceStore.ts:269-294` | `GET /api/v1/goals/:id/evidence-chain` | real 已接入 |
@@ -111,8 +111,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 运行列表 | ~~3 个演示运行~~ real 分页读取运行列表；demo 仍用 `INITIAL_RUNS` | `src/stores/runsStore.ts:161-208` | `GET /api/v1/runs` | real 已接入 |
 | 运行详情 | ~~`steps` 演示日志~~ real 读取运行详情、步骤游标和单事件；demo 仍用种子数据 | `src/stores/runsStore.ts:209-344` | `GET /api/v1/runs/:id`、`/steps`、`/events/:seq` | real 已接入 |
-| 暂停/继续 | demo 仍本地改状态；real 后端没有暂停/恢复接口 | `togglePauseRun` | `PATCH /runs/:id/state` | **MVP 不做（暂停/恢复已暂缓）**；依据 PRD FR-RUN-08、S-06，real 模式应隐藏控件 |
-| 终止 | ~~本地改 `已终止`、running 步骤转 failed~~ real 调终止接口并刷新运行；demo 仍本地改 | `src/stores/runsStore.ts:490-528` | `POST /api/v1/runs/:id/terminate` | real 已接入；当前基线先改库并作废审批，适配器会话在事件循环到达下一事件时才 stop，运行中会话的提前停止仍是缺口 |
+| 暂停/继续 | demo 仍本地改状态；real 后端没有暂停/恢复接口，页面仍渲染禁用按钮 | `togglePauseRun`；`src/components/modules/RunsPanelViews.tsx:186-205,807-823` | `PATCH /runs/:id/state` | **MVP 不做（暂停/恢复已暂缓）**；依据 PRD FR-RUN-08、S-06，real 模式应隐藏控件。按 `rc-mainline@3f99517` 复核：real 仍显示「暂停 · 未接入 / 继续 · 未接入」，隐藏由 RC1-A 处理，本单不记其结果 |
+| 终止 | ~~本地改 `已终止`、running 步骤转 failed~~ real 调终止接口并刷新运行；demo 仍本地改 | `src/stores/runsStore.ts:490-528`；`server/services/runService.ts:1374-1392,1131-1133`；`server/routes/m3Routes.ts:355` | `POST /api/v1/runs/:id/terminate` | real 已接入；当前基线先改库并作废审批，适配器会话在事件循环到达下一事件时才 stop，运行中会话的提前停止仍是缺口 |
 | 下发指令 | 运行页 real 仍禁用并提示未接入；后端会话消息接口已支持运行中 steer 或无能力时下一轮降级 | `sendRunInstruction`；`conversationService` | `POST /api/v1/conversations/:id/messages` | 部分实现；运行页尚未调用，独立 `/runs/:id/steer` 不存在 |
 | 保存步骤为存证 | ~~本地新增存证~~ real 调 `save-evidence`，服务端计算哈希并幂等重放；demo 仍本地 | `src/stores/runsStore.ts:583-620` | `POST /api/v1/runs/:id/save-evidence` | real 已接入 |
 | 沙箱终端 | ~~只读演示文本~~ real 读取只读日志并按游标续拉；demo 仍回放演示文本 | `src/stores/runsStore.ts:345-390`；`RunsModule.tsx:1457-1493` | `GET /api/v1/runs/:id/logs` | real 日志已接入；未连接交互式 PTY |
@@ -297,7 +297,7 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| Agent 登录态检测 | demo 为演示检测；real 按钮禁用并标「检测本机登录态（未接入）」，设置页已有 `GET /agents/detect` 可用 | `FirstLaunchOnboarding.tsx:237-252`；`settingsStore.ts:425-536` | `GET /api/v1/agents/detect` | 引导页尚未接线；后端检测与设置页已实现 |
+| Agent 登录态检测 | demo 为演示检测；real 按钮禁用并标「检测本机登录态（未接入）」，设置页已有 `GET /agents/detect` 可用 | `src/components/onboarding/FirstLaunchOnboarding.tsx:237-252`；`settingsStore.ts:425-536` | `GET /api/v1/agents/detect` | 引导页尚未接线；后端检测与设置页已实现 |
 | 模型来源列表 | real 从 `GET /model-providers` 供数；demo 用 `createInitialModelProviders` | `FirstLaunchOnboarding.tsx:34-76`；`settingsStore.ts:648` | `GET /api/v1/model-providers` | real 已接入；模型名仍标「未验证模型名」 |
 | 引导完成 | real 写后端 `app_state:onboarding`，localStorage 仅作 demo 与首屏占位 | `FirstLaunchOnboarding.tsx:87-144`；`PlatformContext.tsx:53-75` | `GET/PUT /api/v1/app-state/onboarding` | 完成/跳过已接；逐步即时续接未实现 |
 
