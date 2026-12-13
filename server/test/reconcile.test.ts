@@ -1159,6 +1159,7 @@ test('R4 pid 记录与 runs.pid 写库集成：reconcile 结束真实进程树 0
       parsed.commandHash = '0'.repeat(64);
       fs.writeFileSync(mismatchFile, `${JSON.stringify(parsed, null, 2)}\n`);
 
+      const reconcileStartedAt = Date.now();
       const report = await reconcile({
         db: rig.db,
         config: rig.config,
@@ -1166,7 +1167,21 @@ test('R4 pid 记录与 runs.pid 写库集成：reconcile 结束真实进程树 0
         runs: rig.runs,
         worktrees: rig.worktrees,
       });
-      assert.equal(report.hasFailure, false);
+      const reconcileMs = Date.now() - reconcileStartedAt;
+      const stepStatuses = {
+        process: report.steps.process.status,
+        runs: report.steps.runs.status,
+        queue: report.steps.queue.status,
+        worktree: report.steps.worktree.status,
+        outbox: report.steps.outbox.status,
+        gateway: report.steps.gateway.status,
+      };
+      console.log(`[R4 diag] reconcile ms=${reconcileMs} steps=${JSON.stringify(stepStatuses)}`);
+      assert.equal(
+        report.hasFailure,
+        false,
+        `R4 reconcile hasFailure; steps=${JSON.stringify(report.steps)}`
+      );
       assert.equal(report.steps.process.status, 'ok');
       assert.equal(report.steps.process.data?.killed, 1);
       assert.equal(report.steps.process.data?.cleaned, 1);
