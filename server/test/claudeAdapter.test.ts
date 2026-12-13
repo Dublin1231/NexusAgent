@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import {
   ClaudeCodeAdapter,
@@ -16,7 +18,7 @@ import {
 import { RunEventValidator } from '../agents/runEventValidator';
 import { AdapterRegistry } from '../agents/registry';
 import { AgentAdapterError, type AgentEvent, type PermissionRequest } from '../agents/types';
-import { isPidAlive } from '../process/windowsProcess';
+import { isPidAlive, type ProcessSnapshot } from '../process/windowsProcess';
 import { removeTempDirWithRetry } from './helpers';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -25,6 +27,16 @@ const PROC_GUARD = path.join(ROOT, 'tools', 'procguard', 'bin', 'nexus-procguard
 const FIXTURES_DIR = path.resolve(TEST_DIR, '..', 'agents', 'claude', 'fixtures');
 const IS_WINDOWS = process.platform === 'win32';
 const FIXED_CLOCK = () => '2026-11-28T00:00:00.000Z';
+
+function claudeSnapshot(pid: number, createdAt: string): ProcessSnapshot {
+  return {
+    pid,
+    ppid: 0,
+    name: `fake-${pid}.exe`,
+    commandLine: `fake-${pid}.exe`,
+    createdAt,
+  };
+}
 
 async function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-claude-adapter-test-'));
@@ -724,6 +736,125 @@ test('R5/R4 interrupt() 归类为用户终止（CLI + SDK）与 stop() procguard
       assert.equal(isPidAlive(killSession.pid), false);
     }
     validateEvents(killEvents);
+  });
+});
+
+test('BE-PID-PROD Claude SDK: PID reuse is not killed and not reported as leaked', async () => {
+  await withTempDir(async (dir) => {
+    const guardPath = path.join(dir, 'nexus-procguard.exe');
+    fs.writeFileSync(guardPath, 'MZ');
+
+    const guardPid = 70001;
+    const rootPid = 70002;
+    const originalCreatedAt = '2026-12-12T03:00:00.000Z';
+    const reusedCreatedAt = '2026-12-12T04:00:00.000Z';
+    let recycled = false;
+    let alive = true;
+    let captureCalls = 0;
+    const killedPids: number[] = [];
+
+    const emitter = new EventEmitter();
+    const child = Object.assign(emitter, {
+      pid: guardPid,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signalCode: null as NodeJS.Signals | null,
+      exitCode: null as number | null,
+      killed: false,
+      kill: () => {
+        child.exitCode = 1;
+        emitter.emit('close', 1, null);
+        return true;
+      },
+    });
+
+    const sdkQueryFn: ClaudeSdkQueryFn = ({ options }) => {
+      options.spawnClaudeCodeProcess({
+        command: 'claude',
+        args: [],
+        cwd: dir,
+        env: {},
+        signal: new AbortController().signal,
+      });
+      return {
+        async interrupt() {
+          return {};
+        },
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'system', subtype: 'init', session_id: 'sdk-pid-reuse' };
+          await new Promise<void>(() => {});
+        },
+      };
+    };
+
+    const adapter = new ClaudeCodeAdapter({
+      dataDir: path.join(dir, 'data'),
+      procguardPath: guardPath,
+      executablePath: process.execPath,
+      platform: 'win32',
+      sdkQueryFn,
+      isPidAliveFn: () => alive,
+      listProcessSnapshotsFn: () => {
+        captureCalls += 1;
+        return alive
+          ? [
+              claudeSnapshot(guardPid, recycled ? reusedCreatedAt : originalCreatedAt),
+              claudeSnapshot(rootPid, recycled ? reusedCreatedAt : originalCreatedAt),
+            ]
+          : [];
+      },
+      spawnFn: ((_command: string, args: readonly string[]) => {
+        const jobInfoIndex = args.indexOf('--job-info-file');
+        assert.ok(jobInfoIndex >= 0, 'SDK 子进程应传 --job-info-file');
+        const jobInfoPath = args[jobInfoIndex + 1];
+        fs.writeFileSync(
+          jobInfoPath,
+          JSON.stringify({
+            rootPid,
+            parentPid: process.pid,
+            hasKillOnJobClose: true,
+            hasBreakawayOk: false,
+            hasSilentBreakawayOk: false,
+            rootInJob: true,
+          })
+        );
+        return child;
+      }) as any,
+      terminateProcessFn: (pid) => {
+        alive = false;
+        killedPids.push(pid);
+        child.kill();
+      },
+    });
+
+    const session = await adapter.createSession({
+      task: {
+        taskId: 't-sdk-pid-reuse',
+        goalId: 'g-1',
+        prompt: 'busy',
+        workdir: dir,
+        permission: '只读',
+      },
+      env: {},
+      hooks: { onPermissionRequest: async () => ({ behavior: 'allow' }) },
+    });
+
+    const deadline = Date.now() + 2_000;
+    while (captureCalls < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(captureCalls >= 2, '应捕获 guard 与 root 的 createdAt');
+
+    recycled = true;
+    const stopped = await session.stop('timeout', 10);
+    assert.deepEqual(stopped, { leaked: [] });
+    assert.deepEqual(killedPids, [], 'PID 已被复用时不得终止新进程');
+
+    child.stdin.end();
+    child.stdout.end();
+    child.stderr.end();
+    child.emit('close', 1, null);
   });
 });
 

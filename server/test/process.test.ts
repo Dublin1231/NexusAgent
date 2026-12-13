@@ -591,6 +591,57 @@ test('P8 Reconcile：pid + 哈希匹配结束整棵树；哈希不匹配只清�
   });
 });
 
+test('P8b Reconcile：同 pid 不同 createdAt 判为 PID 复用，只清文件不误杀', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（需 Windows 本机）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const manager = new ProcessManager({ dataDir: dir, procguardPath: PROC_GUARD });
+    const pidLog = path.join(dir, 'pids-reused.log');
+    const agent = await spawnTracked(manager, {
+      runId: 'run_p8_reused',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--pid-log', pidLog, '--hold'],
+      cwd: ROOT,
+    });
+    await waitFor(() => readLoggedPids(pidLog).includes(agent.pid), 10_000, 'root pid 写入');
+
+    const recordFile = pidFilePath(dir, 'run_p8_reused');
+    const record = JSON.parse(fs.readFileSync(recordFile, 'utf8')) as {
+      startedAt: string;
+      guardCreatedAt: string | null;
+      commandHash: string;
+    };
+    const actualIdentity = readIdentities([agent.pid])[0];
+    assert.equal(record.startedAt, actualIdentity.createdAt, '生产记录应保存 root 的 createdAt');
+    assert.equal(typeof record.guardCreatedAt, 'string', '生产记录应保存 guard 的 createdAt');
+    record.startedAt = '1999-01-01T00:00:00.000Z';
+    fs.writeFileSync(recordFile, `${JSON.stringify(record, null, 2)}\n`);
+
+    const results = await reconcilePidRecords({
+      dataDir: dir,
+      confirmMs: 500,
+      terminateProcessFn: () => {
+        assert.fail('PID 复用时不得终止新进程');
+      },
+    });
+    assert.deepEqual(results, [
+      {
+        runId: 'run_p8_reused',
+        pid: agent.pid,
+        action: 'cleaned',
+        reason: '进程身份已不存在或 PID 已复用',
+      },
+    ]);
+    assert.equal(fs.existsSync(recordFile), false);
+    assert.ok(isPidAlive(agent.pid), '真实 root 仍应存活');
+
+    await agent.forceKill();
+    await agent.exited;
+  });
+});
+
 test('P9 POSIX 进程组终止（Windows 上跳过：无 POSIX 进程组）', { skip: IS_WINDOWS }, async () => {
   await withTempDir(async (dir) => {
     const manager = new ProcessManager({ dataDir: dir, platform: 'linux' });

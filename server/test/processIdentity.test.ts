@@ -6,6 +6,7 @@ import {
   type ProcessIdentity,
   type ProcessSnapshot,
 } from '../process/windowsProcess';
+import { createProcessIdentityApi } from '../process/processIdentity';
 
 const CREATED_AT = '2026-12-10T01:02:03.000Z';
 const REUSED_AT = '2026-12-10T04:05:06.000Z';
@@ -88,4 +89,27 @@ test('isParentChainBroken：父 createdAt 早于子进程判为未断链', () =>
 test('isParentChainBroken：ppid 为 0 判为未断链', () => {
   const root = snapshot(100, CREATED_AT, 'root', 0);
   assert.equal(isParentChainBroken(root, [root]), false);
+});
+
+test('processIdentity：同 pid 同 createdAt 判为同一进程', () => {
+  const api = createProcessIdentityApi({
+    isPidAliveFn: () => true,
+    listProcessSnapshotsFn: () => [snapshot(100, CREATED_AT)],
+  });
+  const expected: ProcessIdentity = { pid: 100, createdAt: CREATED_AT };
+
+  assert.deepEqual(api.capture([100]), [expected]);
+  assert.deepEqual(api.live([expected]), [expected]);
+  assert.equal(api.isAlive(expected), true);
+});
+
+test('processIdentity：同 pid 不同 createdAt 判为 PID 复用，既不存活也不误报', () => {
+  const api = createProcessIdentityApi({
+    isPidAliveFn: () => true,
+    listProcessSnapshotsFn: () => [snapshot(100, REUSED_AT, 'reused')],
+  });
+  const expected: ProcessIdentity = { pid: 100, createdAt: CREATED_AT };
+
+  assert.deepEqual(api.live([expected]), []);
+  assert.equal(api.isAlive(expected), false);
 });

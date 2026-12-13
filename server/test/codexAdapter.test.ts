@@ -29,6 +29,7 @@ import {
   type SessionHooks,
 } from '../agents/types';
 import { ExecutableResolutionError, ProcessTreeUnverifiedError } from '../process/errors';
+import type { ProcessSnapshot } from '../process/windowsProcess';
 
 interface FakeProcessController {
   child: ChildProcess;
@@ -194,6 +195,16 @@ function createFakeProcessController(options: FakeProcessControllerOptions): Fak
   }
 
   return ctrl;
+}
+
+function processSnapshot(pid: number, createdAt: string): ProcessSnapshot {
+  return {
+    pid,
+    ppid: 0,
+    name: `fake-${pid}.exe`,
+    commandLine: `fake-${pid}.exe`,
+    createdAt,
+  };
 }
 
 function makeTestSandboxEnv(root: string): NodeJS.ProcessEnv {
@@ -1260,6 +1271,9 @@ test('steer / interrupt / stop（procguard 强杀）与缺失 procguard fail clo
     });
     const killedPids: number[] = [];
     let alive = true;
+    const guardCreatedAt = '2026-12-12T00:00:01.000Z';
+    const rootCreatedAt = '2026-12-12T00:00:02.000Z';
+    const childCreatedAt = '2026-12-12T00:00:03.000Z';
     const adapter2 = new CodexCliAdapter({
       baseEnv,
       platform: 'win32',
@@ -1270,6 +1284,14 @@ test('steer / interrupt / stop（procguard 强杀）与缺失 procguard fail clo
       resolveExecutableFn: () => path.join(root, 'codex.exe'),
       spawnFn: createWin32ProcguardSpawnFn(ctrl2, { childPid: 66601 }) as unknown as typeof import('node:child_process').spawn,
       isPidAliveFn: () => alive,
+      listProcessSnapshotsFn: () =>
+        alive
+          ? [
+              processSnapshot(ctrl2.child.pid!, guardCreatedAt),
+              processSnapshot(66601, rootCreatedAt),
+              processSnapshot(66602, childCreatedAt),
+            ]
+          : [],
       collectProcessTreePidsFn: () => [66601, 66602],
       terminateProcessFn: (pid) => {
         killedPids.push(pid);
@@ -1285,6 +1307,56 @@ test('steer / interrupt / stop（procguard 强杀）与缺失 procguard fail clo
     const stopRes = await s2.stop('timeout', 30);
     assert.deepEqual(stopRes, { leaked: [] });
     assert.deepEqual(killedPids, [ctrl2.child.pid!], '应优先终止 guardPid 以触发 KILL_ON_JOB_CLOSE');
+  });
+});
+
+test('BE-PID-PROD Codex: same pid with another createdAt is not killed or leaked', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-pid-reuse');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    const ctrl = createFakeProcessController({
+      ignoreInterrupt: true,
+      autoCloseOnStdinEnd: false,
+    });
+    const originalCreatedAt = '2026-12-12T01:00:00.000Z';
+    const reusedCreatedAt = '2026-12-12T02:00:00.000Z';
+    let recycled = false;
+    const killedPids: number[] = [];
+    const adapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-reuse'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      fetchFn: makeMockFetch(['m1']),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: createWin32ProcguardSpawnFn(ctrl, { childPid: 66611 }) as unknown as typeof import('node:child_process').spawn,
+      isPidAliveFn: () => true,
+      listProcessSnapshotsFn: () => [
+        processSnapshot(ctrl.child.pid!, recycled ? reusedCreatedAt : originalCreatedAt),
+        processSnapshot(66611, recycled ? reusedCreatedAt : originalCreatedAt),
+      ],
+      collectProcessTreePidsFn: () => [66611],
+      terminateProcessFn: (pid) => {
+        killedPids.push(pid);
+      },
+    });
+
+    const session = await adapter.createSession({
+      task: { taskId: 't-pid-reuse', goalId: 'g1', prompt: 'p', workdir, model: 'm1', permission: '只读' },
+      env: {},
+      hooks: noopHooks,
+    });
+    recycled = true;
+
+    const stopRes = await session.stop('timeout', 10);
+    assert.deepEqual(stopRes, { leaked: [] });
+    assert.deepEqual(killedPids, [], 'PID 已被复用时不得终止新进程');
+    ctrl.crash(1);
   });
 });
 
