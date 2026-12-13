@@ -56,11 +56,29 @@ export function readProcessSnapshot(pid: number): ProcessSnapshot | null {
   return listWindowsProcesses().find((p) => p.pid === pid) ?? null;
 }
 
-/** 以 PPID 递归；PPID 链已断的孤儿子进程不在结果内（由 Job 保证终止）。 */
-export function collectProcessTreePids(rootPid: number): number[] {
-  const all = listWindowsProcesses();
+/**
+ * 父子进程的 createdAt 都来自同一套 PowerShell ToString('o') UTC 固定格式，
+ * 字段宽度一致且按时间递增，可直接按字符串字典序比较，无需反复解析 Date。
+ * 父进程必须存在于同一份快照，且创建时间不晚于子进程，否则视为 PID 复用。
+ */
+export function isGenuineParent(
+  parent: ProcessSnapshot | null,
+  child: ProcessSnapshot
+): boolean {
+  return parent !== null && parent.createdAt <= child.createdAt;
+}
+
+/** 以 PPID 递归；只沿父子 createdAt 校验通过的边遍历，断链孤儿子进程不在结果内。 */
+export function collectProcessTreePidsFromSnapshot(
+  rootPid: number,
+  snapshot: readonly ProcessSnapshot[]
+): number[] {
+  const byPid = new Map<number, ProcessSnapshot>();
+  for (const proc of snapshot) byPid.set(proc.pid, proc);
   const children = new Map<number, number[]>();
-  for (const proc of all) {
+  for (const proc of snapshot) {
+    const parent = byPid.get(proc.ppid) ?? null;
+    if (!isGenuineParent(parent, proc)) continue;
     const list = children.get(proc.ppid) ?? [];
     list.push(proc.pid);
     children.set(proc.ppid, list);
@@ -78,17 +96,18 @@ export function collectProcessTreePids(rootPid: number): number[] {
   return result;
 }
 
-/**
- * 父子进程的 createdAt 都来自同一套 PowerShell ToString('o') UTC 固定格式，
- * 字段宽度一致且按时间递增，可直接按字符串字典序比较，无需反复解析 Date。
- */
+/** 以 PPID 递归；PPID 链已断的孤儿子进程不在结果内（由 Job 保证终止）。 */
+export function collectProcessTreePids(rootPid: number): number[] {
+  return collectProcessTreePidsFromSnapshot(rootPid, listWindowsProcesses());
+}
+
 export function isParentChainBroken(
   child: ProcessSnapshot,
   snapshot: readonly ProcessSnapshot[]
 ): boolean {
   if (child.ppid === 0) return false;
-  const parent = snapshot.find((row) => row.pid === child.ppid);
-  return !parent || parent.createdAt > child.createdAt;
+  const parent = snapshot.find((row) => row.pid === child.ppid) ?? null;
+  return !isGenuineParent(parent, child);
 }
 
 /**

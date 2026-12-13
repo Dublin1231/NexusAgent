@@ -10,7 +10,11 @@ import { ClaudeCodeAdapter, ClaudeCodeSession } from '../agents/claude/claudeAda
 import { RunEventValidator } from '../agents/runEventValidator';
 import { AgentAdapterError, type AgentEvent } from '../agents/types';
 import { ProcessManager, type SpawnLike } from '../process/processManager';
-import { isPidAlive, listWindowsProcesses } from '../process/windowsProcess';
+import {
+  isGenuineParent,
+  isPidAlive,
+  listWindowsProcesses,
+} from '../process/windowsProcess';
 import { removeTempDirWithRetry } from './helpers';
 
 const RUN_REAL = process.env.NEXUS_REAL_AGENT_TESTS === '1';
@@ -161,7 +165,15 @@ function assertZeroProcessResidual(pids: Array<number | null | undefined>, label
   const tracked = [...new Set(pids.filter((p): p is number => typeof p === 'number' && p > 0))];
   if (tracked.length === 0) return;
   const rows = listWindowsProcesses();
-  const alive = rows.filter((r) => tracked.includes(r.pid) || tracked.includes(r.ppid));
+  const trackedRows = new Map(
+    rows.filter((r) => tracked.includes(r.pid)).map((r) => [r.pid, r] as const)
+  );
+  const alive = rows.filter((r) => {
+    if (tracked.includes(r.pid)) return true;
+    if (!tracked.includes(r.ppid)) return false;
+    const parent = trackedRows.get(r.ppid);
+    return parent === undefined || isGenuineParent(parent, r);
+  });
   console.log(`[REAL-TEST][${label}] Win32_Process residual check tracked=${JSON.stringify(tracked)} alive=${JSON.stringify(alive.map((a) => ({ pid: a.pid, ppid: a.ppid, name: a.name })))}`);
   assert.deepEqual(alive, [], `${label} 进程树应 0 残留`);
   for (const pid of tracked) {
