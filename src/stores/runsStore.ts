@@ -71,6 +71,7 @@ interface RunsStoreApi {
   getRunLogs: typeof runsApi.getRunLogs;
   getRunEvent: typeof runsApi.getRunEvent;
   terminateRun: typeof runsApi.terminateRun;
+  steerRun?: typeof runsApi.steerRun;
   cancelQueuedRun: typeof runsApi.cancelQueuedRun;
   promoteQueuedRun: typeof runsApi.promoteQueuedRun;
   getRunCapabilities: typeof runsApi.getRunCapabilities;
@@ -141,8 +142,10 @@ export function createRunsStore(
   const isRealMode = options.isRealMode ?? readDataMode() === 'real';
   const api = options.api ?? runsApi;
   const saveEvidenceApi = api.saveEvidence ?? runsApi.saveEvidence;
+  const steerRunApi = api.steerRun ?? runsApi.steerRun;
   const initialRuns = isRealMode ? [] : INITIAL_RUNS.map(toDemoRunViewModel);
   const stepRequestVersion = new Map<string, number>();
+  const steerInFlight = new Set<string>();
   const store = createStore<RunsStoreState>({
     runs: initialRuns,
     activeRunId: isRealMode ? '' : initialRuns[0]?.id ?? '',
@@ -546,7 +549,20 @@ export function createRunsStore(
           );
           return;
         }
-        deps.addToast('运行时干预未接入', '当前后端没有真实的 steer 接口', 'warning');
+        if (steerInFlight.has(runId)) return;
+        steerInFlight.add(runId);
+        void steerRunApi(runId, instruction.trim())
+          .then(async () => {
+            deps.addToast('指令已下发至沙箱', '正在引导智能体调整执行路径 (steer)');
+            await Promise.all([
+              store.getState().refreshRun(runId),
+              store.getState().loadRunSteps(runId),
+            ]);
+          })
+          .catch((err: { message?: string }) => {
+            deps.addToast('下发干预指令失败', err.message, 'danger');
+          })
+          .finally(() => steerInFlight.delete(runId));
         return;
       }
       if (deps.isBudgetPaused()) {

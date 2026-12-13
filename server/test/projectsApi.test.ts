@@ -30,9 +30,10 @@ test('demo 模式：bootstrap 返回种子数据，fs/projects 行为与迁移�
     assert.equal(bad.status, 400);
     assert.equal(bad.body.code, 40002);
 
-    // 旧的 demo 接口仍然挂载（steer 只回显）
+    // legacy steer 回显已移除：demo 与 real 共用真实 steer 路由，空指令在校验层返回 40002
     const steer = await srv.api('/api/v1/runs/run-1/steer', { method: 'POST', json: {} });
     assert.equal(steer.status, 422);
+    assert.equal(steer.body.code, 40002);
   } finally {
     await srv.close();
   }
@@ -108,9 +109,11 @@ test('real 模式：/api/v1 全部接口都要求 token，未实现接口返回 
       const r = await fetch(srv.baseUrl + p);
       assert.equal(r.status, 401, p);
     }
-    const legacy = await srv.api('/api/v1/runs/run-1/steer', { method: 'POST', json: { instruction: 'x' } });
-    assert.equal(legacy.status, 404);
-    assert.equal(legacy.body.code, 40400);
+    // steer 已是真实路由：run 不存在由 RunService 返回 40400，而不是 real 模式“未实现接口”兜底
+    const steer = await srv.api('/api/v1/runs/run-1/steer', { method: 'POST', json: { instruction: 'x' } });
+    assert.equal(steer.status, 404);
+    assert.equal(steer.body.code, 40400);
+    assert.match(steer.body.message, /运行不存在/);
     const badJson = await srv.api('/api/v1/projects/open', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

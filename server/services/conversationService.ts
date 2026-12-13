@@ -290,6 +290,53 @@ function messageRowToDto(r: MessageRow): ConversationMessage {
 }
 
 /**
+ * 追加用户消息到目标线程并递增 seq；不做运行中 steer。
+ * 已归档目标拒绝写入，消息只保证下一轮读取时可见。会话路径与独立 steer 路由共用。
+ */
+export function appendGoalUserMessage(db: SqlDatabase, goalId: string, content: string): AppendUserMessageResult {
+  return db.transaction(() => {
+    const goal = db
+      .prepare('SELECT id, archived_at FROM goals WHERE id = ?')
+      .get<{ id: string; archived_at: string | null }>(goalId);
+    if (!goal) throw notFound('目标', goalId);
+    if (goal.archived_at) throw invalidTransition('目标', '已归档', '追加消息');
+
+    const now = nowIso();
+    const seq =
+      Number(
+        db
+          .prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM goal_messages WHERE goal_id = ?')
+          .get<{ s: number }>(goalId)?.s ?? 0
+      ) + 1;
+    const message: ChatMessage = {
+      id: newId('msg'),
+      senderType: 'user',
+      timestamp: now,
+      content,
+    };
+    db.prepare(
+      `INSERT INTO goal_messages
+         (id, goal_id, seq, sender_type, message_json, created_at, kind, ref_type, ref_id, payload_json)
+       VALUES (?, ?, ?, 'user', ?, ?, 'text', NULL, NULL, '{}')`
+    ).run(message.id, goalId, seq, JSON.stringify(message), now);
+    db.prepare('UPDATE goals SET updated_at = ?, version = version + 1 WHERE id = ?').run(now, goalId);
+
+    return {
+      message: {
+        ...message,
+        seq,
+        kind: 'text',
+        refType: null,
+        refId: null,
+        payload: {},
+      },
+      seq,
+      delivery: 'next_turn' as const,
+    };
+  });
+}
+
+/**
  * 会话（goals 1:1）读写。domainService 的行映射与追加消息是私有实现，
  * 且其列表不覆盖搜索/归档、消息为全量返回，因此这里直接使用同一张表做投影与 seq 游标分页。
  */
@@ -614,46 +661,7 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
    * 已归档目标拒绝写入，消息只保证下一轮读取时可见。
    */
   function appendUserMessageToGoal(goalId: string, content: string): AppendUserMessageResult {
-    return db.transaction(() => {
-      const goal = db
-        .prepare('SELECT id, archived_at FROM goals WHERE id = ?')
-        .get<{ id: string; archived_at: string | null }>(goalId);
-      if (!goal) throw notFound('目标', goalId);
-      if (goal.archived_at) throw invalidTransition('目标', '已归档', '追加消息');
-
-      const now = nowIso();
-      const seq =
-        Number(
-          db
-            .prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM goal_messages WHERE goal_id = ?')
-            .get<{ s: number }>(goalId)?.s ?? 0
-        ) + 1;
-      const message: ChatMessage = {
-        id: newId('msg'),
-        senderType: 'user',
-        timestamp: now,
-        content,
-      };
-      db.prepare(
-        `INSERT INTO goal_messages
-           (id, goal_id, seq, sender_type, message_json, created_at, kind, ref_type, ref_id, payload_json)
-         VALUES (?, ?, ?, 'user', ?, ?, 'text', NULL, NULL, '{}')`
-      ).run(message.id, goalId, seq, JSON.stringify(message), now);
-      db.prepare('UPDATE goals SET updated_at = ?, version = version + 1 WHERE id = ?').run(now, goalId);
-
-      return {
-        message: {
-          ...message,
-          seq,
-          kind: 'text',
-          refType: null,
-          refId: null,
-          payload: {},
-        },
-        seq,
-        delivery: 'next_turn' as const,
-      };
-    });
+    return appendGoalUserMessage(db, goalId, content);
   }
 
   return {

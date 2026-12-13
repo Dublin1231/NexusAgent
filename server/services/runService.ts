@@ -59,6 +59,19 @@ type EffectivePolicy = Pick<
   'decision' | 'ruleId' | 'reason' | 'actionKind' | 'autoApproved'
 >;
 
+/** 运行所属目标：优先 runs.goal_id，其次任务 goal_id；会话 steer 与新 steer 路由共用。 */
+export function runGoalId(db: SqlDatabase, runId: string): string | null {
+  return (
+    db
+      .prepare(
+        `SELECT COALESCE(r.goal_id, t.goal_id) AS goal_id
+         FROM runs r LEFT JOIN tasks t ON t.id = r.task_id
+         WHERE r.id = ?`
+      )
+      .get<{ goal_id: string | null }>(runId)?.goal_id ?? null
+  );
+}
+
 interface PendingApproval {
   runId: string;
   callId: string;
@@ -589,17 +602,7 @@ export function createRunService(deps: {
     return row;
   };
 
-  function goalIdForRun(runId: string): string | null {
-    return (
-      db
-        .prepare(
-          `SELECT COALESCE(r.goal_id, t.goal_id) AS goal_id
-           FROM runs r LEFT JOIN tasks t ON t.id = r.task_id
-           WHERE r.id = ?`
-        )
-        .get<{ goal_id: string | null }>(runId)?.goal_id ?? null
-    );
-  }
+  const goalIdForRun = (runId: string) => runGoalId(db, runId);
 
   function transition(
     id: string,

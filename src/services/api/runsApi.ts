@@ -112,6 +112,11 @@ export interface SaveRunEvidenceResult {
   replayed?: boolean;
 }
 
+export interface SteerRunResult {
+  runId: string;
+  delivery: 'steer';
+}
+
 export interface RunCapabilitiesDto {
   adapterId: string;
   capabilities?: {
@@ -211,6 +216,10 @@ export const runsApi = {
 
   terminateRun(runId: string) {
     return apiCall<RunListItemDto>('POST', `/api/v1/runs/${enc(runId)}/terminate`);
+  },
+
+  steerRun(runId: string, instruction: string) {
+    return apiCall<SteerRunResult>('POST', `/api/v1/runs/${enc(runId)}/steer`, { instruction });
   },
 
   cancelQueuedRun(runId: string) {

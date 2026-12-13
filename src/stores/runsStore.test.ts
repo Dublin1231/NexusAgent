@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRunsStore, type RunsStoreDeps } from './runsStore';
+import { createRunsStore, type RunsStoreDeps, type RunsStoreOptions } from './runsStore';
 import { runsApi, type RunListItemDto } from '../services/api/runsApi';
 import { INITIAL_RUNS } from '../data/initialData';
 
@@ -46,6 +46,50 @@ function makeDeps() {
     closeCreateWorkflowModal: () => {},
   };
   return { deps, toasts };
+}
+
+type RealRunsApi = NonNullable<RunsStoreOptions['api']>;
+
+function makeRealApi(overrides: Partial<RealRunsApi> = {}): RealRunsApi {
+  return {
+    listRuns: async () => ({
+      items: [runItem('run-1', { status: '运行中', queuePosition: null })],
+      total: 1,
+      page: 1,
+      pageSize: 30,
+      hasMore: false,
+    }),
+    getRun: async () => ({ ...runItem('run-1'), status: '运行中', queuePosition: null }),
+    getRunSteps: async () => ({ items: [], total: 0, nextAfterSeq: 0, hasMore: false }),
+    getRunLogs: async () => [],
+    getRunEvent: async (runId, sequence) => ({
+      runId,
+      sequence,
+      type: 'item.completed',
+      payload: {},
+      receivedAt: 'now',
+    }),
+    terminateRun: async () => runItem('run-1'),
+    steerRun: async (runId) => ({ runId, delivery: 'steer' }),
+    cancelQueuedRun: async () => ({}),
+    promoteQueuedRun: async () => ({}),
+    getRunCapabilities: async (adapterId) => ({
+      adapterId,
+      capabilityStatus: { steer: { status: 'verified' } },
+    }),
+    saveEvidence: async () => {
+      throw new Error('运行不存在');
+    },
+    ...overrides,
+  };
+}
+
+async function waitFor(pred: () => boolean, timeoutMs = 2000) {
+  const start = Date.now();
+  while (!pred()) {
+    if (Date.now() - start > timeoutMs) throw new Error('等待条件超时');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 test('real 模式：分页列表、步骤游标、事件、日志与能力门禁数据', async () => {
@@ -196,53 +240,140 @@ test('real 模式：分页列表、步骤游标、事件、日志与能力门禁
 
 });
 
-test('real 模式：没有 steer 接口时不下发指令并明确提示未接入', async () => {
+test('real 模式：steer 调用真实接口，成功后刷新运行详情与步骤', async () => {
   const { deps, toasts } = makeDeps();
-  const store = createRunsStore(
-    () => deps,
-    {
-      isRealMode: true,
-      api: {
-        listRuns: async () => ({
+  const calls: string[] = [];
+  let listCalls = 0;
+  const store = createRunsStore(() => deps, {
+    isRealMode: true,
+    api: makeRealApi({
+      listRuns: async () => {
+        listCalls += 1;
+        return {
           items: [runItem('run-1', { status: '运行中', queuePosition: null })],
           total: 1,
           page: 1,
           pageSize: 30,
           hasMore: false,
-        }),
-        getRun: async () => ({ ...runItem('run-1'), status: '运行中', queuePosition: null }),
-        getRunSteps: async () => ({ items: [], total: 0, nextAfterSeq: 0, hasMore: false }),
-        getRunLogs: async () => [],
-        getRunEvent: async (runId, sequence) => ({
-          runId,
-          sequence,
-          type: 'item.completed',
-          payload: {},
-          receivedAt: 'now',
-        }),
-        terminateRun: async () => runItem('run-1'),
-        cancelQueuedRun: async () => ({}),
-        promoteQueuedRun: async () => ({}),
-        getRunCapabilities: async (adapterId) => ({
-          adapterId,
-          capabilityStatus: { steer: { status: 'verified' } },
-        }),
-        saveEvidence: async () => {
-          throw new Error('运行不存在');
-        },
+        };
       },
-    }
-  );
+      steerRun: async (runId, instruction) => {
+        calls.push(`steer:${runId}:${instruction}`);
+        return { runId, delivery: 'steer' };
+      },
+      getRunSteps: async () => {
+        calls.push('getRunSteps');
+        return {
+          items: [
+            {
+              seq: 1,
+              kind: 'message',
+              title: '动态指令注入',
+              status: 'completed',
+              detail: {},
+              itemId: null,
+              sourceSequence: 1,
+              command: null,
+              startedAt: '2026-12-10T01:00:00.000Z',
+              endedAt: '2026-12-10T01:00:01.000Z',
+              durationMs: 1000,
+            },
+          ],
+          total: 1,
+          nextAfterSeq: 1,
+          hasMore: false,
+        };
+      },
+    }),
+  });
   await store.getState().loadRuns();
   await store.getState().loadRunCapabilities('run-1');
-  store.getState().sendRunInstruction('run-1', '只跑单测');
-  assert.ok(
-    toasts.some(
-      (toast) =>
-        toast.title === '运行时干预未接入' &&
-        store.getState().runs[0].steps.length === 0
-    )
-  );
+  const listCallsBefore = listCalls;
+  store.getState().sendRunInstruction('run-1', '  只跑单测  ');
+  await waitFor(() => calls.includes('getRunSteps'));
+  assert.deepEqual(calls.slice(0, 1), ['steer:run-1:只跑单测']);
+  assert.ok(listCalls > listCallsBefore, '成功后刷新运行详情');
+  assert.equal(store.getState().runs[0].steps.length, 1);
+  assert.ok(toasts.some((toast) => toast.title === '指令已下发至沙箱'));
+});
+
+test('real 模式：steer 失败透传服务端错误原文并提示 danger', async () => {
+  const { deps, toasts } = makeDeps();
+  let listCalls = 0;
+  const store = createRunsStore(() => deps, {
+    isRealMode: true,
+    api: makeRealApi({
+      listRuns: async () => {
+        listCalls += 1;
+        return {
+          items: [runItem('run-1', { status: '运行中', queuePosition: null })],
+          total: 1,
+          page: 1,
+          pageSize: 30,
+          hasMore: false,
+        };
+      },
+      steerRun: async () => {
+        throw { status: 409, code: 40003, message: '运行状态不允许从「已完成」变为「追加指令」' };
+      },
+    }),
+  });
+  await store.getState().loadRuns();
+  await store.getState().loadRunCapabilities('run-1');
+  const listCallsBefore = listCalls;
+  store.getState().sendRunInstruction('run-1', '继续');
+  await waitFor(() => toasts.some((toast) => toast.title === '下发干预指令失败'));
+  const failure = toasts.find((toast) => toast.title === '下发干预指令失败');
+  assert.equal(failure?.desc, '运行状态不允许从「已完成」变为「追加指令」');
+  assert.equal(failure?.type, 'danger');
+  assert.equal(listCalls, listCallsBefore, '失败后不刷新运行详情');
+});
+
+test('real 模式：同一 run 的 steer 请求在返回前不重复提交', async () => {
+  const { deps, toasts } = makeDeps();
+  let count = 0;
+  let release!: (value: { runId: string; delivery: 'steer' }) => void;
+  const pending = new Promise<{ runId: string; delivery: 'steer' }>((resolve) => {
+    release = resolve;
+  });
+  const store = createRunsStore(() => deps, {
+    isRealMode: true,
+    api: makeRealApi({
+      steerRun: async () => {
+        count += 1;
+        return pending;
+      },
+    }),
+  });
+  await store.getState().loadRuns();
+  await store.getState().loadRunCapabilities('run-1');
+  store.getState().sendRunInstruction('run-1', '第一条');
+  store.getState().sendRunInstruction('run-1', '第二条');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(count, 1, '在途请求期间不得重复提交');
+  release({ runId: 'run-1', delivery: 'steer' });
+  await waitFor(() => toasts.some((toast) => toast.title === '指令已下发至沙箱'));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  store.getState().sendRunInstruction('run-1', '第三条');
+  await waitFor(() => count === 2);
+});
+
+test('demo 模式：steer 只在本地追加步骤，不调用接口', () => {
+  const { deps } = makeDeps();
+  const calls: string[] = [];
+  const store = createRunsStore(() => deps, {
+    isRealMode: false,
+    api: makeRealApi({
+      steerRun: async (runId) => {
+        calls.push(`steer:${runId}`);
+        return { runId, delivery: 'steer' };
+      },
+    }),
+  });
+  const before = store.getState().runs[0].steps.length;
+  store.getState().sendRunInstruction(INITIAL_RUNS[0].id, '继续执行');
+  assert.deepEqual(calls, []);
+  assert.equal(store.getState().runs[0].steps.length, before + 1);
 });
 
 test('real 模式：步骤存证失败保留服务端错误并提示 danger', async () => {
