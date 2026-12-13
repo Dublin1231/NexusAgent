@@ -153,7 +153,14 @@ test('AC-27：real 运行页展开步骤与运行日志弹层无演示字样，�
   const stepToggle = page.getByTestId(`run-step-toggle-step-${summaryStep.seq}`);
   await expect(stepToggle).toHaveCount(1);
   await stepToggle.click();
-  await expect(stepCard.getByText(/原始事件/)).toBeVisible();
+  const rawHeader = stepCard.getByText(/^原始事件( #\d+)?$/);
+  await expect(rawHeader).toHaveCount(1);
+  await expect(rawHeader).toBeVisible();
+  await expect(stepCard.getByText('正在读取原始事件...', { exact: true })).toHaveCount(0);
+  await expect(stepCard.getByText('该步骤未关联原始事件', { exact: true })).toHaveCount(0);
+  const rawPre = stepCard.locator('pre');
+  await expect(rawPre).toHaveCount(1);
+  await expect(rawPre).toContainText(`"sequence": ${summaryStep.sourceSequence}`);
   const logBtn = stepCard.getByRole('button', { name: '日志', exact: true });
   await expect(logBtn).toHaveCount(1);
   await expect(logBtn).toBeVisible();
