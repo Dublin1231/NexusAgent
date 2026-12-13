@@ -19,6 +19,7 @@ import {
 import { safeRunId } from '../../process/pidFile';
 import {
   createProcessIdentityApi,
+  createProcessIdentityWatcher,
   type ProcessIdentityApi,
 } from '../../process/processIdentity';
 import { resolveNativeExecutable } from '../../process/resolveExecutable';
@@ -1534,11 +1535,14 @@ export class CodexAgentSession implements AgentSession {
       }
       this.forceKillViaProcguard();
 
+      const watcher = createProcessIdentityWatcher(this.ctx.identityApi, {
+        isPidAliveFn: this.ctx.isPidAliveFn,
+      });
       const deadline = Date.now() + this.ctx.confirmKillMs;
       while (Date.now() < deadline) {
         const leftover =
           this.ctx.platform === 'win32'
-            ? this.ctx.identityApi.live(watchedIdentities).map((identity) => identity.pid)
+            ? watcher.poll(watchedPids, watchedIdentities).map((identity) => identity.pid)
             : watchedPids.filter((pid) => this.ctx.isPidAliveFn(pid));
         if (leftover.length === 0 && (this.childExited || this.ctx.platform === 'win32')) {
           return { leaked: [] };
@@ -1548,7 +1552,7 @@ export class CodexAgentSession implements AgentSession {
 
       const leftover =
         this.ctx.platform === 'win32'
-          ? this.ctx.identityApi.live(watchedIdentities).map((identity) => identity.pid)
+          ? watcher.poll(watchedPids, watchedIdentities).map((identity) => identity.pid)
           : watchedPids.filter((pid) => this.ctx.isPidAliveFn(pid));
       if (leftover.length > 0) {
         return { leaked: leftover };
@@ -2001,9 +2005,19 @@ export class CodexCliAdapter implements AgentAdapter {
       } catch (err) {
         throw new AgentAdapterError('AGENT_START_FAILED', `拉起 Codex 子进程失败：${(err as Error).message}`);
       }
-      guardIdentity = child.pid === undefined
-        ? null
-        : this.identityApi.capture([child.pid])[0] ?? null;
+      if (child.pid !== undefined) {
+        try {
+          guardIdentity = this.identityApi.capture([child.pid])[0] ?? null;
+        } catch (err) {
+          // fail-closed：读不到 guard 身份时立即终止刚拉起的 procguard，拒绝继续。
+          (this.opts.terminateProcessFn ?? terminateProcess)(child.pid);
+          fs.rmSync(jobInfoPath, { force: true });
+          throw new ProcessTreeUnverifiedError(
+            `无法读取进程快照，拒绝拉起 Codex（fail-closed）：${(err as Error).message}`,
+            { cause: err }
+          );
+        }
+      }
 
       try {
         jobInfo = await awaitProcguardJobInfo({

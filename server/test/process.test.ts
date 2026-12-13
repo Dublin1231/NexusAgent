@@ -1,17 +1,20 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import {
   ProcessManager,
+  ManagedAgentProcess,
   reconcilePidRecords,
-  type ManagedAgentProcess,
   type SpawnAgentOptions,
 } from '../process/processManager';
-import { pidFilePath } from '../process/pidFile';
+import { hashCommandLine, pidFilePath, writePidRecord, type PidRecord } from '../process/pidFile';
+import { createProcessIdentityApi } from '../process/processIdentity';
 import {
   clearExecutableCache,
   parseWindowsShim,
@@ -24,6 +27,7 @@ import {
   isParentChainBroken,
   listWindowsProcesses,
   matchProcessIdentities,
+  terminateProcess,
   type ProcessIdentity,
   type ProcessSnapshot,
 } from '../process/windowsProcess';
@@ -631,7 +635,7 @@ test('P8b Reconcile：同 pid 不同 createdAt 判为 PID 复用，只清文件�
         runId: 'run_p8_reused',
         pid: agent.pid,
         action: 'cleaned',
-        reason: '进程身份已不存在或 PID 已复用',
+        reason: 'pid 或命令行哈希不匹配（可能已复用）',
       },
     ]);
     assert.equal(fs.existsSync(recordFile), false);
@@ -728,5 +732,366 @@ test('P11 readJobMembers 兼容旧格式：缺 refreshFailures 时按 0，非法
       JSON.stringify({ ...base, refreshFailures: 'not-a-number' })
     );
     assert.equal(manager.readJobMembers('run_bad_refresh')?.refreshFailures, 0);
+  });
+});
+
+// ---------------- RD-1-A：身份未知 / 空身份等待 / CIM 降频 ----------------
+
+const RD1_CREATED_AT = '2026-12-13T00:00:00.000Z';
+const RD1_GUARD_AT = '2026-12-13T00:00:01.000Z';
+const RD1_COMMAND = 'node fake.js';
+
+function rd1Row(pid: number, createdAt: string, commandLine = RD1_COMMAND): ProcessSnapshot {
+  return { pid, ppid: 0, name: `p${pid}`, commandLine, createdAt };
+}
+
+function writeRd1Record(
+  dir: string,
+  overrides: Partial<PidRecord> & Pick<PidRecord, 'runId' | 'pid'>
+): string {
+  const record: PidRecord = {
+    version: 1,
+    runId: overrides.runId,
+    pid: overrides.pid,
+    guardPid: null,
+    guardCreatedAt: null,
+    executable: 'node.exe',
+    commandHash: hashCommandLine(RD1_COMMAND),
+    startedAt: RD1_CREATED_AT,
+    recordedAt: RD1_CREATED_AT,
+  };
+  Object.assign(record, overrides);
+  writePidRecord(dir, record);
+  return pidFilePath(dir, record.runId);
+}
+
+function fakeChildProcess(pid: number): {
+  child: ChildProcess;
+  emitClose: (code: number | null) => void;
+} {
+  const emitter = new EventEmitter();
+  const child = Object.assign(emitter, {
+    pid,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill: () => true,
+  }) as unknown as ChildProcess;
+  return {
+    child,
+    emitClose: (code) => {
+      (child as unknown as { exitCode: number | null }).exitCode = code;
+      emitter.emit('close', code, null);
+    },
+  };
+}
+
+test('RD1-A stop：Windows 身份集合为空时等待 child close，返回时 exitCode 已确定', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（collectProcessTreePids 需 Windows CIM）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const { child, emitClose } = fakeChildProcess(424242);
+    const terminateCalls: number[] = [];
+    const api = createProcessIdentityApi({
+      isPidAliveFn: () => true,
+      listProcessSnapshotsFn: () => [],
+    });
+    const proc = new ManagedAgentProcess(
+      'run_stop_empty_identity',
+      424242,
+      null,
+      'hash',
+      null,
+      child,
+      dir,
+      'win32',
+      null,
+      null,
+      null,
+      api,
+      (pid) => terminateCalls.push(pid),
+      () => true
+    );
+
+    const timer = setTimeout(() => emitClose(0), 4_000);
+    try {
+      const result = await proc.stop({ interrupt: () => {}, graceMs: 3_000, confirmMs: 1_000 });
+      assert.equal(result.exitCode, 0);
+      assert.notEqual(result.exitCode, null);
+      assert.deepEqual(terminateCalls, [], '身份未知时不得按裸 PID 盲杀');
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+});
+
+test('RD1-A stop：确认循环先用 isPidAlive 预检，CIM 采样不超过 250ms 一次', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（collectProcessTreePids 需 Windows CIM）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const { child } = fakeChildProcess(424243);
+    let snapshotCalls = 0;
+    const rootIdentity: ProcessIdentity = { pid: 424243, createdAt: RD1_CREATED_AT };
+    const api = createProcessIdentityApi({
+      isPidAliveFn: () => true,
+      listProcessSnapshotsFn: () => {
+        snapshotCalls += 1;
+        return [rd1Row(rootIdentity.pid, rootIdentity.createdAt)];
+      },
+    });
+    const proc = new ManagedAgentProcess(
+      'run_stop_cim_rate',
+      rootIdentity.pid,
+      null,
+      hashCommandLine(RD1_COMMAND),
+      rootIdentity.createdAt,
+      child,
+      dir,
+      'win32',
+      null,
+      rootIdentity,
+      null,
+      api,
+      () => {},
+      () => true
+    );
+
+    await assert.rejects(
+      proc.stop({ interrupt: () => {}, graceMs: 0, confirmMs: 1_000 }),
+      /残留/
+    );
+    assert.ok(snapshotCalls >= 2, `应至少读取初始快照与一轮采样，实际 ${snapshotCalls}`);
+    assert.ok(
+      snapshotCalls <= 8,
+      `1 秒确认窗口 CIM 调用应 <= 8（250ms 一次），实际 ${snapshotCalls}`
+    );
+  });
+});
+
+test('RD1-A reconcile：guard 身份可校验时终止 guard（正向）', async () => {
+  await withTempDir(async (dir) => {
+    const file = writeRd1Record(dir, {
+      runId: 'run_guard_ok',
+      pid: 5101,
+      guardPid: 5102,
+      guardCreatedAt: RD1_GUARD_AT,
+    });
+    const alive = new Set([5101, 5102]);
+    const killed: number[] = [];
+
+    const results = await reconcilePidRecords({
+      dataDir: dir,
+      platform: 'win32',
+      confirmMs: 200,
+      isPidAliveFn: (pid) => alive.has(pid),
+      listProcessSnapshotsFn: () => [rd1Row(5101, RD1_CREATED_AT), rd1Row(5102, RD1_GUARD_AT)],
+      terminateProcessFn: (pid) => {
+        killed.push(pid);
+        if (pid === 5102) {
+          alive.delete(5101);
+          alive.delete(5102);
+        }
+      },
+    });
+
+    assert.deepEqual(killed, [5102]);
+    assert.equal(results[0].action, 'killed');
+    assert.equal(fs.existsSync(file), false);
+  });
+});
+
+test('RD1-A reconcile：旧记录缺 guardCreatedAt 时不按裸 PID 终止 guard（反向）', async () => {
+  await withTempDir(async (dir) => {
+    const file = writeRd1Record(dir, {
+      runId: 'run_guard_legacy',
+      pid: 5201,
+      guardPid: 5202,
+      guardCreatedAt: undefined,
+    });
+    const alive = new Set([5201, 5202]);
+    const killed: number[] = [];
+
+    const results = await reconcilePidRecords({
+      dataDir: dir,
+      platform: 'win32',
+      confirmMs: 200,
+      isPidAliveFn: (pid) => alive.has(pid),
+      listProcessSnapshotsFn: () => [rd1Row(5201, RD1_CREATED_AT), rd1Row(5202, RD1_GUARD_AT)],
+      terminateProcessFn: (pid) => {
+        killed.push(pid);
+        if (pid === 5201) {
+          alive.delete(5201);
+          alive.delete(5202);
+        }
+      },
+    });
+
+    assert.deepEqual(killed, [5201], '缺少 guardCreatedAt 时只能终止已校验的 root');
+    assert.equal(results[0].action, 'killed');
+    assert.match(results[0].reason, /guard 缺 createdAt/);
+    assert.equal(fs.existsSync(file), false);
+  });
+});
+
+test('RD1-A reconcile：身份未知（startedAt=null）保留遗留，不终止不删记录', async () => {
+  await withTempDir(async (dir) => {
+    const unknownFile = writeRd1Record(dir, {
+      runId: 'run_identity_unknown',
+      pid: 5301,
+      startedAt: null,
+      identityUnknown: true,
+    });
+    const legacyFile = writeRd1Record(dir, {
+      runId: 'run_identity_missing',
+      pid: 5302,
+      startedAt: undefined,
+    });
+
+    const results = await reconcilePidRecords({
+      dataDir: dir,
+      platform: 'win32',
+      confirmMs: 100,
+      isPidAliveFn: () => true,
+      listProcessSnapshotsFn: () => [rd1Row(5301, RD1_CREATED_AT), rd1Row(5302, RD1_CREATED_AT)],
+      terminateProcessFn: () => {
+        assert.fail('身份未知时不得终止进程');
+      },
+    });
+
+    assert.deepEqual(
+      results.map((item) => [item.runId, item.action]).sort(),
+      [
+        ['run_identity_missing', 'leftover'],
+        ['run_identity_unknown', 'leftover'],
+      ]
+    );
+    for (const result of results) {
+      assert.match(result.reason, /身份未知/);
+    }
+    assert.equal(fs.existsSync(unknownFile), true, '身份未知记录文件必须保留');
+    assert.equal(fs.existsSync(legacyFile), true, '缺 startedAt 的旧记录不得直接删除');
+  });
+});
+
+test('RD1-A reconcile：CIM 快照不可读时标记 leftover，保留记录且不误杀', async () => {
+  await withTempDir(async (dir) => {
+    const file = writeRd1Record(dir, { runId: 'run_cim_down', pid: 5401 });
+
+    const results = await reconcilePidRecords({
+      dataDir: dir,
+      platform: 'win32',
+      confirmMs: 100,
+      isPidAliveFn: () => true,
+      listProcessSnapshotsFn: () => {
+        throw new Error('CIM down');
+      },
+      terminateProcessFn: () => {
+        assert.fail('快照不可读时不得终止进程');
+      },
+    });
+
+    assert.equal(results[0].action, 'leftover');
+    assert.match(results[0].reason, /无法读取进程快照/);
+    assert.equal(fs.existsSync(file), true);
+  });
+});
+
+test('RD1-A reconcile：确认窗口内 CIM 采样不超过 250ms 一次', async () => {
+  await withTempDir(async (dir) => {
+    writeRd1Record(dir, { runId: 'run_cim_rate', pid: 5501 });
+    let snapshotCalls = 0;
+
+    const results = await reconcilePidRecords({
+      dataDir: dir,
+      platform: 'win32',
+      confirmMs: 1_000,
+      isPidAliveFn: () => true,
+      listProcessSnapshotsFn: () => {
+        snapshotCalls += 1;
+        return [rd1Row(5501, RD1_CREATED_AT)];
+      },
+      terminateProcessFn: () => {},
+    });
+
+    assert.equal(results[0].action, 'leftover');
+    assert.ok(snapshotCalls >= 2, `应至少 2 次快照，实际 ${snapshotCalls}`);
+    assert.ok(
+      snapshotCalls <= 8,
+      `1 秒确认窗口 CIM 调用应 <= 8（250ms 一次），实际 ${snapshotCalls}`
+    );
+  });
+});
+
+test('RD1-A spawn：CIM 快照不可读时 fail-closed 并终止刚拉起的 guard', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（需 Windows 本机 procguard）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const killed: number[] = [];
+    const manager = new ProcessManager({
+      dataDir: dir,
+      procguardPath: PROC_GUARD,
+      listProcessSnapshotsFn: () => {
+        throw new Error('CIM down');
+      },
+      terminateProcessFn: (pid) => {
+        killed.push(pid);
+        terminateProcess(pid);
+      },
+    });
+
+    await assert.rejects(
+      manager.spawnAgent({
+        runId: 'run_spawn_cim_down',
+        command: process.execPath,
+        args: [FAKE_AGENT, '--hold'],
+        cwd: ROOT,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof ProcessTreeUnverifiedError);
+        assert.equal(err.code, 42230);
+        return true;
+      }
+    );
+    assert.equal(killed.length, 1, '必须终止刚拉起的 guard，不能留孤儿');
+    assert.equal(fs.existsSync(pidFilePath(dir, 'run_spawn_cim_down')), false);
+  });
+});
+
+test('RD1-A spawn：拿不到 root 快照时 startedAt=null + identityUnknown，不回退 now()', async (t) => {
+  if (!IS_WINDOWS) {
+    t.skip('无法验证（需 Windows 本机 procguard）');
+    return;
+  }
+  await withTempDir(async (dir) => {
+    const manager = new ProcessManager({
+      dataDir: dir,
+      procguardPath: PROC_GUARD,
+      listProcessSnapshotsFn: () => [],
+    });
+    const agent = await manager.spawnAgent({
+      runId: 'run_spawn_identity_unknown',
+      command: process.execPath,
+      args: [FAKE_AGENT, '--hold'],
+      cwd: ROOT,
+    });
+
+    try {
+      const record = JSON.parse(fs.readFileSync(agent.pidFilePath, 'utf8')) as PidRecord;
+      assert.equal(record.startedAt, null);
+      assert.equal(record.identityUnknown, true);
+      assert.equal(record.guardCreatedAt, null);
+      assert.equal(agent.startedAt, null);
+    } finally {
+      agent.child.kill();
+      await Promise.race([agent.exited, sleep(5_000)]);
+    }
   });
 });

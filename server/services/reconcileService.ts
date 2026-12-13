@@ -37,6 +37,8 @@ export interface ProcessStepData {
   total: number;
   killed: number;
   cleaned: number;
+  /** 身份未知或确认窗口内仍存活、保留 pid 记录的条数（不阻塞启动，但必须可见）。 */
+  leftover: number;
   results: ReconcileResult[];
 }
 
@@ -146,9 +148,10 @@ export async function reconcile(options: ReconcileServiceOptions): Promise<Recon
     });
     const killed = results.filter((r) => r.action === 'killed').length;
     const cleaned = results.filter((r) => r.action === 'cleaned').length;
+    const leftover = results.filter((r) => r.action === 'leftover').length;
     processStep = {
       status: 'ok',
-      data: { total: results.length, killed, cleaned, results },
+      data: { total: results.length, killed, cleaned, leftover, results },
     };
   } catch (err) {
     processStep = { status: 'failed', error: errorMessage(err) };
@@ -395,7 +398,7 @@ export function formatReconcileSummary(report: ReconcileReport): string {
   const { process: p, runs: r, queue: q, worktree: w, outbox: o, gateway: g } = report.steps;
   const pSummary =
     p.status === 'ok' && p.data
-      ? `ok(killed=${p.data.killed},cleaned=${p.data.cleaned})`
+      ? `ok(killed=${p.data.killed},cleaned=${p.data.cleaned},leftover=${p.data.leftover})`
       : `${p.status}(${p.error ?? p.skippedReason ?? ''})`;
   const rSummary =
     r.status === 'ok' && r.data

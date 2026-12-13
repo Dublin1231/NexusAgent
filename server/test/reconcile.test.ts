@@ -1185,6 +1185,7 @@ test('R4 pid 记录与 runs.pid 写库集成：reconcile 结束真实进程树 0
       assert.equal(report.steps.process.status, 'ok');
       assert.equal(report.steps.process.data?.killed, 1);
       assert.equal(report.steps.process.data?.cleaned, 1);
+      assert.equal(report.steps.process.data?.leftover, 0);
 
       // match 整棵树经 CIM 复核 0 残留，pid 文件已清理
       assert.equal(fs.existsSync(pidFilePath(dataDir, 'run_pid_match')), false);
@@ -1214,3 +1215,47 @@ test('R4 pid 记录与 runs.pid 写库集成：reconcile 结束真实进程树 0
     }
   });
 });
+
+test(
+  'RD1-A 进程遗留可见但不阻塞：leftover 计入 process.data 与 summary',
+  { skip: drivers.length === 0 },
+  async () => {
+    await withTempDir(async (tmp) => {
+      const dataDir = path.join(tmp, 'data');
+      const repo = path.join(tmp, 'repo');
+      fs.mkdirSync(repo, { recursive: true });
+      initRepo(repo, 'main');
+      const rig = createRig(dataDir, drivers[0], { withAdapter: false });
+
+      try {
+        seedProjectGoalTasks(rig.db, repo, ['t_leftover']);
+        const report = await reconcile({
+          db: rig.db,
+          config: rig.config,
+          outbox: rig.outbox,
+          runs: rig.runs,
+          worktrees: rig.worktrees,
+          reconcilePidsFn: async () => [
+            {
+              runId: 'r_leftover',
+              pid: 1234,
+              action: 'leftover',
+              reason: 'root 身份未知（启动时未取得 createdAt）',
+            },
+          ],
+        });
+
+        assert.equal(report.steps.process.status, 'ok');
+        assert.equal(report.steps.process.data?.total, 1);
+        assert.equal(report.steps.process.data?.leftover, 1);
+        assert.equal(report.steps.process.data?.killed, 0);
+        assert.equal(report.steps.process.data?.cleaned, 0);
+        assert.equal(report.blocking, false, 'leftover 不得阻塞启动');
+        assert.equal(report.hasFailure, false, 'leftover 不计为失败');
+        assert.match(formatReconcileSummary(report), /leftover=1/);
+      } finally {
+        await rig.close();
+      }
+    });
+  }
+);
