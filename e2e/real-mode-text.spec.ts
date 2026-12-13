@@ -154,6 +154,7 @@ test('AC-27：real 运行页展开输出摘要步骤后仍无演示字样，暂�
   await expect(stepToggle).toHaveCount(1);
   await stepToggle.click();
   await expect(stepCard.getByText(/原始事件/)).toBeVisible();
+  await expect(stepCard.getByText('查看运行日志（只读）')).toBeVisible();
 
   await expect(page.getByTestId('runs-panel-pause-btn')).toHaveCount(0);
   await expectNoDemoWords(page, 'real 运行页展开输出摘要步骤');
