@@ -1047,6 +1047,13 @@ export function createRunService(deps: {
           },
         },
       });
+      if (getRow(runId).status === '已终止') {
+        sessionEstablished = true;
+        await session.stop('user', 5000).catch((err) => {
+          diagnostic(runId, 'session.stop_failed', { reason: 'user', message: (err as Error).message });
+        });
+        return;
+      }
       if (mode === 'resume') {
         // run.resumed 已在 resume() 写入；这里只补新会话的 pid/sessionRef，不重复写 run.started
         db.prepare(
@@ -1129,7 +1136,6 @@ export function createRunService(deps: {
           if (timedOut) break;
           if (budgetStoppedRuns.has(runId)) break;
           if (getRow(runId).status === '已终止') {
-            await session.stop('user', 5000);
             break;
           }
           tracker.onOutput();
@@ -1154,6 +1160,9 @@ export function createRunService(deps: {
       }
     } catch (err) {
       diagnostic(runId, 'adapter.error', { message: (err as Error).message });
+      if (getRow(runId).status === '已终止') {
+        return;
+      }
       if (mode === 'resume' && !sessionEstablished) {
         restoreInterrupted(runId, `续接失败：${(err as Error).message}`);
       } else if (!sessionEstablished && isStartFailure(err)) {
@@ -1371,13 +1380,14 @@ export function createRunService(deps: {
       return toDto(getRowForView(id), deps.slots.queuePosition(id));
     },
 
-    /** 终止：排队中直接取消；运行中标记终止，适配器在下一条事件前 stop（真实进程树终止未实现） */
+    /** 终止：排队中直接取消；运行中落终止终态后立即 stop 活动会话（先协议中断，再按 graceMs 强杀进程树） */
     terminate(id: string, actor: Actor): RunDto {
       const r = getRow(id);
       if (r.status === '已完成' || r.status === '已终止') {
         throw new DomainError(ApiStatusCode.INVALID_STATE_TRANSITION, `运行状态不允许从「${r.status}」变为「已终止」`);
       }
       if (!slots.cancel(id)) {
+        const session = activeSessions.get(id);
         db.transaction(() => {
           db.prepare("UPDATE runs SET status = '已终止', outcome = 'cancelled', failure_reason = ?, ended_at = ?, version = version + 1, updated_at = ? WHERE id = ?").run(
             '用户终止', nowIso(), nowIso(), id
@@ -1386,6 +1396,12 @@ export function createRunService(deps: {
           const goalId = goalIdForRun(id);
           if (goalId) projectGoal(db, goalId);
         });
+        if (session) {
+          activeSessions.delete(id);
+          session.stop('user', 5000).catch((err) => {
+            diagnostic(id, 'session.stop_failed', { reason: 'user', message: (err as Error).message });
+          });
+        }
       }
       invalidatePendingApprovals(id, '运行已终止，挂起审批自动作废');
       return toDto(getRowForView(id), deps.slots.queuePosition(id));
