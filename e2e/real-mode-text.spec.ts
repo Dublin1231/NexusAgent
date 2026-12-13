@@ -86,7 +86,7 @@ async function waitForSingleModule(page: Page) {
   await expect(page.locator('[data-module-view]')).toHaveCount(1);
 }
 
-test('AC-27：real 运行页展开输出摘要步骤后仍无演示字样，暂停控件隐藏', async ({
+test('AC-27：real 运行页展开步骤与运行日志弹层无演示字样，暂停控件隐藏', async ({
   page,
   request,
 }) => {
@@ -154,10 +154,18 @@ test('AC-27：real 运行页展开输出摘要步骤后仍无演示字样，暂�
   await expect(stepToggle).toHaveCount(1);
   await stepToggle.click();
   await expect(stepCard.getByText(/原始事件/)).toBeVisible();
-  await expect(stepCard.getByText('查看运行日志（只读）')).toBeVisible();
-
+  const logBtn = stepCard.getByRole('button', { name: '日志', exact: true });
+  await expect(logBtn).toHaveCount(1);
+  await expect(logBtn).toBeVisible();
   await expect(page.getByTestId('runs-panel-pause-btn')).toHaveCount(0);
-  await expectNoDemoWords(page, 'real 运行页展开输出摘要步骤');
+  await expectNoDemoWords(page, 'real 运行页展开步骤');
+
+  await logBtn.click();
+  const logModal = page.getByTestId('run-log-modal');
+  await expect(logModal).toHaveCount(1);
+  await expect(logModal).toBeVisible();
+  await expect(logModal).toContainText('运行日志');
+  await expectNoDemoWords(page, 'real 运行日志弹层');
 });
 
 test('AC-27 正向对照：demo 运行页仍显示暂停控件', async ({ page }) => {
