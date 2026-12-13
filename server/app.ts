@@ -344,6 +344,17 @@ export function createApp(ctx: AppContext): CreatedApp {
       outbox,
     });
     inboxRouter = realInboxRouter;
+    // 运行期服务都挂在 db 上：把 real 模式的 db.close 收敛为唯一关闭入口，
+    // 任何调用方（server.ts、测试夹具）只关库时也先停发布再关库，
+    // 避免 300ms 防抖定时器在库关闭后写 sse_log。
+    const closeDb = db.close.bind(db);
+    let dbClosing = false;
+    db.close = () => {
+      if (dbClosing) return;
+      dbClosing = true;
+      stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards });
+      closeDb();
+    };
     app.use(realInboxRouter);
     app.use(createGatewayRouter({ gateway: null, catalog }));
   }
