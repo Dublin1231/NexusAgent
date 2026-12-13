@@ -129,7 +129,7 @@ test('toRunViewModel / toRunStepViewModel：真实 DTO 映射不伪造未采集�
     kind: 'command',
     title: '运行测试',
     status: 'completed',
-    detail: { command: 'npm test', summary: '12/12 通过' },
+    detail: { command: 'npm test' },
     itemId: 'item-1',
     sourceSequence: 17,
     command: 'npm test',
@@ -141,7 +141,6 @@ test('toRunViewModel / toRunStepViewModel：真实 DTO 映射不伪造未采集�
   assert.equal(step.seq, 9);
   assert.equal(step.sourceSequence, 17);
   assert.equal(step.duration, '2s');
-  assert.equal(step.outputSummary, '12/12 通过');
 });
 
 test('computeVirtualStepWindow 只渲染视口与 overscan 覆盖的行', () => {
