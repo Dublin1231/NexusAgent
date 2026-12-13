@@ -51,13 +51,14 @@ const EMPTY_INBOX_COUNTS: InboxSnapshot['counts'] = {
 
 export function createInboxStore(
   isRealMode: boolean,
-  getDeps: () => InboxStoreDeps
+  getDeps: () => InboxStoreDeps,
+  apiBacked = isRealMode
 ): Store<InboxStoreState> {
   const resumeInFlight = new Set<string>();
   const store = createStore<InboxStoreState>({
-    approvals: isRealMode ? [] : INITIAL_APPROVALS,
-    activeApprovalId: isRealMode ? '' : 'app-1',
-    notifications: isRealMode ? [] : INITIAL_NOTIFICATIONS,
+    approvals: apiBacked ? [] : INITIAL_APPROVALS,
+    activeApprovalId: apiBacked ? '' : 'app-1',
+    notifications: apiBacked ? [] : INITIAL_NOTIFICATIONS,
     inboxItems: [],
     inboxCounts: EMPTY_INBOX_COUNTS,
     inboxGeneratedAt: null,
@@ -80,11 +81,11 @@ export function createInboxStore(
           return;
         }
       }
-      if (isRealMode) {
-        if (decision === '已拒绝' && !confirmReject(target)) {
+      if (apiBacked) {
+        if (isRealMode && decision === '已拒绝' && !confirmReject(target)) {
           return;
         }
-        void decideApprovalInReal(approvalId, decision, comment, target);
+        void decideApprovalInApi(approvalId, decision, comment, target);
         return;
       }
       if (decision === '驳回') {
@@ -116,8 +117,8 @@ export function createInboxStore(
       const deps = getDeps();
       const target = store.getState().approvals.find((a) => a.id === approvalId);
       if (!target || target.status !== '已驳回') return;
-      if (isRealMode) {
-        void resubmitApprovalInReal(approvalId, target);
+      if (apiBacked) {
+        void resubmitApprovalInApi(approvalId, target);
         return;
       }
       store.setState((prev) => ({
@@ -138,7 +139,7 @@ export function createInboxStore(
     },
 
     refreshInbox: async () => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       try {
         const snapshot = await inboxApi.getInbox();
         store.setState({
@@ -152,7 +153,7 @@ export function createInboxStore(
     },
 
     unblockTask: async (taskId, note) => {
-      if (!isRealMode) return false;
+      if (!apiBacked) return false;
       const deps = getDeps();
       try {
         await inboxApi.unblockTask(taskId, note);
@@ -167,7 +168,7 @@ export function createInboxStore(
     },
 
     resumeRun: async (runId, title) => {
-      if (!isRealMode) return false;
+      if (!apiBacked) return false;
       if (resumeInFlight.has(runId)) return false;
       resumeInFlight.add(runId);
       store.setState({ resumePendingRunId: runId });
@@ -191,7 +192,7 @@ export function createInboxStore(
     },
 
     refreshNotifications: async () => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       try {
         const result = await notificationsApi.list({ limit: 100 });
         store.setState({ notifications: result.items });
@@ -206,7 +207,7 @@ export function createInboxStore(
 
     markAllNotificationsRead: (category) => {
       const deps = getDeps();
-      if (!isRealMode) {
+      if (!apiBacked) {
         store.setState((prev) => ({
           ...prev,
           notifications: prev.notifications.map((n) => ({ ...n, unread: false })),
@@ -236,7 +237,7 @@ export function createInboxStore(
           n.id === notif.id ? { ...n, unread: false } : n
         ),
       }));
-      if (isRealMode && notif.targetModule === 'inbox' && notif.targetSubId) {
+      if (apiBacked && notif.targetModule === 'inbox' && notif.targetSubId) {
         store.getState().setActiveApprovalId(notif.targetSubId);
       }
       getDeps().navigateToEntity(notif.targetModule, notif.targetSubId);
@@ -265,7 +266,7 @@ export function createInboxStore(
     });
   }
 
-  async function decideApprovalInReal(
+  async function decideApprovalInApi(
     approvalId: string,
     decision: '已批准' | '已拒绝' | '驳回',
     comment: string | undefined,
@@ -289,7 +290,7 @@ export function createInboxStore(
     await store.getState().refreshInbox();
   }
 
-  async function resubmitApprovalInReal(
+  async function resubmitApprovalInApi(
     approvalId: string,
     target: ApprovalItem
   ): Promise<void> {

@@ -36,7 +36,8 @@ function budgetLevelFor(
 
 export function createBudgetStore(
   isRealMode: boolean,
-  getDeps: () => BudgetStoreDeps
+  getDeps: () => BudgetStoreDeps,
+  _apiBacked = isRealMode
 ): Store<BudgetStoreState> {
   const initialUsed = isRealMode ? 0 : 18.4;
   const initialLimit: number | null = null;

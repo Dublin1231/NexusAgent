@@ -104,7 +104,8 @@ export interface EvidenceStoreState {
 
 export function createEvidenceStore(
   isRealMode: boolean,
-  getDeps: () => EvidenceStoreDeps
+  getDeps: () => EvidenceStoreDeps,
+  _apiBacked = isRealMode
 ): Store<EvidenceStoreState> {
   const store: Store<EvidenceStoreState> = createStore<EvidenceStoreState>({
     evidenceFiles: isRealMode ? [] : INITIAL_EVIDENCE_FILES,

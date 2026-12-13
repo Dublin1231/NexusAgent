@@ -20,6 +20,7 @@ import {
   useEvidenceStore,
   useGoalsStore,
   useInboxStore,
+  usePlatformStores,
   useRunsStore,
   useSettingsStore,
   useUiStore,
@@ -124,6 +125,7 @@ export const InboxModule: React.FC = () => {
     currentUser: s.currentUser,
   }));
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const inboxApiBacked = usePlatformStores().apiBackedStores.inboxStore;
 
   const [filterTab, setFilterTab] = useState<InboxFilterTab>('all');
   const [selectedUid, setSelectedUid] = useState<string>('');
@@ -215,12 +217,12 @@ export const InboxModule: React.FC = () => {
     [inboxItems]
   );
 
-  const allItems = isRealDataMode ? realItems : demoItems;
+  const allItems = inboxApiBacked ? realItems : demoItems;
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!inboxApiBacked) return;
     void refreshInbox();
-  }, [isRealDataMode, refreshInbox, approvals, runs, tasks, workflows, evidenceFiles]);
+  }, [inboxApiBacked, refreshInbox, approvals, runs, tasks, workflows, evidenceFiles]);
 
   useEffect(() => {
     if (!isRealDataMode || runsLoaded) return;
@@ -229,12 +231,12 @@ export const InboxModule: React.FC = () => {
   }, [isRealDataMode, runsLoaded, inboxItems, loadRuns]);
 
   useEffect(() => {
-    if (!isRealDataMode || !activeApprovalId) return;
+    if (!inboxApiBacked || !activeApprovalId) return;
     const match = allItems.find(
       (item) => item.category === 'approval' && item.rawId === activeApprovalId
     );
     if (match) setSelectedUid(match.uid);
-  }, [activeApprovalId, allItems, isRealDataMode]);
+  }, [activeApprovalId, allItems, inboxApiBacked]);
 
   const returnedApprovals = useMemo(
     () => approvals.filter((a) => a.status === '已驳回' && !isRunBoundApproval(a)),
@@ -296,11 +298,11 @@ export const InboxModule: React.FC = () => {
       : undefined;
 
   const selectedTaskInboxItem =
-    isRealDataMode && selectedTask
+    inboxApiBacked && selectedTask
       ? inboxItems.find((item) => item.kind === 'blocked_task' && item.id === selectedTask.id)
       : undefined;
   const selectedRunInboxItem =
-    isRealDataMode && selectedRun
+    inboxApiBacked && selectedRun
       ? inboxItems.find(
           (item) =>
             (item.kind === 'run_intervention' || item.kind === 'run_resume') &&
@@ -317,21 +319,21 @@ export const InboxModule: React.FC = () => {
     await refreshRun(runId);
   };
 
-  const approvalCount = isRealDataMode
+  const approvalCount = inboxApiBacked
     ? allItems.filter((item) => item.category === 'approval').length
     : summary.pendingApprovals.length;
-  const runCount = isRealDataMode
+  const runCount = inboxApiBacked
     ? allItems.filter((item) => item.category === 'run').length
     : summary.interventionRuns.length;
-  const blockedCount = isRealDataMode
+  const blockedCount = inboxApiBacked
     ? allItems.filter((item) => item.category === 'task').length
     : summary.blockedTasks.length;
-  const draftCount = isRealDataMode
+  const draftCount = inboxApiBacked
     ? allItems.filter(
         (item) => item.category === 'draft_workflow' || item.category === 'draft_evidence'
       ).length
     : summary.draftWorkflows.length + summary.pendingEvidence.length;
-  const totalActionableCount = isRealDataMode ? inboxItems.length : summary.totalActionableCount;
+  const totalActionableCount = inboxApiBacked ? inboxItems.length : summary.totalActionableCount;
 
   return (
     <PageShell
@@ -930,7 +932,7 @@ export const InboxModule: React.FC = () => {
                           type="button"
                           data-testid="inbox-task-unblock-btn"
                           onClick={() => {
-                            if (isRealDataMode) {
+                            if (inboxApiBacked) {
                               void unblockTask(
                                 selectedTask.id,
                                 '主理人于收件箱申请解除阻塞'

@@ -77,12 +77,12 @@ const PlatformEffects: React.FC<{ stores: PlatformStoresRegistry }> = ({ stores 
     };
   }, [stores]);
 
-  // real 模式首屏拉取与统一 SSE 订阅（40903 时刷新快照并提示“已同步最新状态”）
+  // 首屏拉取已迁移 store 与统一 SSE 订阅（40903 时刷新快照并提示“已同步最新状态”）
   useEffect(() => {
-    if (!stores.isRealMode) return;
+    if (!stores.isRealMode && !stores.apiBackedStores.inboxStore) return;
     let lastBudgetLevel = stores.budgetStore.getState().budgetLevel;
     const refreshSnapshot = async () => {
-      await stores.refreshRealSnapshot();
+      await stores.refreshApiBackedStores();
       const budget = stores.budgetStore.getState();
       if (budget.budgetLevel === 'warning' && lastBudgetLevel !== 'warning') {
         stores.uiStore

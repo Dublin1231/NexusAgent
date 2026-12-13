@@ -195,7 +195,8 @@ function readDevSpecsVisible(): boolean {
 
 export function createSettingsStore(
   isRealMode: boolean,
-  getDeps: () => SettingsStoreDeps
+  getDeps: () => SettingsStoreDeps,
+  _apiBacked = isRealMode
 ): Store<SettingsStoreState> {
   const store: Store<SettingsStoreState> = createStore<SettingsStoreState>({
     modelProviders: isRealMode ? REAL_MODEL_PROVIDERS : INITIAL_MODEL_PROVIDERS,
