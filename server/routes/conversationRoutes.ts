@@ -10,7 +10,15 @@ import {
 import { body, readExpectedVersion } from '../validation';
 import { handle, handleAsync } from './handler';
 
-const PATCH_GOAL_FIELDS = new Set(['title', 'pinned', 'archivedAt', 'archived_at', 'expectedVersion']);
+const PATCH_GOAL_FIELDS = new Set([
+  'title',
+  'pinned',
+  'approvalMode',
+  'archivedAt',
+  'archived_at',
+  'expectedVersion',
+]);
+const APPROVAL_MODES = ['on_request', 'full_access'] as const;
 const THREAD_STATUSES = new Set(['idle', 'running', 'pending_approval', 'done']);
 const GOAL_SEARCH_KIND_SET = new Set<string>(GOAL_SEARCH_KINDS);
 
@@ -197,7 +205,7 @@ export function createConversationRouter(service: ConversationService): express.
       const errors: ValidationFieldError[] = unknown.map((field) => ({
         field,
         rule: 'readonly',
-        message: `${field} 不在目标可修改字段白名单（title / pinned / archivedAt / archived_at）内`,
+        message: `${field} 不在目标可修改字段白名单（title / pinned / approvalMode / archivedAt / archived_at）内`,
       }));
       if (errors.length) throw validationFailed(errors);
 
@@ -212,8 +220,26 @@ export function createConversationRouter(service: ConversationService): express.
         }
       }
       const pinned = readBodyBool(b, 'pinned');
+      let approvalMode: 'on_request' | 'full_access' | undefined;
+      if ('approvalMode' in b) {
+        if (!APPROVAL_MODES.includes(b.approvalMode as (typeof APPROVAL_MODES)[number])) {
+          errors.push({
+            field: 'approvalMode',
+            rule: `enum:${APPROVAL_MODES.join('|')}`,
+            message: 'approvalMode 只能是 on_request 或 full_access',
+          });
+        } else {
+          approvalMode = b.approvalMode as 'on_request' | 'full_access';
+        }
+      }
       const archivedAt = readArchivedAt(b);
-      if (!('title' in b) && !('pinned' in b) && !('archivedAt' in b) && !('archived_at' in b)) {
+      if (
+        !('title' in b) &&
+        !('pinned' in b) &&
+        !('approvalMode' in b) &&
+        !('archivedAt' in b) &&
+        !('archived_at' in b)
+      ) {
         errors.push({ field: 'body', rule: 'min:1', message: '至少提供一个可修改字段' });
       }
       if (errors.length) throw validationFailed(errors);
@@ -221,6 +247,7 @@ export function createConversationRouter(service: ConversationService): express.
       const patch: PatchGoalInput = {
         title,
         pinned,
+        approvalMode,
         archivedAt,
         expectedVersion: readExpectedVersion(req),
       };

@@ -15,6 +15,7 @@ const BRANCH_PATTERN = /^[a-zA-Z0-9._/-]+$/;
 const ID_PATTERN = /^[A-Za-z0-9._:-]{1,80}$/;
 const SHA_PATTERN = /^[0-9a-f]{7,40}$/;
 const DIVISION_MODES: readonly GoalDivisionMode[] = ['auto', 'single', 'collab'];
+const APPROVAL_MODES = ['on_request', 'full_access'] as const;
 const THREAD_STATUSES = ['idle', 'running', 'pending_approval', 'done'] as const;
 const APPROVAL_TYPES: readonly ApprovalItem['type'][] = ['敏感发布', '批量删除', '外部通知', '高危脚本'];
 const APPROVAL_STATUSES: readonly ApprovalItem['status'][] = ['待审批', '已批准', '已拒绝', '已驳回'];
@@ -81,6 +82,7 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
         providerId: c.str('providerId', { required: true, max: 80 })!,
         model: c.str('model', { required: true, max: 120 })!,
         autoDispatch: c.bool('autoDispatch') ?? true,
+        approvalMode: c.oneOf('approvalMode', APPROVAL_MODES) ?? 'on_request',
       };
       c.done();
       const { data, replayed } = runIdempotent(db, 'POST /goals', idemKey(req), b, () => svc.createGoal(input, LOCAL_USER));

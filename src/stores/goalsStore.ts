@@ -1,4 +1,5 @@
 import type {
+  ApprovalMode,
   Conversation,
   EvidenceFile,
   ExecutorConfig,
@@ -104,8 +105,10 @@ export interface GoalsStoreState {
     prompt: string,
     modelName?: string,
     autoDispatch?: boolean,
-    divisionModeOverride?: GoalDivisionMode
+    divisionModeOverride?: GoalDivisionMode,
+    approvalMode?: ApprovalMode
   ) => Promise<void>;
+  updateGoalApprovalMode: (convId: string, mode: ApprovalMode) => Promise<boolean>;
   switchGoalToCollab: (convId: string) => void;
   respondToSplitSuggestion: (
     convId: string,
@@ -165,7 +168,9 @@ export function createGoalsStore(
     isStartPage: true,
     localMode: 'local',
     goalDivisionMode: 'auto',
-    conversations: isRealMode ? [] : INITIAL_CONVERSATIONS,
+    conversations: isRealMode
+      ? []
+      : INITIAL_CONVERSATIONS.map((c) => ({ ...c, approvalMode: 'full_access' as const })),
     activeConversationId: 'conv-3',
     tasks: isRealMode ? [] : INITIAL_TASKS,
     activeTaskId: 'task-3a',
@@ -447,7 +452,8 @@ export function createGoalsStore(
       prompt,
       modelNameOverride,
       autoDispatch = true,
-      divisionModeOverride
+      divisionModeOverride,
+      approvalMode = 'on_request'
     ) => {
       const deps = getDeps();
       const modelName = modelNameOverride ?? deps.getSelectedModel();
@@ -464,6 +470,7 @@ export function createGoalsStore(
             providerId: deps.getActiveProviderId(),
             model: modelName,
             autoDispatch,
+            approvalMode,
           });
           await deps.refreshRealSnapshot();
           updateState({
@@ -541,6 +548,7 @@ export function createGoalsStore(
           goalTaskIds: [taskId],
           primaryAgentId: primaryExecutor.id,
           threadStatus: 'idle',
+          approvalMode,
           messages: [
             {
               id: `msg-u-${Date.now()}`,
@@ -638,6 +646,7 @@ export function createGoalsStore(
           goalTaskIds: createdTaskIds,
           primaryAgentId: primaryExecutor.id,
           threadStatus: 'running',
+          approvalMode,
           messages: [
             {
               id: `msg-u-${Date.now()}`,
@@ -720,6 +729,7 @@ export function createGoalsStore(
           goalTaskIds: [taskId],
           primaryAgentId: primaryExecutor.id,
           threadStatus: 'idle',
+          approvalMode,
           messages: [
             {
               id: `msg-u-${Date.now()}`,
@@ -777,6 +787,7 @@ export function createGoalsStore(
         goalTaskIds: [taskId],
         primaryAgentId: primaryExecutor.id,
         threadStatus: 'idle',
+        approvalMode,
         messages: [],
       };
       updateState((prev) => ({
@@ -1096,6 +1107,7 @@ export function createGoalsStore(
         mode,
         primaryAgentId: agentId,
         threadStatus: mode === 'single' ? 'idle' : undefined,
+        approvalMode: 'full_access',
         messages: [
           {
             id: `m-init-${Date.now()}`,
@@ -1289,6 +1301,28 @@ export function createGoalsStore(
           progress: 100,
         })),
       }));
+    },
+
+    updateGoalApprovalMode: async (convId, mode): Promise<boolean> => {
+      const deps = getDeps();
+      const target: Conversation | undefined = baseStore
+        .getState()
+        .conversations.find((c: Conversation) => c.id === convId);
+      if (!target) return false;
+      if (!deps.isRealMode) {
+        updateState((prev) => ({
+          ...prev,
+          conversations: prev.conversations.map((c) =>
+            c.id === convId ? { ...c, approvalMode: mode } : c
+          ),
+        }));
+        return true;
+      }
+      return deps.realAction(
+        () => goalsApi.patchGoal(convId, { approvalMode: mode, expectedVersion: target.version ?? 1 }),
+        '权限模式已更新',
+        mode === 'full_access' ? '之后新启动的运行将使用完全访问' : '之后新启动的运行将按需确认'
+      );
     },
 
     applyGoalsSnapshot: (snap) => {

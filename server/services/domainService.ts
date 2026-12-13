@@ -230,6 +230,7 @@ interface GoalRow {
   goal_auto_classified: number;
   split_suggestion_dismissed: number;
   pinned: number;
+  approval_mode: 'on_request' | 'full_access';
   version: number;
   created_at: string;
   updated_at: string;
@@ -305,6 +306,7 @@ export interface CreateGoalInput {
   providerId: string;
   model: string;
   autoDispatch: boolean;
+  approvalMode: 'on_request' | 'full_access';
 }
 
 export interface MessageCardMeta {
@@ -451,6 +453,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
       goalAutoClassified: r.goal_auto_classified === 1,
       goalTaskIds: goalTaskIds(r.id),
       splitSuggestionDismissed: r.split_suggestion_dismissed === 1,
+      approvalMode: r.approval_mode ?? 'on_request',
       messages: withMessages ? goalMessages(r.id) : [],
       version: Number(r.version),
     };
@@ -716,8 +719,8 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
 
         db.prepare(
           `INSERT INTO goals (id, project_id, title, prompt, division_mode, provider_id, model, mode, primary_agent_id, thread_status,
-             goal_kind, goal_auto_classified, split_suggestion_dismissed, pinned, version, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, 0, 0, 1, ?, ?)`
+             goal_kind, goal_auto_classified, split_suggestion_dismissed, pinned, approval_mode, version, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, 0, 0, ?, 1, ?, ?)`
         ).run(
           id,
           input.projectId,
@@ -730,6 +733,7 @@ export function createDomainService(db: SqlDatabase, hooks: DomainHooks = {}) {
           input.providerId,
           collab ? 'collab' : 'single',
           input.divisionMode === 'auto' ? 1 : 0,
+          input.approvalMode,
           now,
           now
         );

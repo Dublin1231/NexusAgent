@@ -318,6 +318,9 @@ export interface ChatMessage {
   errorInfo?: ChatErrorInfo;
 }
 
+/** 目标权限模式（Q-D）：按需确认 / 完全访问 */
+export type ApprovalMode = 'on_request' | 'full_access';
+
 export interface Conversation {
   id: string;
   projectId: string;
@@ -334,6 +337,8 @@ export interface Conversation {
   goalTaskIds?: string[];
   /** 当用户在自动拆分建议卡中选择「继续独立完成」后置为 true，不再重复提示 */
   splitSuggestionDismissed?: boolean;
+  /** 目标权限模式；后端 Goal DTO 返回，演示数据可缺省 */
+  approvalMode?: ApprovalMode;
   messages: ChatMessage[];
   /** 后端乐观锁版本；演示数据无此字段 */
   version?: number;

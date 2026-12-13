@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ApprovalMode,
   ChatErrorInfo,
   Conversation,
   FileDiffItem,
@@ -33,6 +34,7 @@ import {
   TaskNode,
   ToolCallStep,
 } from '../../types/platform';
+import { approvalModeLabel } from '../../shared/domain';
 import {
   ReasoningEffort,
   formatToolListEntry,
@@ -787,8 +789,8 @@ interface CodexComposerProps {
   placeholder?: string;
   isGenerating?: boolean;
   isBudgetPaused?: boolean;
-  execMode: '自动执行' | '需要确认';
-  onExecModeChange: (mode: '自动执行' | '需要确认') => void;
+  approvalMode: ApprovalMode;
+  onApprovalModeChange: (mode: ApprovalMode) => void;
   selectedModel: string;
   onModelChange: (model: string) => void;
   reasoningEffort: ReasoningEffort;
@@ -811,8 +813,8 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
   placeholder = '描述你想完成的事',
   isGenerating = false,
   isBudgetPaused = false,
-  execMode,
-  onExecModeChange,
+  approvalMode,
+  onApprovalModeChange,
   selectedModel,
   onModelChange,
   reasoningEffort,
@@ -1116,31 +1118,31 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
               }}
               aria-label="审批模式"
               className={`h-7 px-2 rounded-[7px] flex items-center gap-1 text-[12px] font-medium hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer whitespace-nowrap ${
-                execMode === '自动执行'
+                approvalMode === 'full_access'
                   ? 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
                   : 'text-[var(--color-warning)]'
               }`}
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>{execMode === '自动执行' ? '完全访问' : '按需确认'}</span>
+              <span>{approvalModeLabel(approvalMode)}</span>
               <ChevronDown className="w-3 h-3 opacity-75" />
             </button>
 
             {showAccessMenu && (
               <div className="absolute left-0 bottom-full mb-1.5 w-48 p-1 rounded-[10px] bg-[var(--color-surface-elevated)] shadow-[inset_0_0_0_1px_var(--color-border),0_12px_28px_rgba(0,0,0,0.16)] z-50 space-y-0.5">
                 {[
-                  { value: '自动执行' as const, label: '完全访问', desc: '自动运行命令与编辑' },
-                  { value: '需要确认' as const, label: '按需确认', desc: '关键写入与高危步骤需审批' },
+                  { value: 'full_access' as const, label: approvalModeLabel('full_access'), desc: '自动运行命令与编辑' },
+                  { value: 'on_request' as const, label: approvalModeLabel('on_request'), desc: '关键写入与高危步骤需审批' },
                 ].map((opt) => (
                   <button
                     key={opt.value}
                     type="button"
                     onClick={() => {
-                      onExecModeChange(opt.value);
+                      onApprovalModeChange(opt.value);
                       setShowAccessMenu(false);
                     }}
                     className={`w-full px-2.5 py-1.5 rounded-[7px] text-left flex items-center justify-between text-[12px] cursor-pointer ${
-                      execMode === opt.value
+                      approvalMode === opt.value
                         ? 'bg-[var(--color-surface-muted)] font-medium text-[var(--color-text)]'
                         : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)]'
                     }`}
@@ -1151,7 +1153,7 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
                         {opt.desc}
                       </div>
                     </div>
-                    {execMode === opt.value && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    {approvalMode === opt.value && <Check className="w-3.5 h-3.5 shrink-0" />}
                   </button>
                 ))}
               </div>
@@ -1185,8 +1187,8 @@ interface CodexStartPageProps {
   onModelChange: (model: string) => void;
   reasoningEffort: ReasoningEffort;
   onReasoningEffortChange: (effort: ReasoningEffort) => void;
-  execMode: '自动执行' | '需要确认';
-  onExecModeChange: (mode: '自动执行' | '需要确认') => void;
+  approvalMode: ApprovalMode;
+  onApprovalModeChange: (mode: ApprovalMode) => void;
 }
 
 const DIVISION_OPTIONS: {
@@ -1216,8 +1218,8 @@ export const CodexStartPage: React.FC<CodexStartPageProps> = ({
   onModelChange,
   reasoningEffort,
   onReasoningEffortChange,
-  execMode,
-  onExecModeChange,
+  approvalMode,
+  onApprovalModeChange,
 }) => {
   const {
     currentProject,
@@ -1272,8 +1274,9 @@ export const CodexStartPage: React.FC<CodexStartPageProps> = ({
       await submitStartPagePrompt(
         text,
         selectedModel,
-        execMode === '自动执行',
-        goalDivisionMode
+        approvalMode === 'full_access',
+        goalDivisionMode,
+        approvalMode
       );
     } finally {
       setSubmitting(false);
@@ -1458,8 +1461,8 @@ export const CodexStartPage: React.FC<CodexStartPageProps> = ({
               placeholder="描述你想完成的事"
               isGenerating={submitting}
               isBudgetPaused={isBudgetPaused}
-              execMode={execMode}
-              onExecModeChange={onExecModeChange}
+              approvalMode={approvalMode}
+              onApprovalModeChange={onApprovalModeChange}
               selectedModel={selectedModel}
               onModelChange={onModelChange}
               reasoningEffort={reasoningEffort}
@@ -1615,7 +1618,7 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
                 project: currentProject.name,
                 branch: currentProject.branch,
                 executors: uniqueExecutors,
-                approvalMode: '按需确认',
+                approvalMode: approvalModeLabel(goal.approvalMode),
                 budgetUsedRmb: dailyUsedRmb,
                 budgetLimitRmb: dailyBudgetRmb,
               })}
