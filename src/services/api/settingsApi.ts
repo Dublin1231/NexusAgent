@@ -1,4 +1,5 @@
 import type { CustomModelVendor, ExecutorConfig, ModelProviderConfig } from '../../types/platform';
+import type { PaginatedPayload } from '../../shared/apiContracts';
 import { apiCall, enc } from './http';
 
 export interface CreateModelVendorInput {
@@ -67,11 +68,17 @@ export function buildAgentDetectPath(ids?: string[]): string {
   return `/api/v1/agents/detect${search ? `?${search}` : ''}`;
 }
 
+async function listAllPages<T>(path: string): Promise<T[]> {
+  const items: T[] = [];
+  for (let page = 1; ; page += 1) {
+    const data = await apiCall<PaginatedPayload<T>>('GET', `${path}?page=${page}&pageSize=100`);
+    items.push(...data.items);
+    if (!data.hasMore) return items;
+  }
+}
+
 export const settingsApi = {
-  async listModelProviders(): Promise<ModelProviderConfig[]> {
-    const data = await apiCall<{ items: ModelProviderConfig[] }>('GET', '/api/v1/model-providers');
-    return data.items ?? [];
-  },
+  listModelProviders: () => listAllPages<ModelProviderConfig>('/api/v1/model-providers'),
   createModelProvider(input: CreateModelVendorInput): Promise<CustomModelVendor> {
     return apiCall<CustomModelVendor>('POST', '/api/v1/model-providers', input, {
       'idempotency-key': `vendor-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
@@ -89,10 +96,7 @@ export const settingsApi = {
       `/api/v1/agents/${enc(id)}/capabilities`
     );
   },
-  async listExecutors(): Promise<ExecutorConfig[]> {
-    const data = await apiCall<{ items: ExecutorConfig[] }>('GET', '/api/v1/executors');
-    return data.items ?? [];
-  },
+  listExecutors: () => listAllPages<ExecutorConfig>('/api/v1/executors'),
   createExecutor(input: CreateExecutorInput): Promise<ExecutorConfig> {
     return apiCall<ExecutorConfig>('POST', '/api/v1/executors', input, {
       'idempotency-key': `executor-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,

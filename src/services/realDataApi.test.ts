@@ -145,6 +145,35 @@ test('realApi 执行者：读取列表、创建与带 expectedVersion 更新', a
   }
 });
 
+test('realApi 模型来源 / 执行者：按分页契约逐页拉全量', async () => {
+  const provider = { id: 'codex', kind: 'subscription', loggedIn: null, accountLabel: null, models: ['gpt-5'] };
+  const exec = { id: 'exec-1', name: 'Codex', providerId: 'codex', model: 'gpt-5', roleTag: '实现', permission: '可写', version: 1 };
+  const stub = stubFetch([
+    { items: [provider], total: 2, page: 1, pageSize: 100, hasMore: true },
+    { items: [{ ...provider, id: 'claude-code' }], total: 2, page: 2, pageSize: 100, hasMore: false },
+    { items: [exec], total: 2, page: 1, pageSize: 100, hasMore: true },
+    { items: [{ ...exec, id: 'exec-2' }], total: 2, page: 2, pageSize: 100, hasMore: false },
+  ]);
+  try {
+    const providers = await realApi.listModelProviders();
+    assert.deepEqual(
+      providers.map((item) => item.id),
+      ['codex', 'claude-code']
+    );
+    const executors = await realApi.listExecutors();
+    assert.deepEqual(
+      executors.map((item) => item.id),
+      ['exec-1', 'exec-2']
+    );
+    assert.match(stub.calls[0].url, /\/api\/v1\/model-providers\?page=1&pageSize=100$/);
+    assert.match(stub.calls[1].url, /\/api\/v1\/model-providers\?page=2&pageSize=100$/);
+    assert.match(stub.calls[2].url, /\/api\/v1\/executors\?page=1&pageSize=100$/);
+    assert.match(stub.calls[3].url, /\/api\/v1\/executors\?page=2&pageSize=100$/);
+  } finally {
+    stub.restore();
+  }
+});
+
 test('realApi 运行：列表按 BE-508a 分页对象消费并继续支持步骤游标', async () => {
   const list = {
     items: [
