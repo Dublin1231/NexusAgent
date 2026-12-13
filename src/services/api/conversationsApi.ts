@@ -130,8 +130,7 @@ export const conversationsApi = {
     return apiCall<ConversationSubAgent[]>('GET', `/api/v1/goals/${enc(goalId)}/subagents`);
   },
   search(goalId: string, q: string, kinds: Array<'output' | 'file' | 'task'> = ['output', 'file', 'task']) {
-    const params = new URLSearchParams({ q });
-    for (const kind of kinds) params.append('kinds', kind);
+    const params = new URLSearchParams({ q, kinds: kinds.join(',') });
     return apiCall<ConversationSearchPage>('GET', `/api/v1/goals/${enc(goalId)}/search?${params.toString()}`);
   },
   dispatch(goalId: string, input: DispatchGoalInput = {}) {
