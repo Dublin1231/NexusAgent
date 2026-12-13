@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import { useBudgetStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
 import { describeAgentDetection } from '../../stores/settingsStore';
+import { pickInitialProviderTab } from './settingsProviderTab';
 import {
   ExecutorConfig,
   ExecutorPermission,
@@ -94,6 +95,7 @@ export const SettingsModule: React.FC = () => {
     setActiveSettingsTab,
     isRealDataMode,
     modelProviders,
+    activeProviderId,
     updateModelProvider,
     addModelProvider,
     removeModelProvider,
@@ -113,6 +115,7 @@ export const SettingsModule: React.FC = () => {
     setActiveSettingsTab: s.setActiveSettingsTab,
     isRealDataMode: s.isRealDataMode,
     modelProviders: s.modelProviders,
+    activeProviderId: s.activeProviderId,
     updateModelProvider: s.updateModelProvider,
     addModelProvider: s.addModelProvider,
     removeModelProvider: s.removeModelProvider,
@@ -237,7 +240,7 @@ export const SettingsModule: React.FC = () => {
 
   // Model Sources sub-state
   const [activeProviderTabId, setActiveProviderTabId] = useState<ModelProviderId>(
-    modelProviders.find((p) => p.configured && p.enabled)?.id || modelProviders[0]?.id || 'codex'
+    pickInitialProviderTab(modelProviders, activeProviderId)
   );
   const [loginCheckMsg, setLoginCheckMsg] = useState<string>('');
   const [addProviderMenuOpen, setAddProviderMenuOpen] = useState<boolean>(false);
