@@ -17,15 +17,28 @@ const drivers: SqliteDriverName[] = (['better-sqlite3', 'node:sqlite'] as Sqlite
 async function waitFor<T>(
   read: () => T | null | undefined,
   timeoutMs = 5_000,
-  describe?: () => string
+  describe?: () => string,
+  abortWhen?: () => string | null
 ): Promise<T> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     const value = read();
     if (value) return value;
+    const abortReason = abortWhen?.();
+    if (abortReason) throw new Error(`${abortReason}${formatDiagnostics(describe)}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  throw new Error(describe ? `等待条件超时：${describe()}` : '等待条件超时');
+  throw new Error(`等待条件超时${formatDiagnostics(describe)}`);
+}
+
+/** 诊断自身失败时只把原因附在主错误末尾，绝不替换或吞掉主错误。 */
+function formatDiagnostics(describe?: () => string): string {
+  if (!describe) return '';
+  try {
+    return `：${describe()}`;
+  } catch (error) {
+    return `（诊断失败：${(error as Error).message}）`;
+  }
 }
 
 function initGitRepo(repoDir: string): string {
@@ -96,7 +109,7 @@ for (const driver of drivers) {
   });
 }
 
-test('RB-1B 公开派发路径写入 PolicyEngine ruleId，并通过审批 API 返回', async () => {
+test('RB-1B 公开派发路径写入 PolicyEngine ruleId，并通过审批 API 返回', async (t) => {
   const fakeAdapter = {
     script: 'approval',
     stepDelayMs: 0,
@@ -114,18 +127,23 @@ test('RB-1B 公开派发路径写入 PolicyEngine ruleId，并通过审批 API �
       '待开始'
     );
 
+    const dispatchStartedAt = Date.now();
     const dispatch = await srv.api(`/api/v1/goals/${goalId}/dispatch`, {
       method: 'POST',
       json: { willExecuteCommand: false },
     });
+    const dispatchReturnedAt = Date.now();
     assert.equal(dispatch.status, 200, JSON.stringify(dispatch.body));
 
+    const waitStartedAt = Date.now();
     const approval = await waitFor(
       () =>
         srv.db!
           .prepare('SELECT id, rule_id FROM approvals WHERE goal_id = ?')
           .get<{ id: string; rule_id: string | null }>(goalId),
-      5_000,
+      // 本用例断言 ruleId 正确性，不是派发延迟；首轮全量负载下准备阶段即耗时约 9.8s
+      // （rd-2-test-default.log:963），5s 不是产品契约，故存活上限取 30s。
+      30_000,
       () => {
         const db = srv.db!;
         const goal = db
@@ -135,14 +153,23 @@ test('RB-1B 公开派发路径写入 PolicyEngine ruleId，并通过审批 API �
           .prepare('SELECT status FROM tasks WHERE id = ?')
           .get<{ status: string }>(taskId);
         const runs = db
-          .prepare('SELECT id, status, started_at FROM runs WHERE goal_id = ? ORDER BY created_at')
-          .all<{ id: string; status: string; started_at: string | null }>(goalId);
+          .prepare(
+            'SELECT id, status, outcome, created_at, started_at FROM runs WHERE goal_id = ? ORDER BY created_at'
+          )
+          .all<{
+            id: string;
+            status: string;
+            outcome: string | null;
+            created_at: string;
+            started_at: string | null;
+          }>(goalId);
         const recentEvents = runs.map((run) => ({
           runId: run.id,
-          eventTypes: db
-            .prepare('SELECT event_type FROM run_events WHERE run_id = ? ORDER BY sequence DESC LIMIT 20')
-            .all<{ event_type: string }>(run.id)
-            .map((event) => event.event_type),
+          events: db
+            .prepare(
+              'SELECT event_type, received_at FROM run_events WHERE run_id = ? ORDER BY sequence DESC LIMIT 20'
+            )
+            .all<{ event_type: string; received_at: string }>(run.id),
         }));
         const approvals = db
           .prepare('SELECT COUNT(*) AS count FROM approvals WHERE goal_id = ?')
@@ -150,11 +177,32 @@ test('RB-1B 公开派发路径写入 PolicyEngine ruleId，并通过审批 API �
         return JSON.stringify({
           goalThreadStatus: goal?.thread_status ?? null,
           taskStatus: task?.status ?? null,
+          timing: {
+            dispatchStartedAt: new Date(dispatchStartedAt).toISOString(),
+            dispatchReturnedAt: new Date(dispatchReturnedAt).toISOString(),
+            waitStartedAt: new Date(waitStartedAt).toISOString(),
+            now: new Date().toISOString(),
+          },
           runs,
           recentEvents,
           approvalCount: approvals?.count ?? 0,
         });
+      },
+      () => {
+        const terminal = srv.db!
+          .prepare(
+            `SELECT id, status, outcome FROM runs
+              WHERE goal_id = ? AND (status IN ('已完成', '已终止') OR outcome IS NOT NULL)
+              LIMIT 1`
+          )
+          .get<{ id: string; status: string; outcome: string | null }>(goalId);
+        return terminal
+          ? `运行已进入终态但未产生审批：${JSON.stringify(terminal)}`
+          : null;
       }
+    );
+    t.diagnostic(
+      `RB-1B dispatch→approval ${Date.now() - dispatchReturnedAt}ms（dispatch 请求 ${dispatchReturnedAt - dispatchStartedAt}ms）`
     );
     const expected = evaluatePolicy(
       { type: 'commandExecution', command: 'rm -rf dist' },
