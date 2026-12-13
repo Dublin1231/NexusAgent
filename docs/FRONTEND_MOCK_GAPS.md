@@ -328,3 +328,247 @@
 - 运行页暂停/继续依据 FR-RUN-08 与 S-06（`docs/PRD.md:323`、`:548`）属于 MVP 不做，默认 real 必须隐藏控件；demo 可保留用于视觉回归。
 - 现有扫描入口为 `e2e/real-mode-text.spec.ts`；RC-1-A 已补运行页运行详情、步骤展开（含原始事件加载完成）和运行日志弹层（`:89`），并保留 demo 暂停控件正向对照（`:178`）。
 - `src/components/modules/RunsModule.tsx:1207` 的「查看沙箱终端（演示/只读）」位于 `isRealDataMode ? ... : ...` 的 demo 分支（real 分支从 `:1088` 起、demo 分支从 `:1136` 起），real 下不可达；RC-0 把它判为 real 可见违规属于误判，不需要修改。
+
+---
+
+## RD-1 渲染分支复核（基于 e927527）
+
+> 复核：RD-1-D，2026-12-13。只读 `src`，未改任何源码；行号均为 `e927527` 实际行号。
+
+### 判定依据
+
+- 数据模式：`src/services/api/http.ts:7-9` `readDataMode()` 读取服务端注入的 `<meta name="nexus-data-mode">`，**与 URL 参数无关**。
+- 开发者规范开关：`src/stores/settingsStore.ts:183-185` `isDevSpecsVisible(search)` 只判断 `?dev=1`；`settingsStore.ts:211-212` 把 `devSpecsVisible` 与 `isRealDataMode` 作为两个独立字段写入 store。
+- 结论：`?dev=1` **不是**数据模式开关。`dataMode=real` 且带 `?dev=1` 时仍属于 real，只是额外显示开发者规范区。因此本节的「real+?dev=1」= 默认 real 不可见、加 `?dev=1` 后在 real 下可见，按 `docs/PRD.md` 与本文「十三、AC-27 口径」不计入 AC-27 默认 real 范围。
+- 任务描述中的 `src/lib/http.ts` 在当前检出不存在，实际路径为 `src/services/api/http.ts`。
+- 扫描命令：`rg -n "演示|仿真|模拟" src`，共 **145** 处命中。
+
+### 汇总
+
+| 归类 | 数量 | 说明 |
+| :--- | ---: | :--- |
+| 测试 | 9 | `*.test.ts(x)` 内的断言或夹具 |
+| 注释或类型 | 22 | 注释、类型字段说明，以及不作为文案渲染的代码字符串 |
+| 未挂载死代码 | 3 | `AgentsModule.tsx` 未被任何文件 import/挂载 |
+| **real 默认可见** | **0** | 默认 real 下会渲染到页面上的违规文案 |
+| **仅 real+`?dev=1` 可见** | **26** | 默认 real 隐藏，开发者规范模式下可见 |
+| 有 real/demo 分支保护的 demo 侧 | 25 | `isRealDataMode ? ... : ...` 等三元，real 走另一分支 |
+| 仅 demo（含 demo+dev） | 60 | 组件级/入口级 demo 守卫内，real 不可达 |
+| 合计 | 145 | |
+
+### 逐条清单：测试（9）
+
+| 文件:行号 | 命中内容 | 所在条件（行号） | 结论 |
+| :--- | :--- | :--- | :--- |
+| `src/utils/workflowsPanelHelpers.test.ts:84` | `doesNotMatch(REAL_MODE_PREVIEW_BANNER_TEXT, /演示\|仿真\|模拟/)` | 测试函数内 | 测试 |
+| `src/utils/sidebarHelpers.test.ts:697` | `realOutput?.content?.includes('（演示内容）') === false` | 测试函数内 | 测试 |
+| `src/utils/sidebarHelpers.test.ts:698` | `demoOutput?.content?.includes('该文档由当前目标执行过程生成（演示内容）。')` | 测试函数内 | 测试 |
+| `src/stores/fe08-settings.test.ts:109` | 用例名「real 执行与合并策略可见文案不含演示/仿真/模拟」 | 测试函数名 | 测试 |
+| `src/stores/fe08-settings.test.ts:113` | `doesNotMatch(realText, /演示\|仿真\|模拟/)` | 测试函数内 | 测试 |
+| `src/stores/fe08-settings.test.ts:116` | `match(demoText, /演示配置/)` | 测试函数内 | 测试 |
+| `src/stores/fe08-settings.test.ts:120` | 用例名「demo/real 初始状态…demo 保持演示状态」 | 测试函数名 | 测试 |
+| `src/services/api/changesApi.test.ts:166` | 用例名「real 绑定任务，demo 保持演示源」 | 测试函数名 | 测试 |
+| `src/components/modules/fe05-changes-merge.test.ts:20` | 用例名「FE-05 demo 行为：保持演示数据源…」 | 测试函数名 | 测试 |
+
+### 逐条清单：注释或类型（22）
+
+| 文件:行号 | 命中内容 | 所在条件（行号） | 结论 |
+| :--- | :--- | :--- | :--- |
+| `src/utils/customerDraftHelpers.ts:61` | `* 演示阶段规则生成客服回复草稿…` | 函数文档注释 | 注释 |
+| `src/data/agentCatalog.ts:22` | `/** 演示占位模型名… */` | 类型字段注释 | 注释 |
+| `src/data/agentCatalog.ts:389` | `* 预置执行者列表（…演示模型名…）` | 注释 | 注释 |
+| `src/utils/sidebarHelpers.ts:1179` | `* …按范围区分的演示文件改动）` | 函数文档注释 | 注释 |
+| `src/utils/sidebarHelpers.ts:1239` | `// 3. 补齐…文件级演示改动…` | 行内注释 | 注释 |
+| `src/stores/goalsStore.ts:35` | `/** real 模式…（不是演示数据…）*/` | 常量文档注释 | 注释 |
+| `src/shared/localFsService.ts:379` | `// 演示目录树（…演示数据…）` | 分区注释 | 注释 |
+| `src/types/platform.ts:42` | `/** …演示数据无此字段 */` | 类型字段注释 | 注释 |
+| `src/types/platform.ts:83` | `/** …仅用于演示展示 */` | 类型字段注释 | 注释 |
+| `src/types/platform.ts:331` | `/** …（演示阶段映射到现有会话） */` | 类型字段注释 | 注释 |
+| `src/types/platform.ts:338` | `/** …演示数据无此字段 */` | 类型字段注释 | 注释 |
+| `src/types/platform.ts:378` | `/** …演示数据无此字段 */` | 类型字段注释 | 注释 |
+| `src/types/platform.ts:380` | `/** …演示数据无此字段 */` | 类型字段注释 | 注释 |
+| `src/types/platform.ts:413` | `/** …演示数据无此字段 */` | 类型字段注释 | 注释 |
+| `src/types/platform.ts:602` | `/** …演示数据无此字段 */` | 类型字段注释 | 注释 |
+| `src/types/platform.ts:604` | `/** …演示数据无此字段 */` | 类型字段注释 | 注释 |
+| `src/utils/evidencePanelHelpers.ts:183` | `* 针对有版本演进记录的演示存证…` | 函数文档注释 | 注释 |
+| `src/components/modules/RightPanelTabViews.tsx:1710` | `// 5. 「侧边聊天」占位标签（…「演示」…）` | 分区注释 | 注释 |
+| `src/components/modals/GlobalModals.tsx:463` | `{/* Top Switcher Bar (仅在 ?dev=1 …演示模式展示) */}` | JSX 注释 | 注释 |
+| `src/components/modules/InboxModule.tsx:279` | `// runId 由…；演示数据与后端合并前…` | 行内注释 | 注释 |
+| `src/components/modules/ChatModule.tsx:274` | `// real 模式…（不是演示数据…）` | 行内注释 | 注释 |
+| `src/components/modules/RouterDispatchCard.tsx:223` | `.replace(/演示规则/g, '规则判定')` | 事件处理函数内 | 代码字符串，仅做归一化，不作为文案渲染 |
+
+### 逐条清单：未挂载死代码（3）
+
+`src/components/modules/AgentsModule.tsx` 在全仓没有任何 `import` 或 JSX 挂载点（`rg -n "AgentsModule" src` 只命中自身导出与 `src/shared/apiContracts.ts:660` 的描述字符串），因此其内部文案不会出现在 real 或 demo 页面。
+
+| 文件:行号 | 命中内容 | 所在条件（行号） | 结论 |
+| :--- | :--- | :--- | :--- |
+| `src/components/modules/AgentsModule.tsx:115` | `addToast('沙箱正在模拟执行提示词', …)` | `handleRunAgentPromptTest`（`:111`） | 未挂载死代码 |
+| `src/components/modules/AgentsModule.tsx:122` | `addToast('评测模拟完成', …)` | 同上（`:111`） | 未挂载死代码 |
+| `src/components/modules/AgentsModule.tsx:713` | `测试沙箱即时模拟响应:` | `activeAgentTab === 'overview'`（`:430`）内的 JSX | 未挂载死代码 |
+
+### 逐条清单：仅 real+`?dev=1` 可见（26）
+
+公共判据：`ChatModule.tsx:177` 与 `RightPanelTabViews.tsx:1439` 的 `demoControlsVisible = !isRealDataMode || devSpecsVisible`；`SettingsModule.tsx:472-581` 的扩展功能/开发者规范分组只在 `devSpecsVisible` 时进入侧栏；`ProjectTopBar.tsx:494`、`GlobalModals.tsx:464` 直接以 `devSpecsVisible &&` 包裹。
+
+| 文件:行号 | 命中内容 | 所在条件（行号） | 结论 |
+| :--- | :--- | :--- | :--- |
+| `src/components/modules/ChatModule.tsx:1080` | `addToast('启动多智能体协作仿真', …)` | `handleSimulateSwarm`（`:1077`），唯一入口按钮在 `demoControlsVisible` 内（`:2466`） | 仅 real+`?dev=1` |
+| `src/components/modules/ChatModule.tsx:1089` | `addToast('协同仿真达成共识', …)` | 同上（`:1077` / `:2466`） | 仅 real+`?dev=1` |
+| `src/components/modules/ChatModule.tsx:2474` | `模拟多角色协同讨论` / `总管一键协同派发` | `demoControlsVisible &&`（`:2466`），定义于 `:177` | 仅 real+`?dev=1` |
+| `src/components/modules/RightPanelTabViews.tsx:1499` | `hint: '演示'`（侧边聊天卡片） | `demoControlsVisible`（`:1439`）展开的 `:1494-1504` | 仅 real+`?dev=1` |
+| `src/components/modules/RightPanelTabViews.tsx:1718` | `…侧边追问窗口（演示占位）…` | `SideChatTabView`（`:1713`）；标签只能经 `:1494-1504` 的 sidechat 卡片创建 | 仅 real+`?dev=1` |
+| `src/components/modules/RightPanelTabViews.tsx:1734` | `（演示回复）…` | 同上（`:1713` / `:1494`） | 仅 real+`?dev=1` |
+| `src/components/modules/RightPanelTabViews.tsx:1750` | `演示` 徽标 | 同上（`:1713` / `:1494`） | 仅 real+`?dev=1` |
+| `src/components/modules/RightPanelTabViews.tsx:1786` | `placeholder="就本目标继续追问（演示）…"` | 同上（`:1713` / `:1494`） | 仅 real+`?dev=1` |
+| `src/components/modules/SettingsExtendedPanels.tsx:1360` | `管理跨工作区协作联系人与任务共享权限（演示数据）` | `tab === 'friends'`（`:1353`）；friends 仅在 `devSpecsVisible` 分组（`SettingsModule.tsx:472-482`） | 仅 real+`?dev=1` |
+| `src/components/modules/SettingsExtendedPanels.tsx:1364` | `演示数据` 徽标 | 同上（`:1353` / `SettingsModule.tsx:472`） | 仅 real+`?dev=1` |
+| `src/components/modules/SettingsExtendedPanels.tsx:1392` | `addToast('已发送好友邀请（演示）', …)` | 同上（`:1353` / `SettingsModule.tsx:472`） | 仅 real+`?dev=1` |
+| `src/components/modules/SettingsExtendedPanels.tsx:1701` | `已触发「…」扫描（演示）` | `tab === 'import-data'`；该 tab 仅在 `devSpecsVisible` 分组（`SettingsModule.tsx:495-500`） | 仅 real+`?dev=1` |
+| `src/components/modules/SettingsExtendedPanels.tsx:2036` | `addToast('已排队后台记忆整理（演示）', …)` | `tab === 'dream'`；该 tab 仅在 `devSpecsVisible` 分组（`SettingsModule.tsx:525-530`） | 仅 real+`?dev=1` |
+| `src/components/modules/SettingsExtendedPanels.tsx:2210` | `演示配置` 徽标 | `tab === 'remote-control'`；该 tab 仅在 `devSpecsVisible` 分组（`SettingsModule.tsx:543-548`） | 仅 real+`?dev=1` |
+| `src/components/modules/SettingsExtendedPanels.tsx:2242` | `desc="一次性演示配对码…"` | 同上（`SettingsModule.tsx:543-548`） | 仅 real+`?dev=1` |
+| `src/components/modules/SettingsExtendedPanels.tsx:2252` | `addToast('已复制配对码（演示）')` | 同上（`SettingsModule.tsx:543-548`） | 仅 real+`?dev=1` |
+| `src/components/layout/ProjectTopBar.tsx:497` | `ariaLabel="系统状态规范演示"` | `devSpecsVisible &&`（`:494`） | 仅 real+`?dev=1` |
+| `src/components/layout/ProjectTopBar.tsx:503` | `演示: 服务受限` | 同上（`:494`） | 仅 real+`?dev=1` |
+| `src/components/layout/ProjectTopBar.tsx:504` | `演示: 空状态` | 同上（`:494`） | 仅 real+`?dev=1` |
+| `src/components/layout/ProjectTopBar.tsx:505` | `演示: 加载骨架` | 同上（`:494`） | 仅 real+`?dev=1` |
+| `src/components/layout/ProjectTopBar.tsx:506` | `演示: 错误重试` | 同上（`:494`） | 仅 real+`?dev=1` |
+| `src/components/layout/ProjectTopBar.tsx:507` | `演示: 离线模式` | 同上（`:494`） | 仅 real+`?dev=1` |
+| `src/components/layout/ProjectTopBar.tsx:508` | `演示: 权限受限` | 同上（`:494`） | 仅 real+`?dev=1` |
+| `src/components/modals/GlobalModals.tsx:466` | `高危对话框规范演示:` | `devSpecsVisible &&`（`:464`）；real 下 `publish_workflow` 有 `targetWorkflow` 时对话框仍渲染（`:442`） | 仅 real+`?dev=1` |
+| `src/components/modules/WorkflowsModule.tsx:404` | `启动流水线仿真` | `previewOnly`（`:99`）= `isWorkflowPreviewOnly(isRealMode, devSpecsVisible)`（`src/utils/workflowsPanelHelpers.ts:10-12`），real 且无 dev 时为 `true` 走「试运行」 | 仅 real+`?dev=1` |
+| `src/components/modules/ApiContractsPanel.tsx:379` | `模拟非法参数拦截` | `devSpecsVisible && effectiveTab === 'api-contracts'`（`SettingsModule.tsx:2629`） | 仅 real+`?dev=1` |
+
+### RC-0「real+dev 26 处」逐条核对
+
+| RC-0 行号 | e927527 实际行号 | RC-0 归类是否正确 | 依据 |
+| :--- | :--- | :--- | :--- |
+| `ChatModule.tsx:1080` | `:1080` | 正确 | `demoControlsVisible`（`:177`）控制唯一入口（`:2466`） |
+| `ChatModule.tsx:1089` | `:1089` | 正确 | 同上 |
+| `ChatModule.tsx:2474` | `:2474` | 正确 | 同上 |
+| `RightPanelTabViews.tsx:1499` | `:1499` | 正确 | `demoControlsVisible`（`:1439`） |
+| `RightPanelTabViews.tsx:1718` | `:1718` | 正确 | sidechat 卡片仅在 `:1494-1504`；`SideChatTabView` 定义 `:1713` |
+| `RightPanelTabViews.tsx:1734` | `:1734` | 正确 | 同上 |
+| `RightPanelTabViews.tsx:1750` | `:1750` | 正确 | 同上 |
+| `RightPanelTabViews.tsx:1786` | `:1786` | 正确 | 同上 |
+| `SettingsExtendedPanels.tsx:1360` | `:1360` | 正确 | friends 仅 `devSpecsVisible` 分组（`SettingsModule.tsx:472-482`） |
+| `SettingsExtendedPanels.tsx:1364` | `:1364` | 正确 | 同上 |
+| `SettingsExtendedPanels.tsx:1392` | `:1392` | 正确 | 同上 |
+| `SettingsExtendedPanels.tsx:1701` | `:1701` | 正确 | import-data 仅 `devSpecsVisible` 分组（`SettingsModule.tsx:495-500`） |
+| `SettingsExtendedPanels.tsx:2036` | `:2036` | 正确 | dream 仅 `devSpecsVisible` 分组（`SettingsModule.tsx:525-530`） |
+| `SettingsExtendedPanels.tsx:2210` | `:2210` | 正确 | remote-control 仅 `devSpecsVisible` 分组（`SettingsModule.tsx:543-548`） |
+| `SettingsExtendedPanels.tsx:2242` | `:2242` | 正确 | 同上 |
+| `SettingsExtendedPanels.tsx:2252` | `:2252` | 正确 | 同上 |
+| `ProjectTopBar.tsx:497` | `:497` | 正确 | `devSpecsVisible &&`（`:494`） |
+| `ProjectTopBar.tsx:503-508` | `:503-508` | 正确 | 同上，6 行均在 options 数组内 |
+| `GlobalModals.tsx:466` | `:466` | 正确 | `devSpecsVisible &&`（`:464`） |
+| `WorkflowsModule.tsx:404` | `:404` | 正确 | `isWorkflowPreviewOnly`（`workflowsPanelHelpers.ts:10-12`） |
+| `ApiContractsPanel.tsx:379` | `:379` | 正确 | `devSpecsVisible &&`（`SettingsModule.tsx:2629`） |
+
+结论：RC-0 列出的 26 处在 `e927527` 上归类全部正确，行号无偏移；均为 real+`?dev=1`，无一处属于默认 real 可见。
+
+### 逐条清单：有 real/demo 分支保护的 demo 侧（25）
+
+这些文案位于 `isRealDataMode ? … : …` 的三元 else 分支；real 走另一分支，文案不可达。
+
+| 文件:行号 | 命中内容 | 所在条件（行号） | 结论 |
+| :--- | :--- | :--- | :--- |
+| `src/utils/sidebarHelpers.ts:816` | `该文档由当前目标执行过程生成（演示内容）。` | `isRealMode ? … : …`（`:816`） | 三元保护，real 走「（暂无可预览内容）」 |
+| `src/components/onboarding/FirstLaunchOnboarding.tsx:286` | `已登录（演示）` | 嵌套三元 `isRealDataMode ? '未检测' : …`（`:284-286`） | 三元保护 |
+| `src/components/onboarding/FirstLaunchOnboarding.tsx:299` | `演示模型名` | `isRealDataMode ? … : …`（`:299`） | 三元保护 |
+| `src/components/modals/UserProfileModal.tsx:583` | `本地演示工作站 · 仅前端会话…` | `isRealDataMode ? '未接入' : …`（`:581-583`） | 三元保护 |
+| `src/components/modules/RightPanelTabViews.tsx:1920` | `…（目标：…，当前为演示数据）` | `isRealDataMode ? … : …`（`:1918-1920`） | 三元保护 |
+| `src/components/modules/DirectThreadComponents.tsx:1041` | `演示模型名` | `isRealDataMode ? … : …`（`:1041`） | 三元保护 |
+| `src/components/modules/DirectThreadComponents.tsx:1054` | `演示模型名` | `isRealDataMode ? … : …`（`:1054`） | 三元保护 |
+| `src/components/modules/DirectThreadComponents.tsx:1435` | `默认 · 演示规则` | `isRealDataMode ? … : …`（`:1435`） | 三元保护 |
+| `src/components/modules/DirectThreadComponents.tsx:1600` | `自动判定（演示规则）` | `isRealDataMode ? … : …`（`:1600`） | 三元保护 |
+| `src/components/modules/CustomModelSourcesPanel.tsx:391` | `演示` 徽标 | `isRealDataMode ? '真实接口' : …`（`:391`） | 三元保护 |
+| `src/components/modules/CustomModelSourcesPanel.tsx:396` | `…均为前端演示，尚未接入真实 Magpie 子进程。` | `isRealDataMode ? … : …`（`:394-396`） | 三元保护 |
+| `src/components/modules/ChatModule.tsx:1613` | `已按独立完成处理（演示规则）` | 嵌套三元 `isRealDataMode ? … : …`（`:1610-1614`） | 三元保护 |
+| `src/components/modules/FilesModule.tsx:1175` | `核验锁定（演示）` | `isRealDataMode ? … : …`（`:1175`） | 三元保护 |
+| `src/components/modules/SettingsModule.tsx:1825` | `已登录（演示）` | 嵌套三元 `isRealDataMode ? … : …`（`:1822-1826`） | 三元保护 |
+| `src/components/modules/SettingsModule.tsx:2012` | `演示模型名` | `isRealDataMode ? … : …`（`:2012`） | 三元保护 |
+| `src/components/modules/SettingsModule.tsx:2086` | `演示模型名` | `isRealDataMode ? … : …`（`:2086`） | 三元保护 |
+| `src/components/modules/RunsModule.tsx:1463` | `演示 / 只读` | `isRealDataMode ? '只读' : …`（`:1463`） | 三元保护 |
+| `src/components/modules/SettingsExtendedPanels.tsx:687` | `演示` 徽标 | `isRealDataMode ? '真实接口' : …`（`:687`） | 三元保护 |
+| `src/components/modules/SettingsExtendedPanels.tsx:881` | `演示配置：到点后先优雅停止…` | `isRealDataMode ? … : …`（`:879-881`） | 三元保护 |
+| `src/components/modules/SettingsExtendedPanels.tsx:927` | `0 表示不限制；仅演示配置…` | `isRealDataMode ? … : …`（`:925-927`） | 三元保护 |
+| `src/components/modules/SettingsExtendedPanels.tsx:951` | `演示配置：合并提交或 squash…` | `isRealDataMode ? … : …`（`:949-951`） | 三元保护 |
+| `src/components/modules/SettingsExtendedPanels.tsx:975` | `演示配置：关闭应用时先优雅停止…` | `isRealDataMode ? … : …`（`:973-975`） | 三元保护 |
+| `src/components/modules/RunsPanelViews.tsx:493` | `演示环境未采集宿主机 CPU/内存…` | `isRealDataMode ? … : …`（`:493`） | 三元保护 |
+| `src/components/modules/RunsPanelViews.tsx:513` | `演示/只读` | `isRealDataMode ? '只读' : …`（`:513`） | 三元保护 |
+| `src/components/modules/RouterDispatchCard.tsx:85` | `演示规则` | `isRealDataMode ? '规则判定' : …`（`:85`） | 三元保护 |
+
+### 逐条清单：仅 demo（含 demo+dev）（60）
+
+| 文件:行号 | 命中内容 | 所在条件（行号） | 结论 |
+| :--- | :--- | :--- | :--- |
+| `src/utils/customerDraftHelpers.ts:110` | `…（演示资料 §4.2）` | `generateCustomerReplyDraft`；唯一调用在 `goalsStore.ts:500-501`，real 已于 `:458-479` 提前 return | 仅 demo |
+| `src/utils/customerDraftHelpers.ts:114` | `…（演示资料 §1.3）` | 同上 | 仅 demo |
+| `src/utils/customerDraftHelpers.ts:121` | `…（演示资料 §3.1）` | 同上 | 仅 demo |
+| `src/utils/customerDraftHelpers.ts:125` | `…（演示资料 #CS-104）` | 同上 | 仅 demo |
+| `src/utils/customerDraftHelpers.ts:131` | `…（演示资料 §2.1）` | 同上 | 仅 demo |
+| `src/utils/customerDraftHelpers.ts:135` | `…（演示资料 #CS-101）` | 同上 | 仅 demo |
+| `src/data/agentCatalog.ts:225` | `alex@workspace.local（演示账号）` | `createInitialModelProviders`（`:210`）→ `INITIAL_MODEL_PROVIDERS`；`settingsStore.ts:200` real 用 `REAL_MODEL_PROVIDERS` | 仅 demo |
+| `src/data/agentCatalog.ts:244` | `alex@anthropic-demo.local（演示账号）` | 同上（`:210` / `settingsStore.ts:200`） | 仅 demo |
+| `src/stores/evidenceStore.ts:273` | `演示模式不读取目标证据链接口` | `if (!deps.isRealMode)`（`:272`） | 仅 demo |
+| `src/stores/evidenceStore.ts:300` | `演示模式不读取存证缺失接口` | `if (!deps.isRealMode)`（`:299`） | 仅 demo |
+| `src/stores/evidenceStore.ts:514` | `已删除存证（演示数据）` | `if (deps.isRealMode) return;`（`:507`） | 仅 demo |
+| `src/stores/goalsStore.ts:560` | `已结合项目演示规范起草回复草稿…` | 客服草稿流程，real 于 `:458-479` 提前 return | 仅 demo |
+| `src/stores/goalsStore.ts:944` | `按项目演示规范起草回复…` | 同上（`:458-479`） | 仅 demo |
+| `src/stores/goalsStore.ts:1283` | `开始自动模拟全拓扑流转` | `autoSimulateAllTasks`；按钮 `devSpecsVisible && !isRealDataMode`（`TasksModule.tsx:683`） | 仅 demo+dev |
+| `src/shared/localFsService.ts:788` | `…（当前为演示目录树…）` | `openDemoLocalProject`（`:745`） | 仅 demo |
+| `src/components/onboarding/FirstLaunchOnboarding.tsx:83` | `演示检测完成：…` | `if (isRealDataMode) return;`（`:81`） | 仅 demo |
+| `src/components/onboarding/FirstLaunchOnboarding.tsx:85` | `登录态检测完成（演示）` | 同上（`:81`） | 仅 demo |
+| `src/components/modals/UserProfileModal.tsx:120` | `已复制脱敏演示标识` | `if (isRealDataMode) return;`（`:117`） | 仅 demo |
+| `src/components/modules/EvidencePanelViews.tsx:999` | `演示` 徽标 | `!isRealDataMode &&`（`:997`） | 仅 demo |
+| `src/components/modules/EvidencePanelViews.tsx:2077` | `…（演示数据，刷新页面后恢复）…` | 删除按钮 `!isRealDataMode &&`（`:1078`）；store 删除在 real 直接 return（`evidenceStore.ts:507`） | 仅 demo |
+| `src/components/modules/RightPanelTabViews.tsx:409` | `演示状态` | `!isRealDataMode &&`（`:408`） | 仅 demo |
+| `src/components/modules/RightPanelTabViews.tsx:791` | `已刷新变更列表（演示数据）` | `if (source.mode === 'real') {…return;}`（`:787-789`） | 仅 demo |
+| `src/components/modals/GlobalModals.tsx:550` | `清理成功（演示）` | `isRealDataMode && type==='delete_files' → null`（`:440`） | 仅 demo |
+| `src/components/modals/GlobalModals.tsx:595` | `演示基线就绪` | `:442` real 且无 `targetWorkflow` 返回 null；有值时走 true 分支 | 仅 demo |
+| `src/components/modals/GlobalModals.tsx:679` | `…（演示操作）` | `isRealDataMode && type==='clear_memory' → null`（`:441`） | 仅 demo |
+| `src/components/modals/GlobalModals.tsx:693` | `记忆已清空（演示）` | 同上（`:441`） | 仅 demo |
+| `src/components/modules/CustomModelSourcesPanel.tsx:217` | `网关启动失败（演示）` | `if (isRealDataMode) return;`（`:210`） | 仅 demo |
+| `src/components/modules/CustomModelSourcesPanel.tsx:272` | `连接成功 · …（演示）` | `if (isRealDataMode) {…}`（`:221`）走真实分支后 return | 仅 demo |
+| `src/components/modules/CustomModelSourcesPanel.tsx:528` | `演示启动失败` | `!isRealDataMode &&`（`:521`） | 仅 demo |
+| `src/components/modals/LocalFolderModal.tsx:126` | `演示数据` 徽标 | `isDemoData && !isRealDataMode`（`:121`） | 仅 demo |
+| `src/components/modules/GoalOutputPanel.tsx:372` | `演示文件：…` | `if (isRealDataMode && !content) return;`（`:368`）；real 有内容时不走 fallback | 仅 demo |
+| `src/components/modules/GoalOutputPanel.tsx:556` | `已锁定（演示数据）` | `if (!isRealDataMode)`（`:555`） | 仅 demo |
+| `src/components/modules/GoalOutputPanel.tsx:562` | `已补登存证（演示数据）` | `if (!isRealDataMode)`（`:561`） | 仅 demo |
+| `src/components/modules/GoalOutputPanel.tsx:568` | `已归档（演示数据）` | `if (!isRealDataMode)`（`:567`） | 仅 demo |
+| `src/components/modules/ChatModule.tsx:675` | `已暂停子智能体（演示数据）` | 暂停/停止按钮 `!isRealDataMode`（`RightPanelTabViews.tsx:359`），回调仅由此触发 | 仅 demo |
+| `src/components/modules/ChatModule.tsx:677` | `已恢复子智能体（演示数据）` | 同上（`RightPanelTabViews.tsx:359`） | 仅 demo |
+| `src/components/modules/ChatModule.tsx:678` | `已停止子智能体（演示数据）` | 同上（`RightPanelTabViews.tsx:359`） | 仅 demo |
+| `src/components/modules/ChatModule.tsx:701` | `已撤销（演示数据）` | revert 入口 real 不传（`:1592-1593`、`:1879-1880`） | 仅 demo |
+| `src/components/modules/TasksModule.tsx:688` | `开发者模拟：自动将拓扑流水线…` | `devSpecsVisible && !isRealDataMode`（`:683`） | 仅 demo+dev |
+| `src/components/modules/TasksModule.tsx:691` | `模拟全流转` | 同上（`:683`） | 仅 demo+dev |
+| `src/components/modules/FilesModule.tsx:420` | `已锁定（演示数据）` | `if (!isRealDataMode)`（`:419`） | 仅 demo |
+| `src/components/modules/FilesModule.tsx:430` | `已补登存证（演示数据）` | `if (!isRealDataMode)`（`:429`） | 仅 demo |
+| `src/components/modules/FilesModule.tsx:440` | `已归档（演示数据）` | `if (!isRealDataMode)`（`:439`） | 仅 demo |
+| `src/components/modules/SettingsModule.tsx:345` | `882.7万 Token（今日演示统计）` | 热力图在 `!currentUser.isLoggedIn \|\| isRealDataMode` 的 else 分支（`:905-917`）；real 走「暂无统计」 | 仅 demo |
+| `src/components/modules/SettingsModule.tsx:698` | `演示检测完成：…` | `if (!isRealDataMode)`（`:692`） | 仅 demo |
+| `src/components/modules/SettingsModule.tsx:1026` | `演示统计数据` | 同 `:905-917` 的 else 分支 | 仅 demo |
+| `src/components/modules/SettingsModule.tsx:1072` | `近 12 个月累计消耗趋势（演示数据）` | 同上（`:905-917`） | 仅 demo |
+| `src/components/modules/SettingsModule.tsx:1540` | `…（亦可通过 URL 参数 ?dev=1 开启）` | `!isRealDataMode &&`（`:1533-1560`） | 仅 demo |
+| `src/components/modules/SettingsModule.tsx:1917` | `…本机订阅（演示）` | `isRealDataMode ? (…) : (`（`:1887`）的 demo 分支 | 仅 demo |
+| `src/components/modules/SettingsModule.tsx:1919` | `已登录 …（演示）` | 同上（`:1887`） | 仅 demo |
+| `src/components/modules/SettingsModule.tsx:2610` | `v0.9.4-preview（演示提示）` | `disabled={isRealDataMode}` + `if (isRealDataMode) return;`（`:2605-2609`） | 仅 demo |
+| `src/components/modules/RunsModule.tsx:496` | `沙箱实时仿真已启动` | `toggleSimulation`（`:493`）；按钮 `devSpecsVisible && !isRealDataMode`（`:896`） | 仅 demo+dev |
+| `src/components/modules/RunsModule.tsx:499` | `沙箱仿真已暂停` | 同上（`:493` / `:896`） | 仅 demo+dev |
+| `src/components/modules/RunsModule.tsx:909` | `仿真中 (00:…)` | 同上（`:896`） | 仅 demo+dev |
+| `src/components/modules/RunsModule.tsx:914` | `实时沙箱仿真` | 同上（`:896`） | 仅 demo+dev |
+| `src/components/modules/RunsModule.tsx:1208` | `查看沙箱终端（演示/只读）` | `isRealDataMode ? … : …`（`:1088`；demo 分支起于 `:1136`） | 仅 demo |
+| `src/components/modules/RunsModule.tsx:1508` | `# 演示环境只读回放…` | `isRealDataMode ? … : …`（`:1480`；demo 分支起于 `:1505`） | 仅 demo |
+| `src/components/modules/SettingsExtendedPanels.tsx:648` | `价格已保存（演示）` | `if (!isRealDataMode)`（`:626`） | 仅 demo |
+| `src/components/modules/SettingsExtendedPanels.tsx:1061` | `工作树列表与清理在 real 模式读取后端…` | `if (!isRealDataMode)`（`:1055`） | 仅 demo |
+| `src/components/modules/RouterDispatchCard.tsx:418` | `依据（项目内规范 · 演示资料）` | 客服回复草稿卡；数据仅由 `goalsStore.ts:500-501` 的 demo 流程产生（real 于 `:458-479` 提前 return） | 仅 demo |
+
+### 结论
+
+| 类别 | 数量 | 处理建议 |
+| :--- | ---: | :--- |
+| **默认 real 可见的违规**（真正需要修） | **0** | 本轮无需改 `src`；RC-0 曾疑似的 `RunsModule.tsx:1207` 已确认为 demo 分支（本文「十三、AC-27 口径」）。 |
+| **仅 real+`?dev=1` 可见**（待 AC-27 口径决定） | **26** | 与 RC-0 清单一一对应、归类全部正确；按现行 AC-27 口径不计入默认 real，是否在 `?dev=1` 下保留「演示/仿真/模拟」字样待产品确认。 |
+| 其余（测试/注释/死代码/三元/demo） | 119 | 无默认 real 暴露；`AgentsModule.tsx` 建议后续单独确认是否删除。 |
