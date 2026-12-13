@@ -179,7 +179,7 @@ detect()
   - 无僵尸子进程；
   - 工作区无 `.git/index.lock` 残留；
   - 端口/临时文件已释放。
-- 当前 `terminateRun` 只改前端状态，不杀真实进程。
+- 运行中终止：先把运行落为「已终止 / cancelled」终态并作废挂起审批，再对活动会话执行 `stop('user', 5000)`——先协议中断，超时后按 `graceMs` 强杀进程树。`createSession` 窗口内终止只 stop 新会话，不写 `run.started`，也不产生第二终态。
 
 ---
 

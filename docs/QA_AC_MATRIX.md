@@ -15,7 +15,7 @@
 | AC-07 | FR-SPLIT-06 | B | `e2e/journey-b.spec.ts:255`（第 5 个运行排队位）<br>`server/test/dispatcher.test.ts:275`（排队、提升、取消）<br>`server/test/m3Api.test.ts:167`（上限 2 时第 3 个排队） | e2e 未点击取消排队；未断言槽位释放后自动开始的具体 UI 状态 | M4 |
 | AC-08 | FR-RUN-02/03 | B | `server/test/be508-runQuery.test.ts:369`（步骤游标、搜索、过滤）<br>`server/test/runService.test.ts:830`（事件投影为 run_steps） | 没有运行页实时步骤 ≤ 1 秒的浏览器 e2e；无 1 万条事件滚动性能验证 | M4 |
 | AC-09 | FR-RUN-04, FR-BGT-02 | B/D | `server/test/usageService.test.ts:205`（usage_records 与 runs 汇总）<br>`server/test/rb2a-usage-cost-parity.test.ts:115`（逐事件与汇总同额）<br>`src/stores/runsStore.test.ts:51`（real 运行 DTO） | 没有运行详情与顶栏金额同步增长的 e2e；价格未知/未获取文案未端到端覆盖 | M4 |
-| AC-10 | FR-RUN-05, NFR-06 | B/E | `server/test/m3Api.test.ts:167`（终止状态与已结束再终止）<br>`server/test/process.test.ts:214`（强杀 0 残留）<br>`server/test/runService.test.ts:1258`（终止作废挂起审批） | 没有运行页确认终止 → ≤ 15 秒进程树清零 → worktree 改动保留的 e2e；需真实 procguard 环境 | M4；部分需真实资源 |
+| AC-10 | FR-RUN-05, NFR-06 | B/E | `server/test/m3Api.test.ts:167`（终止状态与已结束再终止）<br>`server/test/process.test.ts:214`（强杀 0 残留）<br>`server/test/runService.test.ts:1258`（终止作废挂起审批）<br>`server/test/rc1c-terminate-active.test.ts:270`（运行中终止只 stop 一次且只落一个 cancelled 终态）<br>`server/test/rc1c-terminate-active.test.ts:303`（createSession 窗口内终止不写 run.started）<br>`server/test/rc1c-terminate-active.test.ts:455`（终止与自然结束并发只落一个终态） | 没有运行页确认终止 → ≤ 15 秒进程树清零 → worktree 改动保留的 e2e；需真实 procguard 环境 | M4；部分需真实资源 |
 | AC-11 | FR-APV-01/02 | B/C | `server/test/runService.test.ts:870`（SENSITIVE 建审批并暂停运行）<br>`e2e/approvals.spec.ts:277`（AC-11 `test.fixme`） | 对话内审批卡未实现；`insertPendingApproval` 的 `impacts_json` 仍写 `[]`（`server/services/runService.ts:417-445`）；ApprovalDto 已暴露 `runId`/`actionKind`/`commandText`（`server/services/domainService.ts:92-101,285-293`），缺的是 UI 展示与影响范围数据；e2e 明确 fixme（`e2e/approvals.spec.ts:277`） | M4 |
 | AC-12 | FR-APV-03/04 | B/C | `e2e/approvals.spec.ts:175`（驳回必须填意见、revision=2、历史保留） | 未验证意见真正回传 Agent 并在同一会话继续执行；当前只验证 UI/API 决策与重新提交 | M4 |
 | AC-13 | FR-APV-07 | B/C | `e2e/approvals.spec.ts:208`（终态再决策 40003、状态不变） | 未断言前端「该审批已被处理」提示与自动刷新文案；只断言 API 与列表消失 | M4 |
@@ -28,11 +28,11 @@
 | AC-20 | FR-BGT-03 | D | `server/test/budgetGate.test.ts:65`（80% 当天只推一次）<br>`server/test/m3Api.test.ts:441`（80% 预警不拦截） | 没有顶栏胶囊警告色与 toast 的前端 e2e；跨天后前端重弹未覆盖 | RC1-F（服务端）；UI 归 M4 |
 | AC-21 | FR-BGT-04/05 | D | `server/test/m3Api.test.ts:441`（100% 拦截创建目标/任务/运行，审批不受影响）<br>`server/test/be506b-task-api.test.ts:313`（任务门禁保留 40904） | 发送消息的 40904 无专门测试；没有禁用按钮和就地说明的前端 e2e | RC1-F（服务端）；UI 归 M4 |
 | AC-22 | FR-BGT-06 | D | `server/test/m3Api.test.ts:441`（调高预算后立即解除拦截）<br>`server/test/budgetGate.test.ts:233`（100% 新启动仍拦截） | 没有预算设置页保存 → 顶栏/按钮即时解除的前端 e2e | RC1-F（服务端）；UI 归 M4 |
-| AC-23 | FR-SET-05, NFR-02 | B/D | `server/test/be403-catalogSync.test.ts:149`（响应/错误/日志/SSE/数据库/待同步快照无完整 Key）<br>`server/test/m3Api.test.ts:377`（幂等记录与原始数据库字节脱敏） | 未见真实日志文件落盘扫描的独立 e2e；当前为受控测试内的日志/响应/SSE 捕获 | RC1-E（纳入安全矩阵回归） |
+| AC-23 | FR-SET-05, NFR-02 | B/D | `server/test/be403-catalogSync.test.ts:149`（响应/错误/日志/SSE/数据库/待同步快照无完整 Key）<br>`server/test/m3Api.test.ts:377`（幂等记录与原始数据库字节脱敏）<br>`server/test/qa504-security-matrix.test.ts:184`（写路由伪造 Origin 动态枚举抽样）<br>`server/test/qa504-security-matrix.test.ts:285`（非回环绑定拒绝）<br>`server/test/qa504-security-matrix.test.ts:354,382`（日志/响应/stateEvents/SSE Key 脱敏） | 未见真实日志文件落盘扫描的独立 e2e；实际 listener 枚举未做（只验证配置拒绝，未对运行中监听套接字逐个核对绑定地址） | RC1-E（已交付安全矩阵 a 段）；listener 枚举归 M4 |
 | AC-24 | FR-SET-06 | B | `server/test/be404-gatewayRoutes.test.ts:428`（Provider 连接测试）<br>`server/test/be405a-env-injector.test.ts:207`（Codex 注入 env/config）<br>`server/test/real/qa502-journey-b.test.ts:187`（默认跳过，需 QA502 环境） | 生产仍以 `gateway: null` 注册；没有真实 Magpie 网关 + Codex CLI 的 gateway 模式旅程，也没有厂商维度用量归属实测 | 需要真实资源 |
 | AC-25 | FR-SET-07 | B/E | `server/test/worktree.test.ts:406`（脏工作区/未合并提交 40920）<br>`server/test/worktree.test.ts:611`（自动清理跳过未满足条件项） | 没有清理已结束工作树 UI → 跳过脏 worktree 并显示原因的前端 e2e | M4 |
-| AC-26 | FR-SYS-04 | E | `src/services/sseClient.test.ts:46`（1→2→5→10→30 秒退避）<br>`src/services/sseClient.test.ts:82`（携带 Last-Event-ID）<br>`src/services/sseClient.test.ts:124`（40903 刷新快照）<br>`server/test/streamApi.test.ts:53`（服务端续传）<br>`server/test/streamApi.test.ts:80`（超窗 40903） | 无浏览器断线 10 秒后恢复且事件无缺失/重复的 e2e；单元测试分别覆盖两端 | RC1-F（服务端故障演练）；浏览器 e2e 归 M4 |
-| AC-27 | FR-SYS-08, NFR-09 | 全部 | `e2e/real-mode-text.spec.ts:50`（real 一级页与设置分区扫描）<br>`e2e/workflows-preview.spec.ts:11`（编排页 real 预览无仿真字样） | 运行页展开步骤后的文字、toast/菜单/交互弹窗、Agents 页仍未扫描；本矩阵只认默认 real，不含 `?dev=1` | RC1-A |
+| AC-26 | FR-SYS-04 | E | `src/services/sseClient.test.ts:46`（1→2→5→10→30 秒退避）<br>`src/services/sseClient.test.ts:82`（携带 Last-Event-ID）<br>`src/services/sseClient.test.ts:124`（40903 刷新快照）<br>`server/test/streamApi.test.ts:53`（服务端续传）<br>`server/test/streamApi.test.ts:80`（超窗 40903）<br>`server/test/qa503-fault-drills.test.ts:300`（SSE 续传补齐断线事件且无缺失无重复）<br>`server/test/qa503-fault-drills.test.ts:371`（超窗 40903）<br>`server/test/qa503-fault-drills.test.ts:242`（重启中断标为已终止） | 无浏览器断线 10 秒后恢复且事件无缺失/重复的 e2e；浏览器侧断网/杀进程 e2e 未做，服务端故障演练已由 qa503 覆盖 | RC1-F（服务端故障演练 a 段已交付）；浏览器 e2e 归 M4 |
+| AC-27 | FR-SYS-08, NFR-09 | 全部 | `e2e/real-mode-text.spec.ts:198`（real 一级页与设置分区扫描）<br>`e2e/real-mode-text.spec.ts:89`（real 运行详情、步骤展开含原始事件加载完成、运行日志弹层）<br>`e2e/real-mode-text.spec.ts:178`（demo 暂停控件正向对照）<br>`e2e/workflows-preview.spec.ts:11`（编排页 real 预览无仿真字样） | toast/菜单/交互弹窗、Agents 页仍未扫描；本矩阵只认默认 real，不含 `?dev=1` | RC1-A（运行页 a 段已交付） |
 | AC-28 | FR-APP-01 | E | 未发现自动化用例 | 没有 Electron 关闭窗口三选一、托盘继续运行或终止全部任务的实现/测试；当前只有设置页 closeStrategy 本地枚举 | M4 |
 | AC-29 | 全链路 | B | `server/test/real/qa502-journey-b.test.ts:187`（默认无环境变量即跳过）<br>`server/test/codexAdapter.real.test.ts:64,161`、`server/test/claudeAdapter.real.test.ts:172,208,337`（需 `NEXUS_REAL_AGENT_TESTS=1`，否则跳过） | 没有干净 Windows 安装包上的 Codex CLI + Claude Code 各跑一遍旅程 B；缺真实安装、登录、网关和长链路资源 | 需要真实资源 |
 
@@ -41,6 +41,7 @@
 - 只覆盖默认 real 模式，例如 `/?autostart=1`，不包括显式 `?dev=1`。
 - 依据：`docs/PRD.md:271` 把总管委派、多角色频道、私信、协同仿真限定在 `?dev=1`；当前检出中的 AC-27 在 `docs/PRD.md:525`（FR-SYS-08 / NFR-09）。任务描述中的 `:546` 在当前文件落在改进建议 S-04，`:546-548` 可确认 real 隐藏开发者分区与暂停/继续，但它不是 AC-27 行。
 - 运行页暂停/继续的隐藏同属 PRD FR-RUN-08 / S-06（`docs/PRD.md:323`、`:548`），由 RC1-A 补同屏锚点与 demo 正向对照。
+- `src/components/modules/RunsModule.tsx:1207` 的「查看沙箱终端（演示/只读）」位于 `isRealDataMode ? ... : ...` 的 demo 分支（real 分支从 `:1088` 起、demo 分支从 `:1136` 起），real 下不可达；RC-0 把它判为 real 可见违规属于误判，不需要修改。
 
 ## 文档引用但实际不存在的 e2e 文件
 
@@ -52,7 +53,7 @@
 | `e2e/runs` | AC-08、AC-10 | `server/test/be508-runQuery.test.ts:369`、`server/test/runService.test.ts:830`、`server/test/m3Api.test.ts:167`、`server/test/process.test.ts:214` |
 | `e2e/budget` | AC-09、AC-20～22 | `server/test/budgetGate.test.ts:65,202,233`、`server/test/m3Api.test.ts:441`、`server/test/usageService.test.ts:205` |
 | `e2e/merge` | AC-15～16 | `server/test/be502-merge.test.ts:252,306,337,368` |
-| `e2e/reconnect` | AC-26 | `src/services/sseClient.test.ts:46,82,124`、`server/test/streamApi.test.ts:53,80` |
+| `e2e/reconnect` | AC-26 | `src/services/sseClient.test.ts:46,82,124`、`server/test/streamApi.test.ts:53,80`、`server/test/qa503-fault-drills.test.ts:242,300,371` |
 | `real-agents`（原文无 `e2e/` 前缀） | AC-10、AC-23～25 | `server/test/process.test.ts:214`、`server/test/be403-catalogSync.test.ts:149`、`server/test/worktree.test.ts:406,611`；真实链路见默认跳过的 `server/test/real/qa502-journey-b.test.ts:187` |
 
 另：同一映射中的 `server/test/merge` 也不存在；合并测试实际位于 `server/test/be502-merge.test.ts`。

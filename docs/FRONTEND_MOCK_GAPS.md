@@ -111,8 +111,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 运行列表 | ~~3 个演示运行~~ real 分页读取运行列表；demo 仍用 `INITIAL_RUNS` | `src/stores/runsStore.ts:161-208` | `GET /api/v1/runs` | real 已接入 |
 | 运行详情 | ~~`steps` 演示日志~~ real 读取运行详情、步骤游标和单事件；demo 仍用种子数据 | `src/stores/runsStore.ts:209-344` | `GET /api/v1/runs/:id`、`/steps`、`/events/:seq` | real 已接入 |
-| 暂停/继续 | demo 仍本地改状态；real 后端没有暂停/恢复接口，页面仍渲染禁用按钮 | `togglePauseRun`；`src/components/modules/RunsPanelViews.tsx:186-205,807-823` | `PATCH /runs/:id/state` | **MVP 不做（暂停/恢复已暂缓）**；依据 PRD FR-RUN-08、S-06，real 模式应隐藏控件。按 `rc-mainline@3f99517` 复核：real 仍显示「暂停 · 未接入 / 继续 · 未接入」，隐藏由 RC1-A 处理，本单不记其结果 |
-| 终止 | ~~本地改 `已终止`、running 步骤转 failed~~ real 调终止接口并刷新运行；demo 仍本地改 | `src/stores/runsStore.ts:490-528`；`server/services/runService.ts:1374-1392,1131-1133`；`server/routes/m3Routes.ts:355` | `POST /api/v1/runs/:id/terminate` | real 已接入；当前基线先改库并作废审批，适配器会话在事件循环到达下一事件时才 stop，运行中会话的提前停止仍是缺口 |
+| 暂停/继续 | demo 仍本地改状态；real 后端没有暂停/恢复接口，RC1-A 已交付 real 下隐藏暂停控件 | `togglePauseRun`；`src/components/modules/RunsPanelViews.tsx:186-205,807-823` | `PATCH /runs/:id/state` | **MVP 不做（暂停/恢复已暂缓）**；依据 PRD FR-RUN-08、S-06，real 模式隐藏控件，`e2e/real-mode-text.spec.ts:89` 断言 `runs-panel-pause-btn` 为 0 且同屏锚点可见，`:178` 为 demo 正向对照 |
+| 终止 | ~~本地改 `已终止`、running 步骤转 failed~~ real 调终止接口并刷新运行；demo 仍本地改 | `src/stores/runsStore.ts:490-528`；`server/services/runService.ts:1374-1392,1131-1133`；`server/routes/m3Routes.ts:355` | `POST /api/v1/runs/:id/terminate` | real 已接入；运行中终止先落「已终止 / cancelled」终态，再对活动会话 `stop('user', 5000)`（先协议中断，超时后按 graceMs 强杀进程树）；`createSession` 窗口内只 stop 新会话，不写 `run.started`，不产生第二终态。`server/test/rc1c-terminate-active.test.ts:270,303,336,455` 覆盖 |
 | 下发指令 | 运行页 real 仍禁用并提示未接入；后端会话消息接口已支持运行中 steer 或无能力时下一轮降级 | `sendRunInstruction`；`conversationService` | `POST /api/v1/conversations/:id/messages` | 部分实现；运行页尚未调用，独立 `/runs/:id/steer` 不存在 |
 | 保存步骤为存证 | ~~本地新增存证~~ real 调 `save-evidence`，服务端计算哈希并幂等重放；demo 仍本地 | `src/stores/runsStore.ts:583-620` | `POST /api/v1/runs/:id/save-evidence` | real 已接入 |
 | 沙箱终端 | ~~只读演示文本~~ real 读取只读日志并按游标续拉；demo 仍回放演示文本 | `src/stores/runsStore.ts:345-390`；`RunsModule.tsx:1457-1493` | `GET /api/v1/runs/:id/logs` | real 日志已接入；未连接交互式 PTY |
@@ -326,4 +326,5 @@
 - AC-27 的责任范围是**默认 real 模式**（例如 `/?autostart=1`），不包括显式开发者模式 `?dev=1`。依据：`docs/PRD.md:271` 规定总管委派、多角色频道、私信、协同仿真只允许在 `?dev=1` 可达；`docs/PRD.md:525` 是当前检出中的 AC-27 行（FR-SYS-08 / NFR-09）。任务描述里提到的 `:546` 在当前文件中落在设置分区说明，`PRD.md:546-548` 同时确认 real 隐藏开发者分区与暂停/继续。
 - 默认 real 模式下，全部页面可见文字和真实数据不得出现「演示 / 仿真 / 模拟」或示例数据；`?dev=1` 的开发者内容不计入 AC-27。
 - 运行页暂停/继续依据 FR-RUN-08 与 S-06（`docs/PRD.md:323`、`:548`）属于 MVP 不做，默认 real 必须隐藏控件；demo 可保留用于视觉回归。
-- 现有扫描入口为 `e2e/real-mode-text.spec.ts`；RC-1-A 负责补充运行页展开步骤后的可见文字扫描、同屏锚点和 demo 正向对照。
+- 现有扫描入口为 `e2e/real-mode-text.spec.ts`；RC-1-A 已补运行页运行详情、步骤展开（含原始事件加载完成）和运行日志弹层（`:89`），并保留 demo 暂停控件正向对照（`:178`）。
+- `src/components/modules/RunsModule.tsx:1207` 的「查看沙箱终端（演示/只读）」位于 `isRealDataMode ? ... : ...` 的 demo 分支（real 分支从 `:1088` 起、demo 分支从 `:1136` 起），real 下不可达；RC-0 把它判为 real 可见违规属于误判，不需要修改。

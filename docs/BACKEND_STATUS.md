@@ -492,7 +492,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 
 | 页面/区域 | 现状 | 证据 |
 | :--- | :--- | :--- |
-| 运行页 `RunsModule` | demo 仍用 `INITIAL_RUNS`；real 已接列表/详情/步骤/原始事件/只读日志/终止/排队/步骤保存为存证（FE-04a、BE-503b）；运行页 steer 与发起新运行仍禁用；暂停/继续属于 MVP 范围外，real 应隐藏而非展示“未接入” | `src/stores/runsStore.ts`；`src/components/modules/RunsModule.tsx`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
+| 运行页 `RunsModule` | demo 仍用 `INITIAL_RUNS`；real 已接列表/详情/步骤/原始事件/只读日志/终止/排队/步骤保存为存证（FE-04a、BE-503b）；运行页 steer 与发起新运行仍禁用；暂停/继续属于 MVP 范围外，RC1-A 已交付 real 下隐藏暂停控件（`e2e/real-mode-text.spec.ts:89,178`） | `src/stores/runsStore.ts`；`src/components/modules/RunsModule.tsx`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
 | 编排页 `WorkflowsModule` | `INITIAL_WORKFLOWS`；新建/发布/试运行本地模拟 | `src/data/initialData.ts:1183-1191`；`src/stores/runsStore.ts:154-156`；`docs/FRONTEND_MOCK_GAPS.md` §6 |
 | 智能体模块 | `INITIAL_AGENTS`；能力/模型配置为演示目录 | `src/stores/settingsStore.ts:206`；`src/data/initialData.ts:1363` |
 | 收件箱通知 | ~~审批已 real；通知后端已落库（BE-507a），但前端 `notifications` 仍是 `INITIAL_NOTIFICATIONS`~~ FE-06a（M1-3，`b20845d`）已接通知列表/read-all 与收件箱 real 数据 | `src/stores/inboxStore.ts`；`server/services/notificationService.ts` |
@@ -516,7 +516,7 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 - `server/app.ts:348` 仍以 `createGatewayRouter({ gateway: null, catalog })` 注册网关路由；`GET /gateway` 如实返回未配置，启停返回 `42201`，不能把 GatewayManager 的单测当成生产已接线。
 - `server/app.ts:274-275` 的 real bootstrap 中 `workflows` 与 `agents` 均为空数组；`server/app.ts:323` 的 `createAgentRouter` 只注册 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:75-132`），不存在 `GET /api/v1/agents`、`POST /api/v1/agents` 等智能体 CRUD。
 - `server/services/runService.ts:37` 的 `TIMEOUT_CLASS` 固定为 `coding`；`RunTimeoutTracker` 已实际执行，但 goals/tasks 尚无 `timeout_class` 字段，不能按 chat/coding/long 动态选档。
-- `server/services/runService.ts:1374-1392` 的 `terminate()` 当前只取消排队或把数据库中的运行状态改为「已终止」，并作废挂起审批；运行中的适配器会话要等到事件循环下一条事件才在 `runService.ts:1131-1133` 调用 `session.stop('user', 5000)`。终止的 HTTP 入口是 `POST /api/v1/runs/:id/terminate`（`server/routes/m3Routes.ts:355`）；`PATCH /api/v1/runs/:id/state` 属于 **MVP 不做（暂停/恢复已暂缓，`docs/PRD.md:108`、`:323`、`:533`、`:548`）**，不是遗漏接口。
+- `server/services/runService.ts:1374-1392` 的 `terminate()` 先把运行落为「已终止 / cancelled」终态并作废挂起审批，再对 `activeSessions` 中的活动会话执行 `stop('user', 5000)`：先协议中断，超时后按 `graceMs` 强杀进程树。`createSession` 窗口内终止只 stop 新会话，不写 `run.started`，也不产生第二终态。终止的 HTTP 入口是 `POST /api/v1/runs/:id/terminate`（`server/routes/m3Routes.ts:355`）；`PATCH /api/v1/runs/:id/state` 属于 **MVP 不做（暂停/恢复已暂缓，`docs/PRD.md:108`、`:323`、`:533`、`:548`）**，不是遗漏接口。
 
 | # | 项目 | 2026-12-12 结论 | 证据 / 仍缺什么 |
 | :---: | :--- | :--- | :--- |
@@ -638,7 +638,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - BE-333b（已按读模型完成，`1cdbef1`）：不再给 `sse_log` 加 payload 列；SSE 只发通知，`RunDto` 提供 queuePosition/branch，前端收到 `run.updated` 后重拉。遗留：前端 store 还没消费 `snap.runs`（留给 FE-03/FE-04）；`RealRunSnapshot` 是手写的 RunDto 镜像；requeue 幂等测试只覆盖「已结束」路径，「已在队列或正在执行」时不补发事件这条没有测到。
 - BE-310c（合入 `4ab766c`，源分支 `feat/be-310b-job-members` @ `6401113`）：procguard job-info 运行期刷新 Job 成员 PID（`--job-info-interval-ms`，默认 0 时不变），processManager 保留 job-info 并提供 `readJobMembers`；BE-310 第二段：Codex 一半已满足（2026-12-09 产品宿主复测通过）；Claude 一半仍缺产品宿主复测，暂时不关闭。遗留：轮询（1000ms）会漏掉短命进程；`process-jobs/` 在自然退出和崩溃后都会残留，清理责任未定；`refreshFailures` 已在 VR-212 脚本单补上（`7d725b7`）；`updatedAt` 是毫秒级 epoch 数字；`thread::spawn` 失败时会泄漏句柄；~~P2 的断链断言对时序敏感，建议改成有界轮询~~；FIX-S2（`2ef4f3a`）改为按父子 `createdAt` 判定断链，未采用有界轮询。另外 `processManager.ts:61` 的注释仍写 BE-310b、`p2b-vr212-procguard.mjs` 头部用法注释仍是旧 `CREATE_SUSPENDED` 说法，留给下一张代码单。
 - FE-10 10b：~~real 模式交互 toast / 菜单 / 弹窗仍含「演示」文案（位置见上表）~~（AUDIT-BS627：不带 `?dev=1` 的 real 下可触达命中为 0；上表第 617 行 H4 是长文案，不是「演示」位置）；~~同类还有 `evidenceStore:157` 的删除 toast~~（`evidenceStore:152` 有 real 守卫）。仍需补「demo 与 `?dev=1` 下仍可见」的自动化回归（不带 `?dev=1` 的 real 下已无可触达的「演示」文案，无需再改文案）。（2026-12-10 状态更新：10b 已合入 `5273016`，交付口径见上表 FE-10 行；AUDIT-BS627 已完成逐处复核，上述 real 文案两项据此划掉。）
-- AC-27 的页面文字扫描（`e2e/real-mode-text.spec.ts`）覆盖一级页面、10 个设置分区、个人资料弹窗 3 个 tab；~~不覆盖点击后才出现的 toast / 菜单 / 弹窗~~。toast、菜单、其他交互弹窗、Agents 页仍未扫描；`e2e/real-mode-interactions.spec.ts` 只验证入口，不做禁词扫描；示例数据没有语义校验。（2026-12-10 状态更新：10b 已新增该交互入口矩阵；上述禁词扫描缺口仍在。）
+- AC-27 的页面文字扫描（`e2e/real-mode-text.spec.ts:198`）覆盖一级页面、10 个设置分区、个人资料弹窗 3 个 tab；`e2e/real-mode-text.spec.ts:89` 覆盖运行页运行详情、步骤展开（含原始事件加载完成）和运行日志弹层，`:178` 为 demo 暂停控件正向对照；~~不覆盖点击后才出现的 toast / 菜单 / 弹窗~~。toast、菜单、其他交互弹窗、Agents 页仍未扫描；`e2e/real-mode-interactions.spec.ts` 只验证入口，不做禁词扫描；示例数据没有语义校验。（2026-12-13 状态更新：RC-1-A 已补运行页；上述禁词扫描缺口仍在。）
 - `npm ci` 仍报告 3 个依赖漏洞（1 moderate / 1 high / 1 critical），既有依赖未处理。
 - ~~VR-212 预算状态文件在 `%TEMP%\nexus-p2b\call-budget.json`：删掉等于重置，文件缺失时 `readCallBudget()` 默认返回 `{used:0, limit:8}`（闸门形同虚设）。~~ 已在 S1（`1d95fc1`）改到 `%LOCALAPPDATA%\nexus-p2b\call-budget.json`，缺失时 fail-closed。
 - `post_kill_15s` 实际是 15 秒窗口内的轮询，残留清零就提前返回（本次 `elapsedMs=614`），字段名容易误读成「等满 15 秒」。
@@ -695,7 +695,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | BE-507 | 507a 已合入：Inbox 聚合/排序/等待时长、`inbox.updated` 防抖、通知落库/查询/read-all、S-02 分类解除、S-13 条件筛选与 `42230` 门禁、`POST /tasks/:id/unblock`；507b 待办：S-13 的真实续接执行归 BE-508b（M1-4 `b3efcc3` 已完成 508b；508c 待真实 CLI 原生续接实测） |
 | BE-403 | 403a 已合入：厂商新建/修改/删除事务提交后同步 Magpie，密钥随 `provider_secrets` 更新，网关失败记录待同步并可重试，AC-23 脱敏覆盖接口/日志/SSE/数据库/待同步快照；403b 待办：生产动态网关地址与 Admin Key 注册，依赖 BE-402b |
 | BE-404 | 404a 已合入：`GET /gateway`、`POST /gateway/start|stop`、`POST /model-providers/:id/test` 路由与契约测试；404b 待办：生产启停依赖 BE-402b，当前 `server/app.ts` 以 `gateway: null` 注册 |
-| FE-04 | 04a 已合入：real 运行列表/详情/分页、步骤时间线与原始事件、只读日志、用量来源、终止、排队位/取消/提到队首、steer 能力查询与门禁展示；04b 待办：real 下 steer、暂停/继续、发起新运行仍禁用或提示未接入。按 `rc-mainline@3f99517` 复核：步骤保存为存证已在 real 接线（`src/stores/runsStore.ts:583-620`、`POST /runs/:id/save-evidence`）；暂停/继续按 PRD 属 MVP 不做。 |
+| FE-04 | 04a 已合入：real 运行列表/详情/分页、步骤时间线与原始事件、只读日志、用量来源、终止、排队位/取消/提到队首、steer 能力查询与门禁展示；04b 待办：real 下 steer、发起新运行仍禁用或提示未接入；暂停/继续按 PRD 属 MVP 不做，RC1-A 已交付 real 下隐藏暂停控件（`e2e/real-mode-text.spec.ts:89,178`）。按 `rc-mainline@3f99517` 复核：步骤保存为存证已在 real 接线（`src/stores/runsStore.ts:583-620`、`POST /runs/:id/save-evidence`）。 |
 | FE-01 | 01a 已合入：项目列表/打开/刷新/归档、最近项目按 `last_opened_at`、app-state 引导、预算胶囊三态与明细、S-07 预算预填、断线提示；01b 当时待办：real 下登录态检测仍禁用并标注「未接入」。后续 FE-08a 已把设置页检测接到 `GET /agents/detect`；首次启动引导页按钮仍禁用，见第九节第 15 条与 QA 矩阵 AC-01/02。 |
 | 验证 | `NEXUS_SQLITE_DRIVER=node:sqlite npm test`：612 tests / 605 pass / 0 fail / 7 skipped；`npm run build:procguard` EXIT 0；文档改动只检查 `git diff --check`、UTF-8 无 BOM 与原换行 |
 
