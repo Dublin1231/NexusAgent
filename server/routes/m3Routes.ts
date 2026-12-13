@@ -7,7 +7,8 @@ import type { CatalogService } from '../services/catalogService';
 import type { EvidenceService } from '../services/evidenceService';
 import { runIdempotent } from '../services/idempotency';
 import type { Dispatcher } from '../orchestrator/dispatcher';
-import type { RunService } from '../services/runService';
+import { runGoalId, type RunService } from '../services/runService';
+import { appendGoalUserMessage } from '../services/conversationService';
 import {
   RUN_QUERY_STATUSES,
   RUN_STEP_KINDS,
@@ -410,6 +411,22 @@ export function createM3Router(d: M3Deps): express.Router {
   );
   r.post('/api/v1/runs/:id/terminate', handle((req) => d.runs.terminate(req.params.id, LOCAL_USER)));
   r.post('/api/v1/runs/:id/resume', handle((req) => d.runs.resume(req.params.id, LOCAL_USER)));
+  r.post(
+    '/api/v1/runs/:id/steer',
+    handleAsync(async (req) => {
+      const c = new Checker(body(req));
+      const instruction = c.str('instruction', { required: true, max: 8000, label: '引导指令' })!;
+      c.done();
+      const run = d.runs.get(req.params.id);
+      const goalId = runGoalId(d.db, run.id);
+      if (goalId) {
+        // 与会话路径同序：预算检查 -> 消息落库 -> steer；无关联目标时只 steer、不落库
+        d.budget.assertNotPaused('运行中追加指令');
+        appendGoalUserMessage(d.db, goalId, instruction);
+      }
+      return d.runs.steer(run.id, instruction);
+    })
+  );
   r.post(
     '/api/v1/runs/:id/cancel-queue',
     handleAsync(async (req) => d.dispatcher.cancelQueued(req.params.id, LOCAL_USER))

@@ -203,6 +203,21 @@ export const RunsModule: React.FC = () => {
   const visibleRuns =
     executorFilter === 'all' ? runs : runs.filter((r) => r.agentName === executorFilter);
   const selectedRun = visibleRuns.find((r) => r.id === activeRunId) || visibleRuns[0] || runs[0];
+  const realSteerReady =
+    !!selectedRun &&
+    selectedRun.status === '运行中' &&
+    selectedRun.steerCapability.loaded &&
+    selectedRun.steerCapability.status === 'verified';
+  const canSendSteer = !isBudgetPaused && (!isRealDataMode || realSteerReady);
+  const steerPlaceholder = !isRealDataMode
+    ? '下发运行时干预指令 (steer)，调整执行路径...'
+    : !selectedRun || selectedRun.status !== '运行中'
+    ? '仅运行中的任务可下发干预指令'
+    : !selectedRun.steerCapability.loaded
+    ? '正在检查当前执行者的 steer 能力'
+    : selectedRun.steerCapability.status !== 'verified'
+    ? '当前执行者未通过 steer 能力验证'
+    : '下发运行时干预指令 (steer)，调整执行路径...';
 
   useEffect(() => {
     if (!isRealDataMode) return;
@@ -1255,7 +1270,7 @@ export const RunsModule: React.FC = () => {
                 )}
                 {isRealDataMode && (
                   <div className="px-3 py-1.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-bg)] text-[11.5px] text-[var(--color-text-secondary)]">
-                    运行时干预未接入。
+                    运行时干预已接入：仅运行中的任务可下发，且执行者需通过 steer 能力验证。
                     {selectedRun.steerCapability.loaded
                       ? ` 当前执行者 steer 能力：${
                           selectedRun.steerCapability.status === 'verified'
@@ -1297,31 +1312,22 @@ export const RunsModule: React.FC = () => {
                   <input
                     type="text"
                     value={steerInput}
-                    disabled={isBudgetPaused || isRealDataMode}
+                    disabled={!canSendSteer}
                     onChange={(e) => setSteerInput(e.target.value)}
                     onKeyDown={(e) => {
-                      if (
-                        e.key === 'Enter' &&
-                        steerInput.trim() &&
-                        !isBudgetPaused &&
-                        !isRealDataMode
-                      ) {
+                      if (e.key === 'Enter' && canSendSteer && steerInput.trim()) {
                         sendRunInstruction(selectedRun.id, steerInput);
                         setSteerInput('');
                       }
                     }}
-                    placeholder={
-                      isRealDataMode
-                        ? '运行时干预未接入'
-                        : '下发运行时干预指令 (steer)，调整执行路径...'
-                    }
+                    placeholder={steerPlaceholder}
                     className="flex-1 min-w-0 bg-transparent text-[13px] text-[var(--color-text)] placeholder:text-[var(--color-text-secondary)] focus:outline-none disabled:opacity-50"
                   />
                   <button
                     type="button"
-                    disabled={isBudgetPaused || isRealDataMode || !steerInput.trim()}
+                    disabled={!canSendSteer || !steerInput.trim()}
                     onClick={() => {
-                      if (steerInput.trim() && !isBudgetPaused && !isRealDataMode) {
+                      if (canSendSteer && steerInput.trim()) {
                         sendRunInstruction(selectedRun.id, steerInput);
                         setSteerInput('');
                       }

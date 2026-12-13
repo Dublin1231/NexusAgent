@@ -585,11 +585,10 @@ export const API_CONTRACT_SPECIFICATIONS: EndpointContractSpec[] = [
     cacheStrategy: 'SSE 增量日志流 + 环形缓冲区 (RingBuffer) 限制内存峰值',
     validationRules: [
       { field: 'runId', type: 'string', required: true, constraint: '运行实例 ID' },
-      { field: 'instruction', type: 'string', required: true, constraint: '非空，长度 1..1000 字符' },
+      { field: 'instruction', type: 'string', required: true, constraint: '非空，长度 1..8000 字符（与会话消息一致）' },
     ],
     requestExample: JSON.stringify(
       {
-        runId: 'run-1',
         instruction: '优先执行 ChatPanel 组件快照对比测试',
       },
       null,
@@ -603,9 +602,8 @@ export const API_CONTRACT_SPECIFICATIONS: EndpointContractSpec[] = [
         timestamp: 1760087380000,
         revision: 1029,
         data: {
-          stepId: 'rs-1760087380000',
-          title: '动态指令注入: 优先执行 ChatPanel 组件快照对比测试',
-          status: 'completed',
+          runId: 'run-1',
+          delivery: 'steer',
         },
       },
       null,
@@ -647,51 +645,6 @@ export const API_CONTRACT_SPECIFICATIONS: EndpointContractSpec[] = [
           id: 'wf-custom-1',
           version: 'v0.1 草稿',
           status: '草稿',
-        },
-      },
-      null,
-      2
-    ),
-  },
-  {
-    id: 'contract-agents',
-    mockSourceConstant: 'INITIAL_AGENTS (AgentConfig[])',
-    entityName: 'AgentConfig (智能体角色与模型/工具/权限配置)',
-    moduleName: '智能体模块 (AgentsModule)',
-    method: 'POST',
-    path: '/api/v1/agents',
-    summary: '注册新智能体角色、更新 System Prompt 指令集、配置主备模型容灾及沙箱权限边界',
-    slaTargetMs: 70,
-    cacheStrategy: '配置变更写穿缓存 (Write-Through) + 版本 Diff 历史归档',
-    validationRules: [
-      { field: 'name', type: 'string', required: true, constraint: '唯一标识 slug，匹配 /^[a-z0-9-_]+$/i' },
-      { field: 'runtime', type: 'string', required: true, constraint: '已安装的本地或远程 Runner 标识' },
-      { field: 'model', type: 'string', required: true, constraint: '主模型不得与备用模型完全相同' },
-      { field: 'temperature', type: 'number', required: false, constraint: '浮点数 0.0 <= temp <= 1.0' },
-    ],
-    requestExample: JSON.stringify(
-      {
-        name: 'fullstack-dev',
-        displayName: '全栈开发工程师',
-        runtime: 'Codex',
-        model: 'gpt-6.1-sol',
-        fastMode: true,
-      },
-      null,
-      2
-    ),
-    responseExample: JSON.stringify(
-      {
-        code: 0,
-        message: 'OK',
-        traceId: 'nx-m9x8g7-3d4e5f',
-        timestamp: 1760087420000,
-        revision: 1031,
-        data: {
-          id: 'agent-1760087420000',
-          name: '全栈开发工程师',
-          status: '就绪',
-          currentVersion: 'v1.0',
         },
       },
       null,

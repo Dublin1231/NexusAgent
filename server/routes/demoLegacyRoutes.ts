@@ -4,10 +4,6 @@ import {
   okResponse,
   failResponse,
   validateSendMessageReq,
-  validateCreateTaskReq,
-  validateVerifyEvidenceReq,
-  validateApprovalDecisionReq,
-  validateCreateAgentReq,
 } from '../../src/shared/apiContracts';
 import type { DemoStore } from '../services/demoStore';
 
@@ -40,98 +36,6 @@ export function createDemoLegacyRouter(store: DemoStore): express.Router {
         reply: aiReplyText,
       })
     );
-  });
-
-  router.post('/api/v1/tasks', (req, res) => {
-    const validation = validateCreateTaskReq(req.body || {});
-    if (!validation.ok) {
-      return res
-        .status(422)
-        .json(failResponse(ApiStatusCode.VALIDATION_FAILED, '任务参数校验未通过', validation.errors));
-    }
-    const { title, ownerId, branch, dependencies } = validation.value;
-    const newTask = {
-      id: `task-${Date.now()}`,
-      number: `${store.tasks.length + 1}.`,
-      title,
-      description: `由工作台指派生成: ${title}`,
-      status: '进行中' as const,
-      ownerId,
-      ownerName: 'Codex',
-      upstreamName: '代码合并 (4.)',
-      branch,
-      startedAt: '刚刚',
-      duration: '预计 30m',
-      progress: 0,
-      fileCount: 1,
-      primaryFile: '执行计划.md',
-      additions: 12,
-      deletions: 0,
-      latestCommitMsg: '自动创建子研发任务节点',
-      latestCommitHash: '99c1d2e',
-      latestCommitTime: '刚刚',
-      nextStep: '分发代码实现',
-      notes: title,
-      dependencies,
-    };
-    store.tasks.push(newTask);
-    res.json(okResponse(newTask));
-  });
-
-  router.patch('/api/v1/evidence/:fileId/verify', (req, res) => {
-    const validation = validateVerifyEvidenceReq({
-      ...req.body,
-      fileId: req.params.fileId,
-    });
-    if (!validation.ok) {
-      return res
-        .status(422)
-        .json(failResponse(ApiStatusCode.VALIDATION_FAILED, '存证核验参数不合法', validation.errors));
-    }
-    const { fileId, status, note } = validation.value;
-    res.json(okResponse({ fileId, status, note, verifiedAt: '刚刚' }));
-  });
-
-  router.post('/api/v1/runs/:runId/steer', (req, res) => {
-    const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
-    if (!instruction) {
-      return res.status(422).json(
-        failResponse(ApiStatusCode.VALIDATION_FAILED, '引导指令不能为空', [
-          { field: 'instruction', rule: 'required', message: '请输入有效的沙箱引导指令' },
-        ])
-      );
-    }
-    res.json(
-      okResponse({
-        runId: req.params.runId,
-        stepId: `rs-${Date.now()}`,
-        instruction,
-        status: 'completed',
-      })
-    );
-  });
-
-  router.post('/api/v1/agents', (req, res) => {
-    const validation = validateCreateAgentReq(req.body || {});
-    if (!validation.ok) {
-      return res
-        .status(422)
-        .json(failResponse(ApiStatusCode.VALIDATION_FAILED, '智能体创建参数校验失败', validation.errors));
-    }
-    res.json(okResponse({ id: `agent-${Date.now()}`, ...validation.value, status: '就绪' }));
-  });
-
-  router.post('/api/v1/approvals/:approvalId/decision', (req, res) => {
-    const validation = validateApprovalDecisionReq({
-      ...req.body,
-      approvalId: req.params.approvalId,
-    });
-    if (!validation.ok) {
-      return res
-        .status(422)
-        .json(failResponse(ApiStatusCode.VALIDATION_FAILED, '审批参数校验未通过', validation.errors));
-    }
-    res.json(okResponse(validation.value));
   });
 
   router.patch('/api/v1/notifications/read-all', (_req, res) => {
