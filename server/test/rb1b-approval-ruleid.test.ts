@@ -14,14 +14,18 @@ const drivers: SqliteDriverName[] = (['better-sqlite3', 'node:sqlite'] as Sqlite
   isDriverAvailable
 );
 
-async function waitFor<T>(read: () => T | null | undefined, timeoutMs = 5_000): Promise<T> {
+async function waitFor<T>(
+  read: () => T | null | undefined,
+  timeoutMs = 5_000,
+  describe?: () => string
+): Promise<T> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     const value = read();
     if (value) return value;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  throw new Error('等待条件超时');
+  throw new Error(describe ? `等待条件超时：${describe()}` : '等待条件超时');
 }
 
 function initGitRepo(repoDir: string): string {
@@ -116,10 +120,41 @@ test('RB-1B 公开派发路径写入 PolicyEngine ruleId，并通过审批 API �
     });
     assert.equal(dispatch.status, 200, JSON.stringify(dispatch.body));
 
-    const approval = await waitFor(() =>
-      srv.db!
-        .prepare('SELECT id, rule_id FROM approvals WHERE goal_id = ?')
-        .get<{ id: string; rule_id: string | null }>(goalId)
+    const approval = await waitFor(
+      () =>
+        srv.db!
+          .prepare('SELECT id, rule_id FROM approvals WHERE goal_id = ?')
+          .get<{ id: string; rule_id: string | null }>(goalId),
+      5_000,
+      () => {
+        const db = srv.db!;
+        const goal = db
+          .prepare('SELECT status FROM goals WHERE id = ?')
+          .get<{ status: string }>(goalId);
+        const task = db
+          .prepare('SELECT status FROM tasks WHERE id = ?')
+          .get<{ status: string }>(taskId);
+        const runs = db
+          .prepare('SELECT id, status, started_at FROM runs WHERE goal_id = ? ORDER BY created_at')
+          .all<{ id: string; status: string; started_at: string | null }>(goalId);
+        const recentEvents = runs.map((run) => ({
+          runId: run.id,
+          eventTypes: db
+            .prepare('SELECT event_type FROM run_events WHERE run_id = ? ORDER BY sequence DESC LIMIT 20')
+            .all<{ event_type: string }>(run.id)
+            .map((event) => event.event_type),
+        }));
+        const approvals = db
+          .prepare('SELECT COUNT(*) AS count FROM approvals WHERE goal_id = ?')
+          .get<{ count: number }>(goalId);
+        return JSON.stringify({
+          goalStatus: goal?.status ?? null,
+          taskStatus: task?.status ?? null,
+          runs,
+          recentEvents,
+          approvalCount: approvals?.count ?? 0,
+        });
+      }
     );
     const expected = evaluatePolicy(
       { type: 'commandExecution', command: 'rm -rf dist' },
