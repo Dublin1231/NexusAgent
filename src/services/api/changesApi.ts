@@ -1,4 +1,5 @@
 import type { FileDiffItem } from '../../types/platform';
+import type { SseEventMessage } from '../sseClient';
 import { apiCall, enc, type RealApiError } from './http';
 
 export type ChangeType = 'added' | 'modified' | 'deleted' | 'renamed' | 'copied';
@@ -110,6 +111,19 @@ export const changesApi = {
     );
   },
 };
+
+export function isChangeUpdatedForTask(message: SseEventMessage, taskId: string | null): boolean {
+  if (!taskId || message.event !== 'change.updated') return false;
+  const data = message.data;
+  if (!data || typeof data !== 'object') return false;
+  const eventTaskId =
+    typeof data.aggregateId === 'string'
+      ? data.aggregateId
+      : typeof data.taskId === 'string'
+        ? data.taskId
+        : null;
+  return eventTaskId === taskId;
+}
 
 export function resolveChangesSource(isRealMode: boolean, taskId?: string | null): ChangesSource {
   return isRealMode ? { mode: 'real', taskId: taskId || null } : { mode: 'demo' };

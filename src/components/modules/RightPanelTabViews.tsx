@@ -31,7 +31,8 @@ import {
   X,
 } from 'lucide-react';
 import { AgentRun, FileDiffItem, TaskNode } from '../../types/platform';
-import { useSettingsStore } from '../../stores';
+import { useSettingsStore, useStoreSelector } from '../../stores';
+import { changesStore } from '../../stores/changesStore';
 import {
   ChangeScope,
   ChangeSortMode,
@@ -59,9 +60,7 @@ import {
   resolveChangesSource,
   toApiErrorInfo,
   toRealChangeRows,
-  type ApiErrorInfo,
   type RealChangeRow,
-  type TaskChanges,
 } from '../../services/api/changesApi';
 import {
   MERGE_CONFLICT_OPTIONS,
@@ -604,10 +603,10 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
 
   const [realTaskId, setRealTaskId] = useState<string | null>(null);
-  const [realData, setRealData] = useState<TaskChanges | null>(null);
-  const [realLoading, setRealLoading] = useState(false);
-  const [realError, setRealError] = useState<ApiErrorInfo | null>(null);
-  const [realReloadSeq, setRealReloadSeq] = useState(0);
+  const { data: realData, loading: realLoading, error: realError } = useStoreSelector(
+    changesStore,
+    (state) => ({ data: state.data, loading: state.loading, error: state.error })
+  );
   const [realRevertTarget, setRealRevertTarget] = useState<{
     filePath?: string;
     label: string;
@@ -678,39 +677,11 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
   }, [isRealDataMode, realTaskId, taskChoices, changes]);
 
   useEffect(() => {
-    if (!isRealDataMode) {
-      setRealData(null);
-      setRealLoading(false);
-      setRealError(null);
-      return;
-    }
-    if (!activeTaskId) {
-      setRealData(null);
-      setRealLoading(false);
-      setRealError(null);
-      return;
-    }
-    let cancelled = false;
-    setRealLoading(true);
-    setRealData(null);
-    setRealError(null);
-    changesApi
-      .getTaskChanges(activeTaskId)
-      .then((data) => {
-        if (cancelled) return;
-        setRealData(data);
-        setRealLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setRealData(null);
-        setRealError(toApiErrorInfo(err));
-        setRealLoading(false);
-      });
+    changesStore.getState().setActiveTask(isRealDataMode ? activeTaskId : null);
     return () => {
-      cancelled = true;
+      changesStore.getState().setActiveTask(null);
     };
-  }, [isRealDataMode, activeTaskId, realReloadSeq]);
+  }, [isRealDataMode, activeTaskId]);
 
   useEffect(() => {
     setMergeConfirmOpen(false);
@@ -785,7 +756,7 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
 
   const handleRefresh = () => {
     if (source.mode === 'real') {
-      setRealReloadSeq((value) => value + 1);
+      changesStore.getState().refresh();
       return;
     }
     onToast('已刷新变更列表（演示数据）');
@@ -817,7 +788,7 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
         '已撤销变更',
         result.reverted.length > 0 ? `已还原 ${result.reverted.length} 个文件` : realRevertTarget.label
       );
-      setRealReloadSeq((value) => value + 1);
+      changesStore.getState().refresh();
     } catch (err) {
       const info = toApiErrorInfo(err);
       setRealRevertError(info.code ? `错误码 ${info.code} · ${info.message}` : info.message);
@@ -859,7 +830,7 @@ export const ChangesTabView: React.FC<ChangesTabViewProps> = ({
       const result = await mergeApi.resolveConflict(activeTaskId, { mergeId, option });
       setMergeError(null);
       onToast('冲突处理已提交', result.message);
-      setRealReloadSeq((value) => value + 1);
+      changesStore.getState().refresh();
     } catch (err) {
       setMergeError(err as MergeApiError);
     } finally {
