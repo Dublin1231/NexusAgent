@@ -20,12 +20,12 @@ import {
 import { resolveNativeExecutable } from './resolveExecutable';
 import {
   createProcessIdentityApi,
+  createProcessIdentityWatcher,
   type ProcessIdentityApi,
 } from './processIdentity';
 import {
   collectProcessTreePids,
   isPidAlive,
-  readProcessSnapshot,
   terminateProcess,
   type ProcessIdentity,
   type ProcessSnapshot,
@@ -103,7 +103,8 @@ export interface ReconcileOptions {
 export interface ReconcileResult {
   runId: string;
   pid: number;
-  action: 'killed' | 'cleaned';
+  /** leftover：身份未知或确认窗口内仍存活，保留 pid 记录待人工确认（不阻塞启动，但必须可见）。 */
+  action: 'killed' | 'cleaned' | 'leftover';
   reason: string;
 }
 
@@ -137,7 +138,7 @@ export class ManagedAgentProcess {
     readonly pid: number,
     readonly guardPid: number | null,
     readonly commandHash: string,
-    readonly startedAt: string,
+    readonly startedAt: string | null,
     readonly child: ChildProcess,
     private readonly dataDir: string,
     private readonly platform: NodeJS.Platform,
@@ -145,7 +146,8 @@ export class ManagedAgentProcess {
     private readonly rootIdentity: ProcessIdentity | null,
     private readonly guardIdentity: ProcessIdentity | null,
     private readonly identityApi: ProcessIdentityApi,
-    private readonly terminateProcessFn: (pid: number) => void
+    private readonly terminateProcessFn: (pid: number) => void,
+    private readonly isPidAliveFn: (pid: number) => boolean = isPidAlive
   ) {
     this.pidFilePath = pidFilePath(dataDir, runId);
     this.exited = new Promise<AgentExit>((resolve) => {
@@ -220,25 +222,35 @@ export class ManagedAgentProcess {
             ),
           ]
         : [];
-    if (
-      this.platform === 'win32' &&
-      this.exitInfo === null &&
-      this.rootIdentity === null &&
-      this.guardIdentity === null
-    ) {
+    if (this.platform === 'win32' && watchedIdentities.length === 0) {
+      // 没有任何可校验的身份时不能盲杀：只等 child 关闭（有界，上限 graceMs），
+      // 保证返回时 exitCode 已经确定；超时仍无法确认则 fail-closed。
+      if (await this.waitForExit(graceMs)) {
+        this.dispose();
+        return {
+          forced: true,
+          exitCode: this.exitInfo?.code ?? this.child.exitCode,
+          leftoverPids: [],
+        };
+      }
       throw new AgentProcessTreeLeakError([this.pid]);
     }
 
     await this.forceKill();
 
+    const watcher = createProcessIdentityWatcher(this.identityApi, {
+      isPidAliveFn: this.isPidAliveFn,
+    });
     const deadline = Date.now() + confirmMs;
     while (Date.now() < deadline) {
       if (this.platform === 'win32') {
-        if (this.identityApi.live(watchedIdentities).length === 0) {
+        if (watcher.poll(watched, watchedIdentities).length === 0) {
           this.dispose();
           return {
             forced: true,
-            exitCode: this.exitInfo?.code ?? this.child.exitCode,
+            exitCode: await this.settleExitCode(
+              Math.min(graceMs, Math.max(0, deadline - Date.now()))
+            ),
             leftoverPids: [],
           };
         }
@@ -262,7 +274,7 @@ export class ManagedAgentProcess {
         this.dispose();
         return {
           forced: true,
-          exitCode: this.exitInfo?.code ?? this.child.exitCode,
+          exitCode: await this.settleExitCode(graceMs),
           leftoverPids: [],
         };
       }
@@ -288,6 +300,19 @@ export class ManagedAgentProcess {
     if (timer) clearTimeout(timer);
     return result;
   }
+
+  /** 返回前尽量让 exitCode 落定：已收到 close 时直接返回，否则在有界窗口内等待。 */
+  private async settleExitCode(timeoutMs: number): Promise<number | null> {
+    if (this.exitInfo) return this.exitInfo.code;
+    if (this.child.exitCode !== null) return this.child.exitCode;
+    if (timeoutMs > 0) await this.waitForExit(timeoutMs);
+    return this.exitCodeNow();
+  }
+
+  private exitCodeNow(): number | null {
+    const info = this.exitInfo;
+    return info !== null ? info.code : this.child.exitCode;
+  }
 }
 
 export class ProcessManager {
@@ -299,6 +324,7 @@ export class ProcessManager {
   private readonly now: () => Date;
   private readonly identityApi: ProcessIdentityApi;
   private readonly terminateProcessFn: (pid: number) => void;
+  private readonly isPidAliveFn: (pid: number) => boolean;
 
   constructor(options: ProcessManagerOptions) {
     this.dataDir = options.dataDir;
@@ -309,6 +335,7 @@ export class ProcessManager {
     this.now = options.now ?? (() => new Date());
     this.identityApi = createProcessIdentityApi(options);
     this.terminateProcessFn = options.terminateProcessFn ?? terminateProcess;
+    this.isPidAliveFn = options.isPidAliveFn ?? isPidAlive;
   }
 
   async spawnAgent(options: SpawnAgentOptions): Promise<ManagedAgentProcess> {
@@ -358,9 +385,20 @@ export class ProcessManager {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    const guardIdentity = child.pid === undefined
-      ? null
-      : this.identityApi.capture([child.pid])[0] ?? null;
+    let guardIdentity: ProcessIdentity | null = null;
+    if (child.pid !== undefined) {
+      try {
+        guardIdentity = this.identityApi.capture([child.pid])[0] ?? null;
+      } catch (err) {
+        // fail-closed：连 guard 的 createdAt 都读不到时不能继续，立即终止刚拉起的 procguard。
+        this.terminateProcessFn(child.pid);
+        fs.rmSync(jobInfoPath, { force: true });
+        throw new ProcessTreeUnverifiedError(
+          `无法读取进程快照，拒绝拉起 Agent（fail-closed）：${err instanceof Error ? err.message : String(err)}`,
+          { cause: err }
+        );
+      }
+    }
 
     let rootPid: number;
     try {
@@ -373,14 +411,20 @@ export class ProcessManager {
       throw err;
     }
 
-    const snapshot = readProcessSnapshot(rootPid);
-    const commandLine = snapshot?.commandLine ?? [executable, ...args].join(' ');
+    let rootSnapshot: ProcessSnapshot | null = null;
+    try {
+      rootSnapshot = this.identityApi.snapshot().find((row) => row.pid === rootPid) ?? null;
+    } catch {
+      // 拿不到快照时不得伪造身份：记录 startedAt=null + identityUnknown，由 reconcile 保留为遗留。
+      rootSnapshot = null;
+    }
+    const commandLine = rootSnapshot?.commandLine ?? [executable, ...args].join(' ');
     const commandHash = hashCommandLine(commandLine);
-    const startedAt = snapshot?.createdAt ?? this.now().toISOString();
-    const rootIdentity: ProcessIdentity | null = snapshot
-      ? { pid: snapshot.pid, createdAt: snapshot.createdAt }
+    const startedAt = rootSnapshot?.createdAt ?? null;
+    const rootIdentity: ProcessIdentity | null = rootSnapshot
+      ? { pid: rootSnapshot.pid, createdAt: rootSnapshot.createdAt }
       : null;
-    const record: PidRecord & { guardCreatedAt: string | null } = {
+    const record: PidRecord = {
       version: 1,
       runId,
       pid: rootPid,
@@ -389,6 +433,7 @@ export class ProcessManager {
       executable,
       commandHash,
       startedAt,
+      ...(rootIdentity === null ? { identityUnknown: true } : {}),
       recordedAt: this.now().toISOString(),
     };
     writePidRecord(this.dataDir, record);
@@ -407,7 +452,8 @@ export class ProcessManager {
       rootIdentity,
       guardIdentity,
       this.identityApi,
-      this.terminateProcessFn
+      this.terminateProcessFn,
+      this.isPidAliveFn
     );
   }
 
@@ -455,7 +501,8 @@ export class ProcessManager {
       null,
       null,
       this.identityApi,
-      this.terminateProcessFn
+      this.terminateProcessFn,
+      this.isPidAliveFn
     );
   }
 
@@ -569,8 +616,28 @@ export async function reconcilePidRecords(options: ReconcileOptions): Promise<Re
   const platform = options.platform ?? process.platform;
   const confirmMs = options.confirmMs ?? DEFAULT_CONFIRM_MS;
   const identityApi = createProcessIdentityApi(options);
+  const isAlivePid = options.isPidAliveFn ?? isPidAlive;
   const terminateProcessFn = options.terminateProcessFn ?? terminateProcess;
   const results: ReconcileResult[] = [];
+
+  // 同一轮 reconcile 的所有记录共用一份快照；读取失败时全部按「身份未知」保留。
+  let snapshotCache:
+    | { ok: true; rows: ProcessSnapshot[] }
+    | { ok: false; error: string }
+    | null = null;
+  const readSnapshot = () => {
+    if (snapshotCache === null) {
+      try {
+        snapshotCache = { ok: true, rows: identityApi.snapshot() };
+      } catch (err) {
+        snapshotCache = {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+    return snapshotCache;
+  };
 
   for (const { file, record } of readPidRecords(options.dataDir)) {
     if (!record || typeof record.pid !== 'number' || typeof record.commandHash !== 'string') {
@@ -579,7 +646,7 @@ export async function reconcilePidRecords(options: ReconcileOptions): Promise<Re
     }
 
     if (platform !== 'win32') {
-      if (!isPidAlive(record.pid)) {
+      if (!isAlivePid(record.pid)) {
         fs.rmSync(file, { force: true });
         results.push({
           runId: record.runId,
@@ -610,19 +677,19 @@ export async function reconcilePidRecords(options: ReconcileOptions): Promise<Re
       continue;
     }
 
-    if (typeof record.startedAt !== 'string') {
-      fs.rmSync(file, { force: true });
+    // 身份未知（启动时拿不到 CIM 快照）：不终止、不删记录文件，保留为遗留待人工确认。
+    if (record.identityUnknown === true || typeof record.startedAt !== 'string') {
       results.push({
         runId: record.runId,
         pid: record.pid,
-        action: 'cleaned',
-        reason: '缺少 root createdAt',
+        action: 'leftover',
+        reason: 'root 身份未知（启动时未取得 createdAt），保留 pid 记录待人工确认',
       });
       continue;
     }
 
-    const rootIdentity: ProcessIdentity = { pid: record.pid, createdAt: record.startedAt };
-    if (!identityApi.isAlive(rootIdentity)) {
+    // 廉价预检：PID 已不存在时无需读取 CIM 快照。
+    if (!isAlivePid(record.pid)) {
       fs.rmSync(file, { force: true });
       results.push({
         runId: record.runId,
@@ -633,38 +700,74 @@ export async function reconcilePidRecords(options: ReconcileOptions): Promise<Re
       continue;
     }
 
-    const snapshot = readProcessSnapshot(record.pid);
-    if (!snapshot || hashCommandLine(snapshot.commandLine) !== record.commandHash) {
+    const snapshot = readSnapshot();
+    if (!snapshot.ok) {
+      results.push({
+        runId: record.runId,
+        pid: record.pid,
+        action: 'leftover',
+        reason: `无法读取进程快照（${snapshot.error}），保留 pid 记录`,
+      });
+      continue;
+    }
+
+    const rootIdentity: ProcessIdentity = { pid: record.pid, createdAt: record.startedAt };
+    const rootRow = snapshot.rows.find((row) => row.pid === record.pid) ?? null;
+    if (
+      !rootRow ||
+      rootRow.createdAt !== record.startedAt ||
+      hashCommandLine(rootRow.commandLine) !== record.commandHash
+    ) {
       fs.rmSync(file, { force: true });
       results.push({
         runId: record.runId,
         pid: record.pid,
         action: 'cleaned',
-        reason: 'pid 或命令行哈希不匹配（可能已复用）',
+        reason: rootRow ? 'pid 或命令行哈希不匹配（可能已复用）' : '进程身份已不存在或 PID 已复用',
       });
       continue;
     }
 
-    const guardCreatedAt = (record as PidRecord & { guardCreatedAt?: unknown }).guardCreatedAt;
+    // 只有 pid + createdAt 都匹配才终止 guard；旧记录缺 guardCreatedAt 时绝不按裸 PID 终止，
+    // 改为终止已校验的 root，由 procguard 的 Job 关闭收尾。
     const guardIdentity =
-      record.guardPid !== null && typeof guardCreatedAt === 'string'
-        ? { pid: record.guardPid, createdAt: guardCreatedAt }
+      record.guardPid !== null && typeof record.guardCreatedAt === 'string'
+        ? { pid: record.guardPid, createdAt: record.guardCreatedAt }
         : null;
-    if (guardIdentity !== null && identityApi.isAlive(guardIdentity)) {
+    if (guardIdentity !== null && identityApi.isAlive(guardIdentity, snapshot.rows)) {
       terminateProcessFn(guardIdentity.pid);
     } else {
-      terminateProcessFn(record.pid);
+      terminateProcessFn(rootIdentity.pid);
     }
+
+    const watcher = createProcessIdentityWatcher(identityApi, { isPidAliveFn: isAlivePid });
     const deadline = Date.now() + confirmMs;
-    while (Date.now() < deadline && identityApi.isAlive(rootIdentity)) {
+    let rootAlive: boolean;
+    do {
+      rootAlive = watcher.poll([rootIdentity.pid], [rootIdentity]).length > 0;
+      if (!rootAlive) break;
       await sleep(50);
+    } while (Date.now() < deadline);
+
+    if (rootAlive) {
+      results.push({
+        runId: record.runId,
+        pid: record.pid,
+        action: 'leftover',
+        reason: '已终止 root 但确认窗口内仍存活，保留 pid 记录',
+      });
+      continue;
     }
+
     fs.rmSync(file, { force: true });
     results.push({
       runId: record.runId,
       pid: record.pid,
       action: 'killed',
-      reason: 'pid + 命令行哈希匹配，Job 关闭',
+      reason:
+        record.guardPid !== null && guardIdentity === null
+          ? 'pid + 命令行哈希匹配，Job 关闭；guard 缺 createdAt，未按裸 PID 终止'
+          : 'pid + 命令行哈希匹配，Job 关闭',
     });
   }
   return results;

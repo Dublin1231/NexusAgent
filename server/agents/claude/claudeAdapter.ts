@@ -18,6 +18,7 @@ import {
 } from '../../process/processManager';
 import {
   createProcessIdentityApi,
+  createProcessIdentityWatcher,
   type ProcessIdentityApi,
 } from '../../process/processIdentity';
 import { resolveNativeExecutable } from '../../process/resolveExecutable';
@@ -1174,10 +1175,11 @@ function createSdkSession(params: {
           }
 
           const deadline = Date.now() + killConfirmMs;
+          const watcher = createProcessIdentityWatcher(identityApi, { isPidAliveFn });
           while (Date.now() < deadline) {
             const leftover =
               platform === 'win32'
-                ? identityApi.live(watchedIdentities).map((identity) => identity.pid)
+                ? watcher.poll(watchedPids, watchedIdentities).map((identity) => identity.pid)
                 : watchedPids.filter((pid) => isPidAliveFn(pid));
             if (leftover.length === 0) {
               return { leaked: [] };
@@ -1187,7 +1189,7 @@ function createSdkSession(params: {
           return {
             leaked:
               platform === 'win32'
-                ? identityApi.live(watchedIdentities).map((identity) => identity.pid)
+                ? watcher.poll(watchedPids, watchedIdentities).map((identity) => identity.pid)
                 : watchedPids.filter((pid) => isPidAliveFn(pid)),
           };
         }
@@ -1249,10 +1251,19 @@ function createSdkSession(params: {
             });
             guardChild = child;
             currentGuardPid = platform === 'win32' ? (child.pid ?? null) : null;
-            currentGuardIdentity =
-              currentGuardPid === null
-                ? null
-                : identityApi.capture([currentGuardPid])[0] ?? null;
+            if (currentGuardPid !== null) {
+              try {
+                currentGuardIdentity = identityApi.capture([currentGuardPid])[0] ?? null;
+              } catch (err) {
+                // fail-closed：读不到 guard 身份时立即终止刚拉起的 procguard，拒绝继续。
+                terminateProcessFn(currentGuardPid);
+                fs.rmSync(jobInfoPath, { force: true });
+                throw new ProcessTreeUnverifiedError(
+                  `无法读取进程快照，拒绝拉起 Claude（fail-closed）：${(err as Error).message}`,
+                  { cause: err }
+                );
+              }
+            }
             attachStderrDrain(child.stderr, this.stderrLines);
 
             child.once('close', (code) => {

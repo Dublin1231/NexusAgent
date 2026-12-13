@@ -7,9 +7,17 @@ export interface PidRecord {
   runId: string;
   pid: number;
   guardPid: number | null;
+  /**
+   * procguard 进程的 createdAt。旧记录可能缺失；缺失时不得按裸 PID 终止 guard，
+   * 只能依赖 pid + startedAt 校验过的 root 终止后由 Job 关闭收尾。
+   */
+  guardCreatedAt?: string | null;
   executable: string;
   commandHash: string;
-  startedAt: string;
+  /** root 的 createdAt；拿不到 CIM 快照时为 null（身份未知，不得据此终止进程）。 */
+  startedAt: string | null;
+  /** 启动时无法确认 root 身份（快照缺失或不可读）；身份未知的记录在 reconcile 中保留为遗留。 */
+  identityUnknown?: boolean;
   recordedAt: string;
 }
 
