@@ -129,8 +129,8 @@ test('RB-1B 公开派发路径写入 PolicyEngine ruleId，并通过审批 API �
       () => {
         const db = srv.db!;
         const goal = db
-          .prepare('SELECT status FROM goals WHERE id = ?')
-          .get<{ status: string }>(goalId);
+          .prepare('SELECT thread_status FROM goals WHERE id = ?')
+          .get<{ thread_status: string }>(goalId);
         const task = db
           .prepare('SELECT status FROM tasks WHERE id = ?')
           .get<{ status: string }>(taskId);
@@ -148,7 +148,7 @@ test('RB-1B 公开派发路径写入 PolicyEngine ruleId，并通过审批 API �
           .prepare('SELECT COUNT(*) AS count FROM approvals WHERE goal_id = ?')
           .get<{ count: number }>(goalId);
         return JSON.stringify({
-          goalStatus: goal?.status ?? null,
+          goalThreadStatus: goal?.thread_status ?? null,
           taskStatus: task?.status ?? null,
           runs,
           recentEvents,
