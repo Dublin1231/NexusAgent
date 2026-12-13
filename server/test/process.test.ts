@@ -358,6 +358,13 @@ test('P4 后端父进程消失：procguard 关闭 Job，整棵树 0 残留', asy
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    let hostExited = false;
+    const hostExitedEvent = new Promise<void>((resolve) => {
+      host.once('exit', () => {
+        hostExited = true;
+        resolve();
+      });
+    });
 
     try {
       const info = await new Promise<{ hostPid: number; pid: number; guardPid: number }>(
@@ -385,9 +392,13 @@ test('P4 后端父进程消失：procguard 关闭 Job，整棵树 0 残留', asy
       process.kill(info.hostPid);
       await assertAllDead(identities);
     } finally {
-      if (host.exitCode === null) {
-        process.kill(host.pid!);
-        await Promise.race([new Promise((resolve) => host.once('exit', resolve)), sleep(5_000)]);
+      if (!hostExited) {
+        try {
+          process.kill(host.pid!);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
+        await Promise.race([hostExitedEvent, sleep(5_000)]);
       }
     }
   });
