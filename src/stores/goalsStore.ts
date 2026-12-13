@@ -149,7 +149,8 @@ function resolveCurrentProject(projects: ProjectItem[], activeProjectId: string)
 
 export function createGoalsStore(
   isRealMode: boolean,
-  getDeps: () => GoalsStoreDeps
+  getDeps: () => GoalsStoreDeps,
+  _apiBacked = isRealMode
 ): Store<GoalsStoreState> {
   const initialProjects = isRealMode ? [] : loadRecentProjectsFromStorage(INITIAL_PROJECTS);
   const initialActiveProjectId = (() => {

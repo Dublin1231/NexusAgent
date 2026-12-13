@@ -1,12 +1,17 @@
 /**
- * real 模式 HTTP 基础客户端与模式判定。
- * 数据模式由服务端注入的 <meta name="nexus-data-mode"> 决定；demo 模式不调用后端 API。
+ * HTTP 基础客户端与模式判定。
+ * 数据模式由服务端注入的 <meta name="nexus-data-mode"> 决定。
+ * demo 下只有已迁移到 API 的 store 调用后端，未迁移 store 仍使用本地演示数据。
  */
 export type DataMode = 'demo' | 'real';
 
 export function readDataMode(): DataMode {
   if (typeof document === 'undefined') return 'demo';
   return document.querySelector('meta[name="nexus-data-mode"]')?.getAttribute('content') === 'real' ? 'real' : 'demo';
+}
+
+export function readApiBacked(): boolean {
+  return true;
 }
 
 export function readLocalToken(): string {

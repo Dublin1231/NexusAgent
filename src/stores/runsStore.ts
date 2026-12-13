@@ -80,6 +80,7 @@ interface RunsStoreApi {
 
 export interface RunsStoreOptions {
   isRealMode?: boolean;
+  apiBacked?: boolean;
   api?: RunsStoreApi;
 }
 
@@ -140,6 +141,7 @@ export function createRunsStore(
   options: RunsStoreOptions = {}
 ): Store<RunsStoreState> {
   const isRealMode = options.isRealMode ?? readDataMode() === 'real';
+  const apiBacked = options.apiBacked ?? isRealMode;
   const api = options.api ?? runsApi;
   const saveEvidenceApi = api.saveEvidence ?? runsApi.saveEvidence;
   const steerRunApi = api.steerRun ?? runsApi.steerRun;
