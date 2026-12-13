@@ -1205,11 +1205,7 @@ export const RunsModule: React.FC = () => {
                                               onClick={() => setTerminalRun(selectedRun)}
                                               className="text-[12px] font-medium text-[var(--color-success)] hover:underline flex items-center gap-0.5 cursor-pointer shrink-0"
                                             >
-                                              <span>
-                                                {isRealDataMode
-                                                  ? '查看运行日志（只读）'
-                                                  : '查看沙箱终端（演示/只读）'}
-                                              </span>
+                                              <span>查看沙箱终端（演示/只读）</span>
                                               <ChevronRight className="w-3.5 h-3.5" />
                                             </button>
                                           </div>
@@ -1447,6 +1443,7 @@ export const RunsModule: React.FC = () => {
 
       {liveTerminalRun && (
         <div
+          data-testid="run-log-modal"
           className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-6"
           onClick={() => setTerminalRun(null)}
         >
