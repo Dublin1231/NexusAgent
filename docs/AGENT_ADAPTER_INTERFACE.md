@@ -302,6 +302,8 @@ CLAUDE_CONFIG_DIR
 
 错误码是**目标契约**，当前 `server.ts` 没有实现 Agent 适配器，也没有这些错误码。
 
+- 网关 `/v1/models` 启动前预检为一次性连接（请求头 `Connection: close`），不使用 keep-alive 池化连接；失败文案附带 `err.cause`（name / code / message）用于定位（`server/agents/claude/claudeAdapter.ts:350-377`、`server/agents/codex/codexAdapter.ts:513-552`，RF-FIX1 `caa38e8`）。
+
 ---
 
 ## 七、控制层与 UI 的边界

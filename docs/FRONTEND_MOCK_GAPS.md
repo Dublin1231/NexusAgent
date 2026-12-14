@@ -9,6 +9,8 @@
 > 2026-12-11 M1-3 更新：本批已接线的行用删除线标出；FE-06b / FE-08b 的未完成项继续保留。
 >
 > 2026-12-12 RC-1-D 按 `rc-mainline@3f99517` 逐行复核：real 已从真实接口供数的行用删除线标出并附代码出处；删除线不代表 demo 分支已删除，demo 仍保留原演示数据。
+>
+> 2026-12-14 RF-3 更新：收件箱（`inboxStore`）改为 `apiBacked` 驱动，demo 也走 API 并订阅 SSE；本轮只改有代码证据的收件箱、运行页 steer、新建 Agent 三处，其余行不动。
 
 ---
 
@@ -113,7 +115,7 @@
 | 运行详情 | ~~`steps` 演示日志~~ real 读取运行详情、步骤游标和单事件；demo 仍用种子数据 | `src/stores/runsStore.ts:209-344` | `GET /api/v1/runs/:id`、`/steps`、`/events/:seq` | real 已接入 |
 | 暂停/继续 | demo 仍本地改状态；real 后端没有暂停/恢复接口，RC1-A 已交付 real 下隐藏暂停控件 | `togglePauseRun`；`src/components/modules/RunsPanelViews.tsx:186-205,807-823` | `PATCH /runs/:id/state` | **MVP 不做（暂停/恢复已暂缓）**；依据 PRD FR-RUN-08、S-06，real 模式隐藏控件，`e2e/real-mode-text.spec.ts:89` 断言 `runs-panel-pause-btn` 为 0 且同屏锚点可见，`:178` 为 demo 正向对照 |
 | 终止 | ~~本地改 `已终止`、running 步骤转 failed~~ real 调终止接口并刷新运行；demo 仍本地改 | `src/stores/runsStore.ts:490-528`；`server/services/runService.ts:1374-1392,1131-1133`；`server/routes/m3Routes.ts:355` | `POST /api/v1/runs/:id/terminate` | real 已接入；运行中终止先落「已终止 / cancelled」终态，再对活动会话 `stop('user', 5000)`（先协议中断，超时后按 graceMs 强杀进程树）；`createSession` 窗口内只 stop 新会话，不写 `run.started`，不产生第二终态。`server/test/rc1c-terminate-active.test.ts:270,303,336,455` 覆盖 |
-| 下发指令 | 运行页 real 仍禁用并提示未接入；后端会话消息接口已支持运行中 steer 或无能力时下一轮降级 | `sendRunInstruction`；`conversationService` | `POST /api/v1/conversations/:id/messages` | 部分实现；运行页尚未调用，独立 `/runs/:id/steer` 不存在 |
+| 下发指令 | ~~运行页 real 仍禁用并提示未接入~~ RF-1（`eec2af1`）后 real 运行页调用 `POST /api/v1/runs/:id/steer`，按 `steerCapability.loaded` / `status === 'verified'` 门禁，未通过时只 toast 不请求后端；demo 仍本地 | `src/stores/runsStore.ts:538-570`；`src/services/api/runsApi.ts:221-223`；`src/components/modules/RunsModule.tsx:209-220,1273-1320` | `POST /api/v1/runs/:id/steer` | real 已接入；能力门禁 + 预算门禁（`40904`）+ 不支持时 `42230` |
 | 保存步骤为存证 | ~~本地新增存证~~ real 调 `save-evidence`，服务端计算哈希并幂等重放；demo 仍本地 | `src/stores/runsStore.ts:583-620` | `POST /api/v1/runs/:id/save-evidence` | real 已接入 |
 | 沙箱终端 | ~~只读演示文本~~ real 读取只读日志并按游标续拉；demo 仍回放演示文本 | `src/stores/runsStore.ts:345-390`；`RunsModule.tsx:1457-1493` | `GET /api/v1/runs/:id/logs` | real 日志已接入；未连接交互式 PTY |
 | CPU/内存遥测 | 未采集，页面明确提示 | `RunsPanelViews` | 无对应后端字段 | **无对应后端字段** |
@@ -273,7 +275,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | Agent 列表 | 7 个演示 Agent；real 仍使用 `INITIAL_AGENTS` | `INITIAL_AGENTS`；`settingsStore.ts:201-206` | 目标契约：`GET /agents` | 未定义/未实现 |
 | Agent 详情 | 完整嵌套配置 | `INITIAL_AGENTS` | `AgentConfig` | 未定义/未实现 |
-| 新建 Agent | 本地复制 `INITIAL_AGENTS[0]`，不调用后端 | `settingsStore.ts:549-580` | `POST /api/v1/agents` | real 无智能体 CRUD；`POST /api/v1/agents` 只在 demo legacy 路由存在且前端未用 |
+| 新建 Agent | 本地复制 `INITIAL_AGENTS[0]`，不调用后端 | `settingsStore.ts:549-580` | `POST /api/v1/agents` | 前端仍为本地；`POST /api/v1/agents` 未挂载（统一 404 包络），是否提供持久化属待决 |
 | 发布版本 | 本地改 `currentVersion` | `publishAgentVersion` | 目标契约：`POST /agents/:id/publish` | 未定义/未实现 |
 | 运行评估 | 本地 toast/状态 | `runAgentEvaluation` | 目标契约：`POST /agents/:id/evaluate` | 未定义/未实现 |
 | 工具/知识/权限 | 本地 state | `AgentConfig` | 无对应后端字段 | **无对应后端字段/接口** |
@@ -287,8 +289,8 @@
 | 频道列表 | 演示频道 | `INITIAL_SPACE_CHANNELS` | 目标契约：`GET /channels` | 未定义/未实现 |
 | 私信列表 | 3 个演示私信 | `INITIAL_DM_THREADS` | 目标契约：`GET /dm-threads` | 未定义/未实现 |
 | 子智能体（私信） | `就绪/执行中/已完成` | `spaceHelpers` | 无对应后端字段 | **无对应后端字段**；与 `GoalSubAgentItem` 两套形状 |
-| 通知列表 | ~~4 条演示通知~~ real 从通知接口拉取并刷新；demo 仍用 `INITIAL_NOTIFICATIONS` | `src/stores/inboxStore.ts:193-205`；`src/components/layout/ProjectTopBar.tsx:186` | `GET /api/v1/notifications` | real 已接入 |
-| 全部已读 | ~~调 `PATCH /api/v1/notifications/read-all`~~ real 已落库并支持分类批量已读；demo 仍本地 | `src/stores/inboxStore.ts:207-225`；`server/test/be507-inbox.test.ts:359` | `POST/PATCH /api/v1/notifications/read-all` | real 已接入 |
+| 通知列表 | ~~4 条演示通知~~ real 从通知接口拉取并刷新；RF-3（`7217dbb`）后 demo 也经 `apiBacked` 走同一接口，不再用 `INITIAL_NOTIFICATIONS` | `src/stores/inboxStore.ts:192-205`；`src/stores/platformStores.ts:185-205`；`src/components/layout/ProjectTopBar.tsx:184-187` | `GET /api/v1/notifications` | real/demo 均已接入（demo 数据来自种子） |
+| 全部已读 | ~~调 `PATCH /api/v1/notifications/read-all`~~ real 已落库并支持分类批量已读；RF-3 后 demo 也走 API | `src/stores/inboxStore.ts:207-233`；`server/test/be507-inbox.test.ts:359` | `POST/PATCH /api/v1/notifications/read-all` | real/demo 均已接入 |
 | 通知点击跳转 | 本地 `navigateToEntity` | `PlatformContext` | 无对应后端字段 | **无对应后端字段** |
 
 ---

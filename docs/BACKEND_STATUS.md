@@ -427,7 +427,7 @@ curl.exe -s -N --max-time 3 -H $H `
 - 100% 拦截创建目标、接受拆分并创建任务、创建任务、启动运行，返回 `40904`。
 - 测试：`server/test/units.test.ts` 覆盖 null / 80% / 100% / 本机时区切日；`server/test/m3Api.test.ts` 覆盖未设置不拦截、80% 预警不拦截、100% 拦截、修改预算解除。
 - real 前端顶栏/设置页读取 `GET /api/v1/budget`，`null` 显示“未设置预算”；demo 仍本地 `18.4/null`。
-- 已实现（BE-327，2026-12-01）：运行事件（`run.usage`）经 `emitUsage` 写入 `usage_records` 并累加 `runs` 的 `input_tokens/output_tokens/cost_rmb/usage_source`；仍未接入：网关 token 采集、真实价格表（内置价为占位值）。`POST /api/v1/conversations/:id/messages` 已调用 `budget.assertNotPaused('发送消息')`，运行中 steer 亦在 `runService.steer()` 前检查预算；独立 `/runs/:id/steer` 不是当前契约。
+- 已实现（BE-327，2026-12-01）：运行事件（`run.usage`）经 `emitUsage` 写入 `usage_records` 并累加 `runs` 的 `input_tokens/output_tokens/cost_rmb/usage_source`；仍未接入：网关 token 采集、真实价格表（内置价为占位值）。`POST /api/v1/conversations/:id/messages` 已调用 `budget.assertNotPaused('发送消息')`，`RunService.steer()` 内亦检查预算；独立 `POST /api/v1/runs/:id/steer` 已由 RF-1（`eec2af1`）落地，路由先检查预算、落库用户消息，再调用 `RunService.steer()`（`server/routes/m3Routes.ts:415-428`、`server/services/runService.ts:1422-1423`）。
 
 ### 5. 密钥
 
@@ -439,9 +439,10 @@ curl.exe -s -N --max-time 3 -H $H `
 
 ### 6. real 模式演示数据
 
-**结论：主领域没有回落到演示数据；legacy Gemini SDK/路由与模型来源演示字段已移除。**
+**结论：主领域没有回落到演示数据；legacy Gemini SDK/路由与模型来源演示字段已移除，demo 与 real 共用同一套接口。**
 
-- real `/api/v1/bootstrap` 只返回落库数据，未接领域为空数组：`server/app.ts:263-283`（`workflows` / `agents` 在 `:274-275`）。
+- 两种模式共用同一个 bootstrap 构造，全部从 DB 与服务层读取：demo 是内存 SQLite + 种子，real 是磁盘库；`workflows` / `agents` 固定空数组（`server/app.ts:260-297`，`:278-279`）。
+- RF-2（`a3efecd`）：demo 挂载真实会话与收件箱路由并补齐种子，与 real 走同一代码路径（`server/app.ts:332-341`、`server/db/demoSeed.ts`）；旧 `server/routes/demoLegacyRoutes.ts` 已整份删除。
 - legacy Gemini SDK 与 `/api/gemini/*` 路由已随 BE-510a（M1-6 `06577b5`）移除，不再挂载 `42201` 兜底：`server/app.ts`；`package.json`。
 - real `GET /api/v1/model-providers` 不返回演示账号、`loggedIn:true`、`64288`、演示厂商：`server/test/realModeHonesty.test.ts`。
 - real 前端 `sendMessage` 只追加用户消息，不生成伪造助手回复；demo 追加“对话后端未接入”系统提示。
@@ -492,10 +493,10 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 
 | 页面/区域 | 现状 | 证据 |
 | :--- | :--- | :--- |
-| 运行页 `RunsModule` | demo 仍用 `INITIAL_RUNS`；real 已接列表/详情/步骤/原始事件/只读日志/终止/排队/步骤保存为存证（FE-04a、BE-503b）；运行页 steer 与发起新运行仍禁用；暂停/继续属于 MVP 范围外，RC1-A 已交付 real 下隐藏暂停控件（`e2e/real-mode-text.spec.ts:89,178`） | `src/stores/runsStore.ts`；`src/components/modules/RunsModule.tsx`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
+| 运行页 `RunsModule` | demo 仍用 `INITIAL_RUNS`；real 已接列表/详情/步骤/原始事件/只读日志/终止/排队/步骤保存为存证（FE-04a、BE-503b）；运行页 steer 已由 RF-1 接 `POST /runs/:id/steer` 并按 `steerCapability` 门禁，发起新运行仍禁用；暂停/继续属于 MVP 范围外，RC1-A 已交付 real 下隐藏暂停控件（`e2e/real-mode-text.spec.ts:89,178`） | `src/stores/runsStore.ts:538-570`；`src/services/api/runsApi.ts:221-223`；`src/components/modules/RunsModule.tsx:209-220`；`docs/FRONTEND_MOCK_GAPS.md` §5 |
 | 编排页 `WorkflowsModule` | `INITIAL_WORKFLOWS`；新建/发布/试运行本地模拟 | `src/data/initialData.ts:1183-1191`；`src/stores/runsStore.ts:154-156`；`docs/FRONTEND_MOCK_GAPS.md` §6 |
 | 智能体模块 | `INITIAL_AGENTS`；能力/模型配置为演示目录 | `src/stores/settingsStore.ts:206`；`src/data/initialData.ts:1363` |
-| 收件箱通知 | ~~审批已 real；通知后端已落库（BE-507a），但前端 `notifications` 仍是 `INITIAL_NOTIFICATIONS`~~ FE-06a（M1-3，`b20845d`）已接通知列表/read-all 与收件箱 real 数据 | `src/stores/inboxStore.ts`；`server/services/notificationService.ts` |
+| 收件箱通知 | ~~审批已 real；通知后端已落库（BE-507a），但前端 `notifications` 仍是 `INITIAL_NOTIFICATIONS`~~ FE-06a（M1-3，`b20845d`）已接通知列表/read-all 与收件箱 real 数据；RF-3（`7217dbb`）把收件箱改为 `apiBacked` 驱动，demo 也经 `apiBackedStores.inboxStore` 走 API 并订阅 SSE | `src/stores/inboxStore.ts:139-225`；`src/stores/platformStores.ts:40-55,185-205`；`src/context/PlatformContext.tsx:80-120`；`server/services/notificationService.ts` |
 | 设置-预授权/工作树/好友/归档/钩子 | 预授权/好友/归档/钩子仍为组件内 `useState`；~~工作树为本地状态~~ FE-08a 已接 worktree 列表/清理/`40920` | `src/components/modules/SettingsExtendedPanels.tsx`；`src/services/api/worktreesApi.ts` |
 | 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/stores/settingsStore.ts:205,537-542` |
 | 空间/私信 | `INITIAL_SPACE_CHANNELS` / `INITIAL_DM_THREADS` | `src/components/modules/ChatModule.tsx:151-152` |
@@ -525,9 +526,9 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | 3 | Windows 进程树终止 / Job Object | 已实现 | `server/process/processManager.ts` 经 `tools/procguard` 建立 Job；Codex / Claude 的 `stop()` 走协议中断与 procguard 强杀兜底（`server/agents/codex/codexAdapter.ts:1481`、`server/agents/claude/claudeAdapter.ts:745`）；`server/test/process.test.ts:214` 起覆盖强杀与 0 残留。 |
 | 4 | 运行超时执行 | 部分实现 | `server/process/timeouts.ts` 提供 chat/coding/long 阈值与暂停扣除；`runService.ts:1106-1116` 已接 `RunTimeoutTracker`。缺按任务档位选择，当前固定 coding。 |
 | 5 | 预算用量的网关侧采集 | 部分实现 | 运行事件侧入账与 `runs` 汇总已实现（`server/services/usageService.ts`、`server/test/rb2a-usage-cost-parity.test.ts:115`）；网关 token 采集与真实价格表仍未接。 |
-| 6 | 发送消息 / 运行指令拦截 | 已实现 | `POST /api/v1/conversations/:id/messages` 已实现发送消息、运行中 steer 与无能力时下一轮降级（`server/services/conversationService.ts:864-938`），并调用预算门禁 `assertNotPaused('发送消息')`；独立 `/runs/:id/steer` 不是当前契约。 |
+| 6 | 发送消息 / 运行指令拦截 | 已实现 | `POST /api/v1/conversations/:id/messages` 已实现发送消息、运行中 steer 与无能力时下一轮降级（`server/services/conversationService.ts:864-938`），并调用预算门禁 `assertNotPaused('发送消息')`；独立 `POST /api/v1/runs/:id/steer` 已由 RF-1（`eec2af1`）落地，复用 `RunService.steer()`（`server/routes/m3Routes.ts:415-428`）。 |
 | 7 | Goal threadStatus 自动转换 | 已实现 | `server/services/goalProjector.ts:12-57` 根据运行/审批/任务状态投影 running / pending_approval / idle，并写状态事件。 |
-| 8 | Run 暂停 / 恢复 / 待人工干预 / steer | 部分实现 | 暂停/继续属 **MVP 不做（暂停/恢复已暂缓）**：PRD `:108`、`:323`（FR-RUN-08）、`:533`、`:548`（S-06）明确其不在 MVP，real 模式应隐藏，`PATCH /runs/:id/state` 不实现。运行中 steer 见第 6 条；中断运行续接已由 `POST /runs/:id/resume` 与 S-13 门禁实现（`server/test/be508b-resume.test.ts:973`）。用户终止使用 `POST /runs/:id/terminate`。 |
+| 8 | Run 暂停 / 恢复 / 待人工干预 / steer | 部分实现 | 暂停/继续属 **MVP 不做（暂停/恢复已暂缓）**：PRD `:108`、`:323`（FR-RUN-08）、`:533`、`:548`（S-06）明确其不在 MVP，real 模式应隐藏，`PATCH /runs/:id/state` 不实现。运行中 steer 见第 6 条，独立路由为 `POST /api/v1/runs/:id/steer`；中断运行续接已由 `POST /runs/:id/resume` 与 S-13 门禁实现（`server/test/be508b-resume.test.ts:973`）。用户终止使用 `POST /runs/:id/terminate`。 |
 | 9 | 真实 AI 拆分 / 派发 | 真实未实现 | `server/orchestrator/splitPlanner.ts` 仍是规则判定，`ruleSource: 'rule'`，`usageMultiplier: null`（`server/test/splitPlanner.test.ts:40`）；没有 AI 拆分器。 |
 | 10 | 独立 Change 表 / `change.goal_id` | 已实现 | `changes` 表、快照与 `change.updated` 已落库；合并成功后任务、worktree、changes 状态已更新（`server/services/changeService.ts`、`server/test/be501b-snapshot.test.ts`、`server/test/be502-merge.test.ts`）。 |
 | 11 | 真实模型网关 / 登录态 | 部分实现 | GatewayManager、Magpie 校验、厂商同步与路由单测存在；生产仍以 `gateway: null` 注册（`server/app.ts:348`）。缺真实 Magpie 资源、生产启停与登录态探测。 |
@@ -750,3 +751,14 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | runService 任务推进 | `1a81e1a` 在 run.started 时把任务从「待开始」推进为「进行中」，设置 `started_at`、`version + 1` 并写 `task.status_changed`；任务已在进行中时不重复推进，start_failed 时保持「待开始」。tests 覆盖 run、resume 与启动失败三类路径。 |
 | Claude PowerShell 提取 | `8c3a6af` 将 `PowerShell` / `powershell` / `pwsh` 与 `Bash` 同归为命令工具，从 `input.command` 生成策略输入与审批 actionKind；缺失或非字符串 command 继续 fail-closed。`ra4d-claude-powershell.test.ts` 覆盖真实请求映射、删除审批、Bash/PowerShell 同语义对照与拒绝路径。 |
 | 验证 | `ra-4c-test-default.log`、`ra-4c-test-nodesqlite.log`、`ra-4d-test-default.log`、`ra-4d-test-nodesqlite.log` 均 `EXIT=0`；Claude 旅程 B 重跑 4/4 通过。 |
+
+---
+
+## 二十、2026-12-13～14 RF 批：RF-1 / RF-2 / RF-3 / RF-FIX1
+
+| 项 | 结果 |
+| :--- | :--- |
+| RF-1（`eec2af1`） | steer 真实路由 `POST /api/v1/runs/:id/steer` 落地（预算门禁 → 用户消息落库 → `RunService.steer`），前端运行页 real steer 接线；legacy 死路由删除 6 条，`demoLegacy` 只剩 `POST /conversations/:id/messages` 与 `PATCH /notifications/read-all` 2 条 |
+| RF-2（`a3efecd`） | demo 挂载真实会话/收件箱路由、bootstrap 两种模式统一、种子补齐；`server/routes/demoLegacyRoutes.ts` 整份删除，demo 与 real 走同一代码路径 |
+| RF-3（`7217dbb`） | 前端拆分 `dataMode` / `apiBacked`；收件箱经 `apiBackedStores` / `readApiBacked()` 走 API，`PlatformContext` 在 demo 下也订阅 SSE 并刷新已迁移 store |
+| RF-FIX1（`caa38e8`） | 网关 `/v1/models` 预检加 `Connection: close`，不复用 keep-alive 池化连接；claude/codex 错误文案追加 `err.cause`；回归测试 `server/test/rf-fix1-gateway-keepalive.test.ts`（6 条） |

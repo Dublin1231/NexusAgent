@@ -205,7 +205,7 @@ export interface ValidationFieldError {
 
 - 80% 预警、100% 暂停。
 - 暂停时拒绝：发消息、创建任务、下发 steer、创建目标。
-- 后端已实现：创建目标 / 接受拆分并创建任务 / 创建任务 / 启动运行在 100% 时返回 `40904 BUDGET_PAUSED`；发消息与 steer 的后端接口尚未实现。
+- 后端已实现：创建目标 / 接受拆分并创建任务 / 创建任务 / 启动运行在 100% 时返回 `40904 BUDGET_PAUSED`；`POST /conversations/:id/messages` 与 `POST /runs/:id/steer` 在 100% 时同样返回 `40904`。
 
 ### 3.7 SSE
 
@@ -229,13 +229,13 @@ export interface ValidationFieldError {
 | 02 | 打开本地项目 | `POST /api/v1/projects/open` | `[已实现]` | 目录校验、Git 探测、按路径幂等 |
 | 03 | 健康与首屏 | `GET /api/health`、`GET /api/v1/bootstrap`、`GET /api/v1/projects`、`GET /api/v1/contracts` | `[已实现]` | health 含 `sqliteDriver`；bootstrap demo 读内存种子、real 读 SQLite |
 | 04 | 目标 Goals | `GET/POST /api/v1/goals`、`POST /api/v1/goals/:id/split`、`GET /api/v1/goals/:id/context` | `[部分实现]` | 创建/列表/拆分已实现；`GET /goals/:id/context` 未实现 |
-| 05 | 对话与 SSE | `GET /api/v1/conversations`、`POST /api/v1/conversations/:id/messages`、`GET /api/v1/conversations/:id/stream` | `[部分实现]` | 会话流已实现（领域事件）；会话列表与消息 POST 未实现，real 发消息返回 42201 |
+| 05 | 对话与 SSE | `GET /api/v1/conversations`、`POST /api/v1/conversations/:id/messages`、`GET /api/v1/conversations/:id/stream` | `[部分实现]` | 会话列表/消息分页/发送均已实现（`server/routes/conversationRoutes.ts`）；运行中 steer 或无能力时下一轮降级；不生成助手回复 |
 | 06 | 任务 Tasks | `GET /api/v1/tasks`、`POST /api/v1/tasks`、`PATCH /api/v1/tasks/:id/status` | `[已实现]` | SQLite 落库、集中状态机、乐观锁与幂等 |
 | 07 | 模型来源 Providers | `GET/POST /api/v1/model-providers`、`DELETE /api/v1/model-providers/:id`、`POST /api/v1/model-providers/:id/test` | `[已实现]` | 列表（支持 `kind/enabled/page/pageSize`，按 `id` 升序）/创建/删除/连接测试已实现；Key 仅后端，响应只回 `hasKey/apiKeyLast4` |
 | 08 | 内置模型网关 | `GET /api/v1/model-gateway/status`、`POST /api/v1/model-gateway/start`、`POST /api/v1/model-gateway/stop` | `[待实现]` | 管理 Magpie 子进程，动态端口 + 健康检查 |
 | 09 | 执行者 Executors | `GET/POST /api/v1/executors`、`PATCH/DELETE /api/v1/executors/:id` | `[已实现]` | 列表（支持 `providerId/permission/page/pageSize`）/创建/更新/软删除已实现 |
 | 10 | 审批 Approvals | `GET /api/v1/approvals`、`POST /api/v1/approvals/:id/decision`、`POST /api/v1/approvals/:id/resubmit` | `[已实现]` | 状态机、驳回重提、终态保护、Commit SHA 校验 |
-| 11 | 运行 Runs | `GET /api/v1/runs`、`POST /api/v1/runs/:id/steer`、`PATCH /api/v1/runs/:id/state`、`GET /api/v1/runs/:id/logs` | `[部分实现]` | 列表/详情/创建/终止已实现（仅 Fake）；steer/暂停恢复/日志未实现 |
+| 11 | 运行 Runs | `GET /api/v1/runs`、`POST /api/v1/runs/:id/steer`、`PATCH /api/v1/runs/:id/state`、`GET /api/v1/runs/:id/logs` | `[部分实现]` | 列表/详情/创建/终止/日志/steer 已实现（创建仅 Fake）；暂停/恢复属 MVP 不做 |
 | 12 | 存证 Evidence | `GET/POST /api/v1/evidence`、`PATCH /api/v1/evidence/:fileId/verify` | `[已实现]` | 服务端 SHA-256、二次确认、核验记录、终态保护 |
 | 13 | 工作流 Workflows | `GET/POST /api/v1/workflows` | `[待实现]` | 流水线编排与试运行 |
 
@@ -1498,17 +1498,17 @@ data: {"latencySec":1.82,"tokens":412}
 }
 ```
 
-### 12.2 `POST /api/v1/runs/:runId/steer` `[演示/内存实现]`
+### 12.2 `POST /api/v1/runs/:runId/steer` `[已实现]`
+
+向运行中的会话追加指令（RF-1 `eec2af1`）；与 `POST /conversations/:id/messages` 的运行中 steer 共用 `RunService.steer()`。
 
 **Request Body**
 
 | 字段 | 类型 | 必填 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `instruction` | `string` | 是 | 1..1000 字符 |
+| `instruction` | `string` | 是 | 1..8000 字符（`server/routes/m3Routes.ts:417`） |
 
-```json
-{ "instruction": "优先执行 ChatPanel 组件快照对比测试" }
-```
+**处理顺序**：预算门禁 `assertNotPaused('运行中追加指令')` → 运行有 `goal_id` 时把指令落库为目标用户消息（`appendGoalUserMessage`）→ `RunService.steer()` 下发到活动会话（`server/routes/m3Routes.ts:415-428`）。
 
 **当前响应**
 
@@ -1519,20 +1519,13 @@ data: {"latencySec":1.82,"tokens":412}
   "traceId": "nx-m9x8e5-7b8c9d",
   "timestamp": 1760087380000,
   "revision": 1029,
-  "data": {
-    "runId": "run-1",
-    "stepId": "rs-1760087380000",
-    "instruction": "优先执行 ChatPanel 组件快照对比测试",
-    "status": "completed"
-  }
+  "data": { "runId": "run-1", "delivery": "steer" }
 }
 ```
 
-**当前实现差异**：只回显，不写入 `store.runs`，不真正 steer Agent。
+**错误码**：`40002`（参数不合法）、`40400`（运行不存在）、`40003`（运行不在「运行中」）、`40904`（预算已暂停）、`42201`（活动会话不可用）、`42230`（适配器不支持 steer），见 `server/services/runService.ts:1422-1444`。
 
-**幂等**：目标支持 `Idempotency-Key`；当前无。
-
-**错误码**：`40002`、`40400`、`40904`、`50401`。
+**幂等**：无；同一指令重复提交会重复下发。
 
 ### 12.3 `PATCH /api/v1/runs/:runId/state` `[待实现]`
 
@@ -2065,28 +2058,20 @@ NexusAgent Workbench **不直接调用上游模型 API**。自定义模型统一
 - `GET /api/v1/runs`、`GET /api/v1/runs/:id`、`POST /api/v1/runs`、`POST /api/v1/runs/:id/terminate`（仅 Fake 适配器；real 默认 42201）
 - `GET /api/v1/stream`、`GET /api/v1/conversations/:id/stream`
 
-### 17.2 有路由但只回显/写内存
+### 17.2 未挂载 / 只回显路由
 
-以下均为 demo 模式旧路由；real 模式不挂载，未实现接口统一返回 404 包络。
-
-| 接口 | 当前行为 | 缺口 |
-| :--- | :--- | :--- |
-| `POST /api/v1/conversations/:id/messages` | Gemini 或 fallback 文本，非 SSE | 不写会话、不推流、无 `router` 模式 |
-| `POST /api/v1/runs/:runId/steer` | 只回显 | 不写运行、不 steer Agent |
-| `POST /api/v1/agents` | 只回显 | 不写 `store.agents` |
-| `PATCH /api/v1/notifications/read-all` | 更新内存通知 | 无持久化 |
+- `demoLegacyRoutes` 已于 RF-2（`a3efecd`）整份删除。RF-1 之后它只剩 2 条：`POST /api/v1/conversations/:id/messages` 与 `PATCH /api/v1/notifications/read-all`；这两条现由真实路由承担（`server/routes/conversationRoutes.ts`、`server/routes/inboxRoutes.ts`）。
+- `POST /api/v1/agents`：未挂载，命中 `/api/v1` 统一 404 包络（`40400`，文案「{mode} 模式尚未实现该接口：POST /api/v1/agents」，`server/app.ts:356-365`）。是否提供持久化的智能体创建属**待决**事项，本文件不替产品拍板。
+- `PATCH /api/v1/runs/:id/state`：未实现；暂停/恢复属 MVP 不做（`docs/PRD.md:108`、`:323`）。
 
 ### 17.3 未实现
 
-- `GET /api/v1/conversations`、`POST /api/v1/conversations/:id/messages`（real）
-- `POST /api/v1/model-providers/:id/test`
-- `GET/start/stop /api/v1/model-gateway/*`
-- `DELETE /api/v1/executors/:id`
-- `PATCH /runs/:id/state`（暂停/恢复）、`GET /runs/:id/logs`、`POST /runs/:id/steer`（real）
-- `GET/POST /api/v1/workflows`
-- `GET /goals/:id/context`
-- `GET /goals/:id/subagents`、`GET /goals/:id/changes`、`POST /goals/:id/changes/revert`
-- `GET/POST /api/v1/agents`、通知持久化
+- `GET/POST /api/v1/workflows`（编排页仍为本地演示数据）
+- `GET/POST /api/v1/agents`（现只有 detect / capabilities；创建是否持久化见 17.2 待决）
+- `PATCH /runs/:id/state`（暂停/恢复，MVP 不做）
+- `POST /runs` 的 real 适配器路径（当前仅 Fake）
+- 预授权规则、低危自动放行
+- 目标子智能体的控制接口（`POST /goals/:id/subagents/:id/{pause|resume|stop}`）
 
 ### 17.4 安全待办
 
