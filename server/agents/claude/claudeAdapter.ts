@@ -347,6 +347,15 @@ export function buildModelsUrl(baseUrl: string): string {
 /**
  * S3 启动前零消耗校验：走网关调 GET /v1/models 确认目标模型存在，缺失即 fail-closed。
  */
+function describeFetchErrorCause(err: unknown): string {
+  const cause = (err as { cause?: unknown }).cause;
+  if (!isPlainObject(cause)) return '';
+  const parts = [cause.name, cause.code, cause.message].filter(
+    (part): part is string => typeof part === 'string' && part.length > 0
+  );
+  return parts.length > 0 ? `（cause: ${parts.join(' / ')}）` : '';
+}
+
 export async function verifyGatewayModels(
   fetchFn: typeof fetch,
   gatewayBaseUrl: string,
@@ -358,13 +367,13 @@ export async function verifyGatewayModels(
   try {
     res = await fetchFn(modelsUrl, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', Connection: 'close' },
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     throw new AgentAdapterError(
       'GATEWAY_UNREACHABLE',
-      `网关 /v1/models 校验失败（${modelsUrl}）：${(err as Error).message}`
+      `网关 /v1/models 校验失败（${modelsUrl}）：${(err as Error).message}${describeFetchErrorCause(err)}`
     );
   }
 

@@ -510,6 +510,15 @@ export function buildCodexCliChildEnv(params: {
   return childEnv;
 }
 
+function describeFetchErrorCause(err: unknown): string {
+  const cause = (err as { cause?: unknown }).cause;
+  if (!isPlainObject(cause)) return '';
+  const parts = [cause.name, cause.code, cause.message].filter(
+    (part): part is string => typeof part === 'string' && part.length > 0
+  );
+  return parts.length > 0 ? `（cause: ${parts.join(' / ')}）` : '';
+}
+
 /**
  * S3：启动子进程前零消耗校验目标模型存在于网关 GET /v1/models。
  */
@@ -532,6 +541,7 @@ export async function verifyModelInGateway(options: {
       method: 'GET',
       headers: {
         Accept: 'application/json',
+        Connection: 'close',
         ...(options.apiKey ? { Authorization: `Bearer ${options.apiKey}` } : {}),
       },
       signal: ctrl.signal,
@@ -539,7 +549,7 @@ export async function verifyModelInGateway(options: {
   } catch (err) {
     throw new AgentAdapterError(
       'GATEWAY_UNREACHABLE',
-      `启动前零消耗校验失败：无法连接网关 ${url}（${(err as Error).message}）`
+      `启动前零消耗校验失败：无法连接网关 ${url}（${(err as Error).message}）${describeFetchErrorCause(err)}`
     );
   } finally {
     clearTimeout(timer);
