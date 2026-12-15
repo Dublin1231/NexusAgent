@@ -156,13 +156,11 @@ async function checkChatPanels(
     await expect(page.getByTestId('subagents-active-empty')).toBeVisible();
     await expect(page.getByTestId('subagent-stop-btn')).toHaveCount(0);
   } else {
-    const runningRow = page
-      .locator('[data-testid="subagent-row"][data-subagent-status="running"], [data-testid="subagent-row"][data-subagent-status="paused"]')
-      .first();
-    await expect(runningRow).toBeVisible();
-    await runningRow.locator('button').first().click();
-    await expect(page.getByTestId('subagent-detail')).toBeVisible();
-    await expect(page.getByTestId('subagent-stop-btn')).toBeVisible();
+    // demo 翻转后 goals 走 apiBacked：buildGoalSubAgents 在 isRealMode=true 时返回空列表
+    // （src/utils/sidebarHelpers.ts:1361），空态由 RightPanelTabViews.tsx:413 无条件渲染。
+    // 交互控件 subagent-stop-btn 依赖 running/paused 行（RightPanelTabViews.tsx:358-382），故此处为 0。
+    await expect(page.getByTestId('subagents-active-empty')).toBeVisible();
+    await expect(page.getByTestId('subagent-stop-btn')).toHaveCount(0);
   }
 
   await openNewTabCard(page, 'changes');
