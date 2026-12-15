@@ -60,11 +60,24 @@ interface FakeProcessRecord {
 
 class FakeProcessManager {
   readonly records: FakeProcessRecord[] = [];
+  portOverride: number | null = null;
   private nextPid = 21_000;
+  private nextPort = 61_000;
 
   async spawnAgent(options: SpawnAgentOptions): Promise<GatewayManagedProcess> {
     const pid = this.nextPid++;
     const startedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, this.records.length)).toISOString();
+    const xdgConfig = options.env?.XDG_CONFIG_HOME;
+    if (xdgConfig) {
+      const infoPath = path.join(xdgConfig, 'magpie', 'gateway.json');
+      fs.mkdirSync(path.dirname(infoPath), { recursive: true });
+      const port = this.portOverride ?? this.nextPort++;
+      fs.writeFileSync(
+        infoPath,
+        JSON.stringify({ addr: `127.0.0.1:${port}`, pid, role: 'serve' }),
+        'utf8'
+      );
+    }
     let settleExit!: (exit: AgentExit) => void;
     const exited = new Promise<AgentExit>((resolve) => {
       settleExit = resolve;
@@ -321,13 +334,13 @@ test('POST /gateway/start|stop：fake ProcessManager + 回环假 HTTP /api/hello
   });
   const dataDir = makeTempDir('be404-start-');
   const fake = new FakeProcessManager();
+  fake.portOverride = magpie.port;
   let verifyCalls = 0;
   const manager = createManager(dataDir, fake, {
     verifyFn: async (resourceDir) => {
       verifyCalls += 1;
       return { resourceDir, verifiedFiles: [DEFAULT_MAGPIE_EXECUTABLE] };
     },
-    allocatePort: async () => magpie.port,
     healthTimeoutMs: 2_000,
     healthPollIntervalMs: 20,
     healthCheck: undefined,
@@ -344,7 +357,7 @@ test('POST /gateway/start|stop：fake ProcessManager + 回环假 HTTP /api/hello
   assert.equal(started.body.data.actualPort, magpie.port);
   assert.equal(fake.records.length, 1);
   assert.deepEqual(fake.records[0].spawn.args, ['serve']);
-  assert.equal(fake.records[0].spawn.env?.MAGPIE_ADDR, `127.0.0.1:${magpie.port}`);
+  assert.equal(fake.records[0].spawn.env?.MAGPIE_ADDR, '127.0.0.1:0');
   assert.ok(magpie.requests.some((request) => request.url === '/api/hello'));
   assert.equal(verifyCalls, 1);
 

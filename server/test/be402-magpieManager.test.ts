@@ -62,12 +62,23 @@ class FakeProcessManager {
   readonly records: FakeProcessRecord[] = [];
   spawnError: unknown = null;
   private nextPid = 20_000;
+  private nextPort = 60_000;
   private clock = 0;
 
   async spawnAgent(options: SpawnAgentOptions): Promise<GatewayManagedProcess> {
     if (this.spawnError) throw this.spawnError;
     const pid = this.nextPid++;
     const startedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, this.clock++)).toISOString();
+    const xdgConfig = options.env?.XDG_CONFIG_HOME;
+    if (xdgConfig) {
+      const infoPath = path.join(xdgConfig, 'magpie', 'gateway.json');
+      fs.mkdirSync(path.dirname(infoPath), { recursive: true });
+      fs.writeFileSync(
+        infoPath,
+        JSON.stringify({ addr: `127.0.0.1:${this.nextPort++}`, pid, role: 'serve' }),
+        'utf8'
+      );
+    }
     let settleExit!: (exit: AgentExit) => void;
     const exited = new Promise<AgentExit>((resolve) => {
       settleExit = resolve;

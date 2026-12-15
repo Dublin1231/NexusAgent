@@ -21,6 +21,11 @@ import { createInboxRouter, type InboxRouter } from './routes/inboxRoutes';
 import { createConversationRouter } from './routes/conversationRoutes';
 import { createEvidenceExtraRouter } from './routes/evidenceExtraRoutes';
 import { createGatewayRouter } from './routes/gatewayRoutes';
+import { GatewayManager } from './gateway/magpieManager';
+import {
+  configureMagpieAdminRuntime,
+  getDefaultMagpieAdminClient,
+} from './gateway/magpieAdmin';
 import { createDomainRouter } from './routes/domainRoutes';
 import { createDomainService, type DomainHooks } from './services/domainService';
 import { createMergeService, type MergeService } from './services/mergeService';
@@ -93,6 +98,7 @@ export interface CreatedApp {
   inboxRouter: InboxRouter | null;
   evidenceAutoRegistrar: EvidenceAutoRegistrar;
   conversationCards: ConversationCards;
+  gateway: GatewayManager | null;
   sqliteDriver: SqliteDriverName;
   stopPruneSchedule: () => void;
   injectLocalTokenIntoHtml: (html: string, req: express.Request, res: express.Response) => string;
@@ -102,6 +108,7 @@ export interface RuntimeStopTargets {
   inboxRouter?: { stop(): void } | null;
   evidenceAutoRegistrar?: { stop(): void } | null;
   conversationCards?: { stop(): void } | null;
+  gateway?: { dispose(): Promise<void> } | null;
   db?: Pick<SqlDatabase, 'close'> | null;
 }
 
@@ -109,6 +116,7 @@ export function stopRuntimeServices(targets: RuntimeStopTargets): void {
   targets.inboxRouter?.stop();
   targets.evidenceAutoRegistrar?.stop();
   targets.conversationCards?.stop();
+  void targets.gateway?.dispose().catch(() => undefined);
   targets.db?.close();
 }
 
@@ -207,6 +215,7 @@ export function createApp(ctx: AppContext): CreatedApp {
   const usage = createUsageService(db);
   let merges!: MergeService;
   let inboxRouter: InboxRouter | null = null;
+  let gateway: GatewayManager | null = null;
   const domainHooks: DomainHooks = {
     assertBudget: (a: Parameters<typeof budget.assertNotPaused>[0]) => budget.assertNotPaused(a),
     triggerMerge: (approvalId: string, actor: Parameters<typeof merges.executeApprovedMerge>[1]) =>
@@ -325,7 +334,24 @@ export function createApp(ctx: AppContext): CreatedApp {
 
   if (config.dataMode === 'real') {
     app.use(createMergeRouter({ merges }));
-    app.use(createGatewayRouter({ gateway: null, catalog }));
+    gateway = new GatewayManager({
+      dataDir: config.dataDir,
+      onReady: () => {
+        void getDefaultMagpieAdminClient().retryPending().catch(() => undefined);
+      },
+    });
+    configureMagpieAdminRuntime(() => {
+      const endpoint = gateway?.getAdminEndpoint();
+      return endpoint ?? { baseUrl: null, adminKey: null };
+    });
+    void gateway.inspectInstallation().then((inspection) => {
+      const label =
+        inspection.state === 'verified'
+          ? 'verified'
+          : `unavailable:${inspection.code ?? 'UNKNOWN'}`;
+      console.log(`[NexusAgent] gateway=${label}`);
+    });
+    app.use(createGatewayRouter({ gateway, catalog }));
   }
 
   // 会话与收件箱路由两种模式共用同一套依赖与挂载点
@@ -348,7 +374,7 @@ export function createApp(ctx: AppContext): CreatedApp {
   db.close = () => {
     if (dbClosing) return;
     dbClosing = true;
-    stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards });
+    stopRuntimeServices({ inboxRouter, evidenceAutoRegistrar, conversationCards, gateway });
     closeDb();
   };
 
@@ -402,6 +428,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     inboxRouter,
     evidenceAutoRegistrar,
     conversationCards,
+    gateway,
     sqliteDriver: db.driver,
     stopPruneSchedule,
   };
