@@ -4,8 +4,6 @@ import {
   INITIAL_TASKS,
   INITIAL_EVIDENCE_FILES,
   INITIAL_RUNS,
-  INITIAL_WORKFLOWS,
-  INITIAL_AGENTS,
   INITIAL_APPROVALS,
   INITIAL_NOTIFICATIONS,
 } from '../../src/data/initialData';
@@ -18,8 +16,6 @@ export function createDemoStore() {
     tasks: [...INITIAL_TASKS],
     evidenceFiles: [...INITIAL_EVIDENCE_FILES],
     runs: [...INITIAL_RUNS],
-    workflows: [...INITIAL_WORKFLOWS],
-    agents: [...INITIAL_AGENTS],
     approvals: [...INITIAL_APPROVALS],
     notifications: [...INITIAL_NOTIFICATIONS],
   };
