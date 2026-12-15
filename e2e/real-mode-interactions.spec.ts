@@ -236,6 +236,14 @@ async function checkSettingsAndOnboarding(page: Page, real: boolean) {
 
   await page.getByTestId('settings-nav-model-sources').click();
   await expect(page.getByTestId('settings-section-model-sources')).toBeVisible();
+  if (!real) {
+    // settings 走 apiBacked 后，pickInitialProviderTab 取列表首个 configured&enabled
+    // （src/components/modules/settingsProviderTab.ts:12-13），排序后为 claude-code。
+    // 这里显式切到 codex 标签再断言其状态，保持 demo 登录态正向对照不依赖默认 tab。
+    const codexTab = page.getByTestId('provider-tab-codex');
+    await expect(codexTab).toBeVisible();
+    await codexTab.click();
+  }
   const providerStatus = page.getByTestId('provider-status-codex');
   await expect(providerStatus).toBeVisible();
   const detectLogin = page.getByRole('button', { name: /检测本机登录态/ });
