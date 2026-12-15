@@ -267,11 +267,11 @@ test('平台工厂：demo + goals 覆盖 true 时 sendMessage 走接口', async 
   }
 });
 
-test('平台工厂：demo 默认 sendMessage 不发会话消息请求', async () => {
+test('平台工厂：demo 显式关闭 goals 时 sendMessage 不发会话消息请求', async () => {
   const calls: RecordedCall[] = [];
   const restore = installFetch(calls);
   try {
-    const stores = createPlatformStores(false);
+    const stores = createPlatformStores(false, { apiBackedOverrides: { goalsStore: false } });
     assert.equal(stores.apiBackedStores.goalsStore, false);
     const convId = INITIAL_CONVERSATIONS[0].id;
 

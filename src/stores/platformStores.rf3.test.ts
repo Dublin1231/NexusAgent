@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlatformStores } from './platformStores';
 
-test('createPlatformStores：demo 下 budget/settings/evidence/inbox 为 apiBacked', () => {
+test('createPlatformStores：demo 下六个 store 均为 apiBacked', () => {
   const stores = createPlatformStores(false);
   assert.deepEqual(stores.apiBackedStores, {
     budgetStore: true,
     settingsStore: true,
-    goalsStore: false,
-    runsStore: false,
+    goalsStore: true,
+    runsStore: true,
     evidenceStore: true,
     inboxStore: true,
   });

@@ -39,8 +39,8 @@ export interface PlatformStoresRegistry {
 export const DEMO_API_BACKED_DEFAULTS: Readonly<PlatformStoresRegistry['apiBackedStores']> = {
   budgetStore: true,
   settingsStore: true,
-  goalsStore: false,
-  runsStore: false,
+  goalsStore: true,
+  runsStore: true,
   evidenceStore: true,
   inboxStore: true,
 };
@@ -216,6 +216,7 @@ export function createPlatformStores(
     addToast: uiStore.getState().addToast,
     addEvidenceFile: (name, type, taskTitle) =>
       evidenceStore.getState().addEvidenceFile(name, type, taskTitle),
+    refreshEvidenceList: () => evidenceStore.getState().refreshEvidenceList(),
     closeCreateWorkflowModal: () => uiStore.getState().setCreateWorkflowModal('none'),
   }), {
     isRealMode,
