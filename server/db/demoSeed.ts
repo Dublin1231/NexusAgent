@@ -67,16 +67,18 @@ function seedDemoGoals(db: SqlDatabase, store: DemoStore): Map<string, string> {
 function seedDemoTasks(db: SqlDatabase, store: DemoStore, taskGoal: Map<string, string>): void {
   store.tasks.forEach((t, i) => {
     const goalId = taskGoal.get(t.id) ?? null;
+    const blockKind = t.status === '已阻塞' ? 'dependency' : null;
+    const blockDetail = t.status === '已阻塞' ? t.notes || t.description || null : null;
     const display = { startedAt: t.startedAt, duration: t.duration, fileCount: t.fileCount, primaryFile: t.primaryFile, additions: t.additions, deletions: t.deletions };
     db.prepare(
       `INSERT INTO tasks (id, goal_id, project_id, number, title, description, status, owner_id, owner_name, upstream_name, branch, progress,
-         dependencies_json, parallel_group, latest_commit_hash, latest_commit_msg, latest_commit_time, next_step, notes, display_json, version,
+         dependencies_json, parallel_group, latest_commit_hash, latest_commit_msg, latest_commit_time, next_step, notes, block_kind, block_detail, display_json, version,
          started_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
     ).run(
       t.id, goalId, goalId ? store.conversations.find((c) => c.id === goalId)?.projectId : null, t.number, t.title, t.description, t.status,
       t.ownerId, t.ownerName, t.upstreamName ?? null, t.branch, t.progress, JSON.stringify(t.dependencies), t.parallelGroup ?? null,
-      t.latestCommitHash, t.latestCommitMsg, t.latestCommitTime, t.nextStep, t.notes, JSON.stringify(display),
+      t.latestCommitHash, t.latestCommitMsg, t.latestCommitTime, t.nextStep, t.notes, blockKind, blockDetail, JSON.stringify(display),
       new Date(Date.parse(SEED_TIME) + i).toISOString(), SEED_TIME
     );
   });
