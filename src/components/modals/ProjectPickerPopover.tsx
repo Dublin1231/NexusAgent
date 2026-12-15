@@ -36,6 +36,7 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
     openLocalProject: s.openLocalProject,
   }));
   const stores = usePlatformStores();
+  const goalsApiBacked = stores.apiBackedStores.goalsStore;
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
   const addToast = useUiStore((s) => s.addToast);
   const [open, setOpen] = useState(false);
@@ -73,9 +74,9 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
   };
 
   useEffect(() => {
-    if (!open || !isRealDataMode) return;
+    if (!open || !goalsApiBacked) return;
     void loadRealProjects();
-  }, [open, isRealDataMode]);
+  }, [open, goalsApiBacked]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -110,7 +111,7 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
   });
 
   const selectProject = async (project: ProjectItem) => {
-    if (!isRealDataMode) {
+    if (!goalsApiBacked) {
       setActiveProjectId(project.id);
       setOpen(false);
       return;
@@ -180,14 +181,14 @@ export const ProjectPickerPopover: React.FC<ProjectPickerPopoverProps> = ({
     setPasting(true);
     setPasteError(null);
     try {
-      const res = isRealDataMode
+      const res = goalsApiBacked
         ? await projectsApi.openProject(cleaned)
         : await localProjectApi.openProject(cleaned);
       openLocalProject(res.project, res.warning);
       setPastePath('');
       setPasteMode(false);
       setOpen(false);
-      if (isRealDataMode) void loadRealProjects();
+      if (goalsApiBacked) void loadRealProjects();
     } catch (err: any) {
       setPasteError(err?.message || '无法打开该路径');
     } finally {
