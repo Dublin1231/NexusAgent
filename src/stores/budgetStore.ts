@@ -37,9 +37,9 @@ function budgetLevelFor(
 export function createBudgetStore(
   isRealMode: boolean,
   getDeps: () => BudgetStoreDeps,
-  _apiBacked = isRealMode
+  apiBacked = isRealMode
 ): Store<BudgetStoreState> {
-  const initialUsed = isRealMode ? 0 : 18.4;
+  const initialUsed = apiBacked ? 0 : 18.4;
   const initialLimit: number | null = null;
 
   const store = createStore<BudgetStoreState>({
@@ -50,7 +50,7 @@ export function createBudgetStore(
 
     setDailyBudgetRmb: async (budget) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         try {
           const status = await budgetApi.setBudget(budget);
           store.setState({
@@ -77,7 +77,7 @@ export function createBudgetStore(
     },
 
     recordCostUsage: (costRmb) => {
-      if (getDeps().isRealMode) return;
+      if (apiBacked) return;
       store.setState((prev) => {
         const nextUsed = Number((prev.dailyUsedRmb + Math.max(0.01, costRmb)).toFixed(2));
         return {

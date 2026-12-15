@@ -39,7 +39,13 @@ import {
   Webhook,
   X,
 } from 'lucide-react';
-import { useBudgetStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
+import {
+  useBudgetStore,
+  useGoalsStore,
+  usePlatformStores,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import { describeAgentDetection } from '../../stores/settingsStore';
 import { pickInitialProviderTab } from './settingsProviderTab';
 import {
@@ -131,6 +137,7 @@ export const SettingsModule: React.FC = () => {
     detectAgent: s.detectAgent,
     detectExecutors: s.detectExecutors,
   }));
+  const settingsApiBacked = usePlatformStores().apiBackedStores.settingsStore;
   const {
     dailyBudgetRmb,
     setDailyBudgetRmb,
@@ -586,10 +593,10 @@ export const SettingsModule: React.FC = () => {
 
   // Top tabs only display configured & enabled providers (Stage 6.1)
   const visibleProviderTabs = useMemo(() => {
-    if (isRealDataMode) return modelProviders;
+    if (settingsApiBacked) return modelProviders;
     const enabled = modelProviders.filter((p) => p.configured && p.enabled);
     return enabled.length > 0 ? enabled : modelProviders.slice(0, 1);
-  }, [modelProviders, isRealDataMode]);
+  }, [modelProviders, settingsApiBacked]);
 
   const activeProvider: ModelProviderConfig =
     visibleProviderTabs.find((p) => p.id === activeProviderTabId) ||

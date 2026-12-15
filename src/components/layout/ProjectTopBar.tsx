@@ -23,6 +23,7 @@ import {
   useRunsStore,
   useSettingsStore,
   useUiStore,
+  usePlatformStores,
 } from '../../stores';
 import { ModuleId, SystemStateMode } from '../../types/platform';
 import { CustomSelect } from '../common/CustomSelect';
@@ -113,6 +114,10 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
     devSpecsVisible: s.devSpecsVisible,
     isRealDataMode: s.isRealDataMode,
   }));
+  const {
+    budgetStore: budgetApiBacked,
+    inboxStore: inboxApiBacked,
+  } = usePlatformStores().apiBackedStores;
   const { dailyUsedRmb, dailyBudgetRmb, budgetLevel, applyBudgetSnapshot } = useBudgetStore((s) => ({
     dailyUsedRmb: s.dailyUsedRmb,
     dailyBudgetRmb: s.dailyBudgetRmb,
@@ -181,15 +186,15 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
   }, [isRealDataMode]);
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!inboxApiBacked) return;
     void refreshInbox();
     void refreshNotifications();
-  }, [isRealDataMode, refreshInbox, refreshNotifications]);
+  }, [inboxApiBacked, refreshInbox, refreshNotifications]);
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!inboxApiBacked) return;
     void refreshInbox();
-  }, [isRealDataMode, refreshInbox, approvals, runs, tasks, workflows, evidenceFiles]);
+  }, [inboxApiBacked, refreshInbox, approvals, runs, tasks, workflows, evidenceFiles]);
 
   const inboxSummary = buildInboxSummary({
     approvals,
@@ -198,8 +203,8 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
     workflows,
     evidenceFiles,
   });
-  const pendingDecisions = isRealDataMode ? inboxItems.length : inboxSummary.totalActionableCount;
-  const decisionRows: TopDecisionRow[] = isRealDataMode
+  const pendingDecisions = inboxApiBacked ? inboxItems.length : inboxSummary.totalActionableCount;
+  const decisionRows: TopDecisionRow[] = inboxApiBacked
     ? inboxItems.map((item) => {
         const approval = item.approvalId
           ? (approvals.find((a) => a.id === item.approvalId) as ApprovalDetail | undefined)
@@ -271,7 +276,7 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
     const nextOpen = !budgetPopoverOpen;
     setBudgetPopoverOpen(nextOpen);
     if (!nextOpen) return;
-    if (!isRealDataMode) {
+    if (!budgetApiBacked) {
       setBudgetDetails(null);
       return;
     }
@@ -527,7 +532,7 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
               onClick={() => {
                 const next = !decisionPopoverOpen;
                 setDecisionPopoverOpen(next);
-                if (next && isRealDataMode) void refreshInbox();
+                if (next && inboxApiBacked) void refreshInbox();
               }}
               data-testid="topbar-decisions-btn"
               className={`h-7 px-2.5 rounded-[7px] text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
@@ -678,7 +683,7 @@ export const ProjectTopBar: React.FC<ProjectTopBarProps> = ({
               onClick={() => {
                 const next = !notifPopoverOpen;
                 setNotifPopoverOpen(next);
-                if (next && isRealDataMode) void refreshNotifications();
+                if (next && inboxApiBacked) void refreshNotifications();
               }}
               title="通知"
               aria-label="通知"

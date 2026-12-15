@@ -11,7 +11,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { useSettingsStore, useUiStore } from '../../stores';
+import { usePlatformStores, useSettingsStore, useUiStore } from '../../stores';
 import {
   CustomModelProtocol,
   CustomModelVendor,
@@ -50,21 +50,22 @@ export const CustomModelSourcesPanel: React.FC = () => {
     deleteModelVendor: s.deleteModelVendor,
     isRealDataMode: s.isRealDataMode,
   }));
+  const settingsApiBacked = usePlatformStores().apiBackedStores.settingsStore;
   const addToast = useUiStore((s) => s.addToast);
   const provider = modelProviders.find((item) => item.id === 'custom-api');
   const vendors = provider?.gatewayVendors || [];
   const [gateway, setGateway] = useState<GatewayStatus | null>(null);
-  const [gatewayLoaded, setGatewayLoaded] = useState(!isRealDataMode);
+  const [gatewayLoaded, setGatewayLoaded] = useState(!settingsApiBacked);
   const [gatewayBusy, setGatewayBusy] = useState<'start' | 'stop' | null>(null);
   const [gatewayActionError, setGatewayActionError] = useState('');
   const gatewayView = describeGatewayStatus(gateway);
-  const gatewayStatus = isRealDataMode
+  const gatewayStatus = settingsApiBacked
     ? gateway?.status ?? null
     : provider?.gatewayStatus ?? 'stopped';
-  const gatewayActualPort = isRealDataMode
+  const gatewayActualPort = settingsApiBacked
     ? gateway?.actualPort ?? null
     : provider?.gatewayActualPort ?? null;
-  const gatewayError = isRealDataMode
+  const gatewayError = settingsApiBacked
     ? gatewayActionError || gateway?.reason || gateway?.error
     : provider?.gatewayError;
 
@@ -79,7 +80,7 @@ export const CustomModelSourcesPanel: React.FC = () => {
   const [testResults, setTestResults] = useState<Record<string, VendorTestState>>({});
 
   useEffect(() => {
-    if (!isRealDataMode) {
+    if (!settingsApiBacked) {
       setGatewayLoaded(true);
       return;
     }
@@ -104,7 +105,7 @@ export const CustomModelSourcesPanel: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isRealDataMode]);
+  }, [settingsApiBacked]);
 
   const patchProvider = (patch: Partial<ModelProviderConfig>) => {
     updateModelProvider('custom-api', (prev) => ({ ...prev, ...patch }));
@@ -347,7 +348,7 @@ export const CustomModelSourcesPanel: React.FC = () => {
   };
 
   const gatewayStatusLabel =
-    isRealDataMode
+    settingsApiBacked
       ? gatewayLoaded
         ? gatewayView.label
         : '读取中'
@@ -357,7 +358,7 @@ export const CustomModelSourcesPanel: React.FC = () => {
       ? '启动失败'
       : '已停止';
   const gatewayStatusTone =
-    isRealDataMode
+    settingsApiBacked
       ? gatewayView.tone === 'success'
         ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
         : gatewayView.tone === 'danger'
@@ -372,14 +373,14 @@ export const CustomModelSourcesPanel: React.FC = () => {
       : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]';
   const startDisabled =
     gatewayBusy !== null ||
-    (isRealDataMode
+    (settingsApiBacked
       ? gatewayView.label === '未接入' ||
         gatewayView.label === '启动中' ||
         gatewayView.label === '运行中'
       : gatewayStatus === 'running');
   const stopDisabled =
     gatewayBusy !== null ||
-    (isRealDataMode ? gatewayView.label !== '运行中' : gatewayStatus !== 'running');
+    (settingsApiBacked ? gatewayView.label !== '运行中' : gatewayStatus !== 'running');
 
   return (
     <div className="space-y-4" data-testid="custom-model-sources-panel">
@@ -474,7 +475,7 @@ export const CustomModelSourcesPanel: React.FC = () => {
               data-testid="model-gateway-port-label"
               className="mt-0.5 font-medium text-[var(--color-text)]"
             >
-              {isRealDataMode
+              {settingsApiBacked
                 ? gateway?.status === 'running'
                   ? '动态'
                   : '—'
@@ -493,14 +494,14 @@ export const CustomModelSourcesPanel: React.FC = () => {
           </div>
         </div>
 
-        {((isRealDataMode && Boolean(gatewayError)) ||
-          (!isRealDataMode && gatewayStatus === 'failed')) && (
+        {((settingsApiBacked && Boolean(gatewayError)) ||
+          (!settingsApiBacked && gatewayStatus === 'failed')) && (
           <div
             data-testid="model-gateway-error"
             className="rounded-[8px] border border-[var(--color-danger)]/35 bg-[var(--color-danger-bg)] px-3.5 py-2.5 text-[12px] text-[var(--color-danger)]"
           >
             <div className="font-medium">
-              {isRealDataMode ? gatewayStatusLabel : '启动失败'}
+              {settingsApiBacked ? gatewayStatusLabel : '启动失败'}
             </div>
             <div className="mt-0.5">
               {gatewayError || '端口被占用或健康检查超时，请检查本机进程后重试。'}

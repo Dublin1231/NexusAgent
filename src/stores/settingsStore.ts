@@ -196,13 +196,13 @@ function readDevSpecsVisible(): boolean {
 export function createSettingsStore(
   isRealMode: boolean,
   getDeps: () => SettingsStoreDeps,
-  _apiBacked = isRealMode
+  apiBacked = isRealMode
 ): Store<SettingsStoreState> {
   const store: Store<SettingsStoreState> = createStore<SettingsStoreState>({
-    modelProviders: isRealMode ? REAL_MODEL_PROVIDERS : INITIAL_MODEL_PROVIDERS,
+    modelProviders: apiBacked ? REAL_MODEL_PROVIDERS : INITIAL_MODEL_PROVIDERS,
     activeProviderId: 'codex',
     selectedModel: 'gpt-5.3-codex',
-    executors: isRealMode ? [] : INITIAL_EXECUTORS,
+    executors: apiBacked ? [] : INITIAL_EXECUTORS,
     modelOrchestration: INITIAL_MODEL_ORCHESTRATION,
     agents: INITIAL_AGENTS,
     activeAgentId: 'agent-arch',
@@ -227,7 +227,7 @@ export function createSettingsStore(
 
     updateModelProvider: (id, updater) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         deps.addToast('模型来源状态未接入后端', 'real 模式只支持自定义厂商的读写，订阅登录态未接入', 'warning');
         return;
       }
@@ -239,7 +239,7 @@ export function createSettingsStore(
 
     removeModelProvider: (id) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         deps.addToast('模型来源状态未接入后端', '订阅来源的登录/登出尚未接入后端', 'warning');
         return;
       }
@@ -265,7 +265,7 @@ export function createSettingsStore(
 
     addModelProvider: (id) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         deps.addToast('模型来源启停未接入后端', 'real 模式不会在本地伪造启用状态', 'warning');
         return;
       }
@@ -279,7 +279,7 @@ export function createSettingsStore(
 
     createModelVendor: async (input) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         try {
           const vendor = await settingsApi.createModelProvider(input);
           await deps.refreshRealSnapshot();
@@ -320,7 +320,7 @@ export function createSettingsStore(
 
     deleteModelVendor: async (id) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         try {
           await settingsApi.deleteModelProvider(id);
           await deps.refreshRealSnapshot();
@@ -350,7 +350,7 @@ export function createSettingsStore(
 
     addExecutor: async (input) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         try {
           const created = await settingsApi.createExecutor(input);
           await deps.refreshRealSnapshot();
@@ -372,7 +372,7 @@ export function createSettingsStore(
 
     updateExecutor: async (id, patch) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         const current = store.getState().executors.find((e) => e.id === id);
         if (!current) {
           deps.addToast('执行者不存在', '请刷新后重试', 'danger');
@@ -399,7 +399,7 @@ export function createSettingsStore(
 
     deleteExecutor: async (id) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         const current = store.getState().executors.find((executor) => executor.id === id);
         try {
           await settingsApi.deleteExecutor(id);
@@ -425,7 +425,7 @@ export function createSettingsStore(
 
     detectExecutors: async (providerIds) => {
       const deps = getDeps();
-      if (!deps.isRealMode) return;
+      if (!apiBacked) return;
 
       const targets = Array.from(
         new Set(
@@ -530,7 +530,7 @@ export function createSettingsStore(
 
     detectAgent: async (providerId) => {
       const deps = getDeps();
-      if (!deps.isRealMode) return null;
+      if (!apiBacked) return null;
       await store.getState().detectExecutors([providerId]);
       return store.getState().agentDetections[providerId] ?? null;
     },
