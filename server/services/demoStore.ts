@@ -8,7 +8,7 @@ import {
   INITIAL_NOTIFICATIONS,
 } from '../../src/data/initialData';
 
-/** demo 模式的内存种子数据（与迁移前 server.ts 的 store 相同）；real 模式绝不引用 */
+/** demo 模式的种子源：纯构造函数，不保存模块级可变状态，也不提供任何变更方法；real 模式绝不引用 */
 export function createDemoStore() {
   return {
     projects: [...INITIAL_PROJECTS],
