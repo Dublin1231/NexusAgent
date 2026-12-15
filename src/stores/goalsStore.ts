@@ -150,9 +150,9 @@ function resolveCurrentProject(projects: ProjectItem[], activeProjectId: string)
 export function createGoalsStore(
   isRealMode: boolean,
   getDeps: () => GoalsStoreDeps,
-  _apiBacked = isRealMode
+  apiBacked = isRealMode
 ): Store<GoalsStoreState> {
-  const initialProjects = isRealMode ? [] : loadRecentProjectsFromStorage(INITIAL_PROJECTS);
+  const initialProjects = apiBacked ? [] : loadRecentProjectsFromStorage(INITIAL_PROJECTS);
   const initialActiveProjectId = (() => {
     try {
       const saved =
@@ -169,11 +169,11 @@ export function createGoalsStore(
     isStartPage: true,
     localMode: 'local',
     goalDivisionMode: 'auto',
-    conversations: isRealMode
+    conversations: apiBacked
       ? []
       : INITIAL_CONVERSATIONS.map((c) => ({ ...c, approvalMode: 'full_access' as const })),
     activeConversationId: 'conv-3',
-    tasks: isRealMode ? [] : INITIAL_TASKS,
+    tasks: apiBacked ? [] : INITIAL_TASKS,
     activeTaskId: 'task-3a',
 
     setActiveProjectId: (id) => {
@@ -353,7 +353,7 @@ export function createGoalsStore(
 
     loadConversationContext: async (convId) => {
       const deps = getDeps();
-      if (!deps.isRealMode) return;
+      if (!apiBacked) return;
       const [context, subagents] = await Promise.all([
         conversationsApi.context(convId),
         conversationsApi.subagents(convId),
