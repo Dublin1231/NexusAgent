@@ -291,6 +291,24 @@ export function createEnvInjector(config: GatewayEnvInjectorConfig): AgentEnvInj
   };
 }
 
+/**
+ * 运行期动态注入器：每次 forRun 都重新读取网关端点，保证网关重启/换端口后新运行拿到新地址。
+ * 端点不可用（网关未运行）时 fail closed，由派发前置校验先行拦截（42210 / gateway_down）。
+ */
+export function createLiveEnvInjector(
+  resolve: () => GatewayEnvInjectorConfig | null
+): AgentEnvInjector {
+  return {
+    forRun(request: AgentEnvInjectionRequest): AgentEnvInjection {
+      const config = resolve();
+      if (!config) {
+        throw new Error('网关未运行：无法注入网关地址与凭据（fail closed）');
+      }
+      return createEnvInjector(config).forRun(request);
+    },
+  };
+}
+
 export function buildCodexEnvInjection(
   config: GatewayEnvInjectorConfig,
   request: AgentEnvInjectionRequest

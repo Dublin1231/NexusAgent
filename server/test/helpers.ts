@@ -77,7 +77,7 @@ export function setTaskStatusForTest(srv: TestServer, taskId: string, status: st
 /** 真实启动服务：随机端口 + 临时数据目录；结束后删除目录 */
 export async function startTestServer(
   env: Record<string, string> = {},
-  extra: Pick<AppContext, 'fakeAdapter' | 'stream'> = {}
+  extra: Pick<AppContext, 'fakeAdapter' | 'stream' | 'gatewayOptions'> = {}
 ): Promise<TestServer> {
   const dataDir = env.NEXUS_DATA_DIR || makeTempDir('nexus-data-');
   const config = loadServerConfig({
@@ -123,6 +123,10 @@ export async function startTestServer(
   const server: Server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
+  // 测试流程常有 >5s 的空闲间隔；默认 keepAliveTimeout 会关闭连接池中的 socket，
+  // 让后续 POST 在复用连接时收到 ECONNRESET。测试服延长空闲断连窗口。
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
 

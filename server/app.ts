@@ -21,7 +21,8 @@ import { createInboxRouter, type InboxRouter } from './routes/inboxRoutes';
 import { createConversationRouter } from './routes/conversationRoutes';
 import { createEvidenceExtraRouter } from './routes/evidenceExtraRoutes';
 import { createGatewayRouter } from './routes/gatewayRoutes';
-import { GatewayManager } from './gateway/magpieManager';
+import { GatewayManager, type GatewayManagerOptions } from './gateway/magpieManager';
+import { createLiveEnvInjector } from './gateway/envInjector';
 import {
   configureMagpieAdminRuntime,
   getDefaultMagpieAdminClient,
@@ -72,7 +73,12 @@ export interface AppContext {
   /** real 模式必填，demo 模式为 undefined */
   db?: SqlDatabase;
   /** 测试注入：替换 FakeAgentAdapter 的事件脚本与步进延迟 */
-  fakeAdapter?: { script?: FakeScript; stepDelayMs?: number; capabilities?: Partial<AgentCapabilities> };
+  fakeAdapter?: {
+    script?: FakeScript;
+    stepDelayMs?: number;
+    capabilities?: Partial<AgentCapabilities>;
+    onSessionEnv?: (env: Record<string, string>) => void;
+  };
   /** 测试注入：SSE 窗口与心跳间隔 */
   stream?: EventHubOptions & { heartbeatMs?: number };
   /** 可选自定义 worktree 根目录（测试必须隔离在临时目录） */
@@ -83,6 +89,8 @@ export interface AppContext {
   startBackgroundProjectors?: boolean;
   /** server.ts 完成启动清理后回填，供 bootstrap 读取 */
   worktreeBootstrap?: WorktreeBootstrapFields;
+  /** 测试注入：替身网关的 GatewayManager 选项（command/args/verifyFn 等） */
+  gatewayOptions?: Omit<GatewayManagerOptions, 'dataDir'>;
 }
 
 export interface CreatedApp {
@@ -237,6 +245,22 @@ export function createApp(ctx: AppContext): CreatedApp {
     domain,
     onMergeSucceeded: (result) => evidenceAutoRegistrar.onMergeSucceeded(result.mergeId),
   });
+  if (config.dataMode === 'real') {
+    gateway = new GatewayManager({
+      dataDir: config.dataDir,
+      ...(ctx.gatewayOptions ?? {}),
+      onReady: () => {
+        void getDefaultMagpieAdminClient().retryPending().catch(() => undefined);
+      },
+    });
+  }
+  const envInjector =
+    gateway === null
+      ? undefined
+      : createLiveEnvInjector(() => {
+          const endpoint = gateway?.getAdminEndpoint();
+          return endpoint ? { gatewayBaseUrl: endpoint.baseUrl } : null;
+        });
   const adapterFactory = createAdapterFactory({
     mode: config.adapterMode,
     fakeOptions: ctx.fakeAdapter ?? {},
@@ -244,6 +268,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     codexAuthMode: config.codexAuthMode,
     claudeAuthMode: config.claudeAuthMode,
     ...(config.codexHome ? { codexHome: config.codexHome } : {}),
+    ...(envInjector ? { envInjector } : {}),
   });
   const runs = createRunService({
     db,
@@ -258,6 +283,14 @@ export function createApp(ctx: AppContext): CreatedApp {
     queueTimeoutMs: () => settings.get().runQueueTimeoutMs,
     ...(config.dataMode === 'real'
       ? { assertRunResumeAllowed: (runId: string) => inboxRouter!.service.assertRunResumeAllowed(runId) }
+      : {}),
+    ...(gateway
+      ? {
+          gatewayEnv: () => {
+            const endpoint = gateway?.getAdminEndpoint();
+            return endpoint ? { baseUrl: endpoint.baseUrl } : null;
+          },
+        }
       : {}),
   });
   const conversations = createConversationService(db, {
@@ -312,6 +345,16 @@ export function createApp(ctx: AppContext): CreatedApp {
     registry: adapterRegistry,
     adapterFactory,
     hub,
+    ...(gateway
+      ? {
+          gatewayRuntime: () => {
+            const endpoint = gateway?.getAdminEndpoint();
+            return endpoint
+              ? { running: true, baseUrl: endpoint.baseUrl }
+              : { running: false, baseUrl: null };
+          },
+        }
+      : {}),
   });
   if (config.dataMode === 'real') {
     Object.assign(domainHooks, buildRealDomainHooks({ db, dispatcher, runs }));
@@ -334,24 +377,19 @@ export function createApp(ctx: AppContext): CreatedApp {
 
   if (config.dataMode === 'real') {
     app.use(createMergeRouter({ merges }));
-    gateway = new GatewayManager({
-      dataDir: config.dataDir,
-      onReady: () => {
-        void getDefaultMagpieAdminClient().retryPending().catch(() => undefined);
-      },
-    });
+    const gatewayManager = gateway!;
     configureMagpieAdminRuntime(() => {
-      const endpoint = gateway?.getAdminEndpoint();
+      const endpoint = gatewayManager.getAdminEndpoint();
       return endpoint ?? { baseUrl: null, adminKey: null };
     });
-    void gateway.inspectInstallation().then((inspection) => {
+    void gatewayManager.inspectInstallation().then((inspection) => {
       const label =
         inspection.state === 'verified'
           ? 'verified'
           : `unavailable:${inspection.code ?? 'UNKNOWN'}`;
       console.log(`[NexusAgent] gateway=${label}`);
     });
-    app.use(createGatewayRouter({ gateway, catalog }));
+    app.use(createGatewayRouter({ gateway: gatewayManager, catalog }));
   }
 
   // 会话与收件箱路由两种模式共用同一套依赖与挂载点
