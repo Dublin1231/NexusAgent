@@ -33,7 +33,13 @@ import {
   X,
 } from 'lucide-react';
 import { Conversation, EvidenceFile } from '../../types/platform';
-import { useEvidenceStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
+import {
+  useEvidenceStore,
+  useGoalsStore,
+  usePlatformStores,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import {
   EVIDENCE_STATUSES,
   EVIDENCE_TYPES,
@@ -152,6 +158,7 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
   onToast,
 }) => {
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const evidenceApiBacked = usePlatformStores().apiBackedStores.evidenceStore;
   const {
     evidenceContentById,
     evidenceContentLoadingById,
@@ -196,30 +203,30 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
     () =>
       getEvidenceScreenshotUrl({
         ...file,
-        previewContent: isRealDataMode
+        previewContent: evidenceApiBacked
           ? contentRecord?.content
           : file.previewContent,
       }),
-    [file, isRealDataMode, contentRecord]
+    [file, evidenceApiBacked, contentRecord]
   );
   const previousDiff = useMemo(
-    () => (isRealDataMode ? null : resolveEvidencePreviousDiff(file, conversations)),
-    [file, conversations, isRealDataMode]
+    () => (evidenceApiBacked ? null : resolveEvidencePreviousDiff(file, conversations)),
+    [file, conversations, evidenceApiBacked]
   );
 
   const rawContent = useMemo(() => {
-    if (isRealDataMode) return contentRecord?.content ?? '';
+    if (evidenceApiBacked) return contentRecord?.content ?? '';
     if (file.previewContent && file.previewContent !== 'SCREENSHOT_PREVIEW') {
       return file.previewContent;
     }
     return `// ${file.name}\n// 类型: ${file.type}\n// 归属任务: ${file.taskTitle}\n// 分支: ${file.branch} (${file.commit})\n// SHA-256: ${file.hash}`;
-  }, [file, isRealDataMode, contentRecord]);
+  }, [file, evidenceApiBacked, contentRecord]);
   const isArchived = Boolean(evidenceArchivedAt(file));
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!evidenceApiBacked) return;
     void loadEvidenceContent(file.id);
-  }, [file.id, isRealDataMode, loadEvidenceContent]);
+  }, [file.id, evidenceApiBacked, loadEvidenceContent]);
 
   // Reset transient per-file UI states when switching tabs
   useEffect(() => {
@@ -309,7 +316,7 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
   const handlePrimaryAction = async () => {
     if (file.status === '已核验' || isVerifying || isArchived) return;
     if (file.status === '存证缺失') {
-      if (isRealDataMode) {
+      if (evidenceApiBacked) {
         onNavigateTask(file.taskId);
         onToast('前往关联任务补齐存证', file.taskTitle);
         return;
@@ -317,7 +324,7 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
       onSupplementEvidence(file);
       return;
     }
-    if (isRealDataMode) {
+    if (evidenceApiBacked) {
       await openVerification();
       return;
     }
@@ -352,7 +359,7 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
 
   const handleArchiveAction = async () => {
     setFooterMenuOpen(false);
-    if (!isRealDataMode) {
+    if (!evidenceApiBacked) {
       onArchiveEvidence(file);
       return;
     }
@@ -613,7 +620,7 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 select-text">
         {segment === 'content' && (
           <div data-testid="files-panel-content-body" className="min-w-0">
-            {isRealDataMode && contentLoading ? (
+            {evidenceApiBacked && contentLoading ? (
               <div
                 data-testid="files-panel-content-loading"
                 className="py-12 px-4 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-panel)]/50 flex items-center justify-center gap-2 text-[12.5px] text-[var(--color-text-secondary)]"
@@ -621,7 +628,7 @@ export const EvidenceDetailTabView: React.FC<EvidenceDetailTabViewProps> = ({
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>正在读取存证正文…</span>
               </div>
-            ) : isRealDataMode && !contentRecord ? (
+            ) : evidenceApiBacked && !contentRecord ? (
               <div
                 data-testid="files-panel-no-preview"
                 className="py-12 px-4 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-panel)]/50 text-center space-y-2"
@@ -1245,7 +1252,7 @@ export const EvidenceNewTabView: React.FC<EvidenceNewTabViewProps> = ({
   onOpenEvidence,
   onOpenCard,
 }) => {
-  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const evidenceApiBacked = usePlatformStores().apiBackedStores.evidenceStore;
   const searchEvidence = useEvidenceStore((s) => s.searchEvidence);
   const [query, setQuery] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -1255,14 +1262,14 @@ export const EvidenceNewTabView: React.FC<EvidenceNewTabViewProps> = ({
 
   const searchResults = useMemo(
     () =>
-      isRealDataMode
+      evidenceApiBacked
         ? remoteResults ?? []
         : searchEvidenceItems(evidenceFiles, query),
-    [evidenceFiles, query, isRealDataMode, remoteResults]
+    [evidenceFiles, query, evidenceApiBacked, remoteResults]
   );
 
   useEffect(() => {
-    if (!isRealDataMode || !query.trim()) {
+    if (!evidenceApiBacked || !query.trim()) {
       setRemoteResults(null);
       setSearchError(null);
       setSearching(false);
@@ -1286,7 +1293,7 @@ export const EvidenceNewTabView: React.FC<EvidenceNewTabViewProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, isRealDataMode, searchEvidence]);
+  }, [query, evidenceApiBacked, searchEvidence]);
 
   const pendingCount = useMemo(
     () => evidenceFiles.filter((f) => f.status === '待归档').length,
@@ -1532,7 +1539,7 @@ export const EvidenceFilteredListTabView: React.FC<{
   items: EvidenceFile[];
   onOpenEvidence: (file: EvidenceFile) => void;
 }> = ({ title, emptyText, items, onOpenEvidence }) => {
-  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const evidenceApiBacked = usePlatformStores().apiBackedStores.evidenceStore;
   const navigateToEntity = useUiStore((s) => s.navigateToEntity);
   const { activeConversationId, conversations } = useGoalsStore((s) => ({
     activeConversationId: s.activeConversationId,
@@ -1560,7 +1567,7 @@ export const EvidenceFilteredListTabView: React.FC<{
     archiveEvidenceBatch: s.archiveEvidenceBatch,
   }));
   const [view, setView] = useState<'files' | 'archived' | 'missing'>(
-    isRealDataMode && title.includes('缺失') ? 'missing' : 'files'
+    evidenceApiBacked && title.includes('缺失') ? 'missing' : 'files'
   );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
@@ -1572,10 +1579,10 @@ export const EvidenceFilteredListTabView: React.FC<{
     conversations.find((conversation) => conversation.id === activeConversationId)?.id ||
     conversations[0]?.id ||
     '';
-  const canBatchArchive = isRealDataMode && title.includes('待归档');
+  const canBatchArchive = evidenceApiBacked && title.includes('待归档');
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!evidenceApiBacked) return;
     if (view === 'archived') {
       void refreshArchivedEvidence({
         pageSize: 100,
@@ -1589,7 +1596,7 @@ export const EvidenceFilteredListTabView: React.FC<{
     }
   }, [
     view,
-    isRealDataMode,
+    evidenceApiBacked,
     currentGoalId,
     archivedTypeFilter,
     archivedStatusFilter,
@@ -1633,7 +1640,7 @@ export const EvidenceFilteredListTabView: React.FC<{
               : `${missingEvidence?.total ?? 0} 项`}
         </span>
       </div>
-      {isRealDataMode && (
+      {evidenceApiBacked && (
         <div className="px-3 py-2 border-b border-[var(--color-border)] flex items-center gap-1.5 shrink-0">
           {[
             { id: 'files' as const, label: title.includes('缺失') ? '缺失存证' : '待归档文件' },
@@ -1912,7 +1919,7 @@ export const EvidenceChainOverviewTabView: React.FC<{
   evidenceFiles: EvidenceFile[];
   onOpenEvidenceById: (evidenceId: string) => void;
 }> = ({ evidenceFiles, onOpenEvidenceById }) => {
-  const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const evidenceApiBacked = usePlatformStores().apiBackedStores.evidenceStore;
   const { activeConversationId, conversations } = useGoalsStore((s) => ({
     activeConversationId: s.activeConversationId,
     conversations: s.conversations,
@@ -1933,7 +1940,7 @@ export const EvidenceChainOverviewTabView: React.FC<{
     conversations[0]?.id ||
     '';
   const events = useMemo(() => {
-    if (!isRealDataMode) return buildAllEvidenceChainEvents(evidenceFiles);
+    if (!evidenceApiBacked) return buildAllEvidenceChainEvents(evidenceFiles);
     if (!goalEvidenceChain || goalEvidenceChain.goalId !== goalId) return [];
     return goalEvidenceChain.events.map((event: EvidenceChainEvent) => ({
       key: event.id,
@@ -1949,12 +1956,12 @@ export const EvidenceChainOverviewTabView: React.FC<{
         status: event.status,
       },
     }));
-  }, [evidenceFiles, goalEvidenceChain, goalId, isRealDataMode]);
+  }, [evidenceFiles, goalEvidenceChain, goalId, evidenceApiBacked]);
 
   useEffect(() => {
-    if (!isRealDataMode || !goalId) return;
+    if (!evidenceApiBacked || !goalId) return;
     void loadGoalEvidenceChain(goalId);
-  }, [goalId, isRealDataMode, loadGoalEvidenceChain]);
+  }, [goalId, evidenceApiBacked, loadGoalEvidenceChain]);
 
   return (
     <div
@@ -1969,16 +1976,16 @@ export const EvidenceChainOverviewTabView: React.FC<{
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
-        {isRealDataMode && !goalId ? (
+        {evidenceApiBacked && !goalId ? (
           <div className="py-12 text-center text-[12.5px] text-[var(--color-text-muted)]">
             请先打开一个目标后查看证据链
           </div>
-        ) : isRealDataMode && goalEvidenceChainLoading ? (
+        ) : evidenceApiBacked && goalEvidenceChainLoading ? (
           <div className="py-12 text-center text-[12.5px] text-[var(--color-text-muted)] inline-flex w-full items-center justify-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
             正在读取目标证据链…
           </div>
-        ) : isRealDataMode && goalEvidenceChainError ? (
+        ) : evidenceApiBacked && goalEvidenceChainError ? (
           <div className="rounded-[8px] bg-[var(--color-danger-bg)] px-3 py-2.5 text-[12px] text-[var(--color-danger)] break-words">
             {formatEvidenceApiError(goalEvidenceChainError)}
           </div>

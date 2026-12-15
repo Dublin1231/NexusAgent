@@ -16,7 +16,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEvidenceStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
+import {
+  useEvidenceStore,
+  useGoalsStore,
+  usePlatformStores,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { EmptyState } from '../common/StateViews';
 import { EvidenceFile } from '../../types/platform';
@@ -80,12 +86,13 @@ export const FilesModule: React.FC = () => {
   }));
   const conversations = useGoalsStore((s) => s.conversations);
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const evidenceApiBacked = usePlatformStores().apiBackedStores.evidenceStore;
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!evidenceApiBacked) return;
     void refreshEvidenceList();
     void refreshArchivedEvidence();
-  }, [isRealDataMode, refreshEvidenceList, refreshArchivedEvidence]);
+  }, [evidenceApiBacked, refreshEvidenceList, refreshArchivedEvidence]);
   const {
     navigateToEntity,
     navigationFocus,
@@ -408,9 +415,11 @@ export const FilesModule: React.FC = () => {
 
   const handleRegisterNewEvidence = () => {
     const newId = addEvidenceFile('压测报告#192.log', '测试日志', '3. 后端流式服务与事件存储');
-    window.setTimeout(() => {
-      setActiveEvidenceId(newId);
-    }, 0);
+    if (newId) {
+      window.setTimeout(() => {
+        setActiveEvidenceId(newId);
+      }, 0);
+    }
   };
 
   const handleVerifyLock = useCallback(

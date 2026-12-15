@@ -321,10 +321,10 @@ export function createApp(ctx: AppContext): CreatedApp {
   app.use(createChangeRouter({ db }));
   app.use(createAppStateRouter({ db }));
   app.use(createWorktreeRouter({ worktrees, settings }));
+  app.use(createEvidenceExtraRouter({ db, evidence }));
 
   if (config.dataMode === 'real') {
     app.use(createMergeRouter({ merges }));
-    app.use(createEvidenceExtraRouter({ db, evidence }));
     app.use(createGatewayRouter({ gateway: null, catalog }));
   }
 
