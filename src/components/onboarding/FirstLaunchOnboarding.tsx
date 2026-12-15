@@ -11,6 +11,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useBudgetStore, useGoalsStore, useSettingsStore, useUiStore } from '../../stores';
+import { describeAgentDetection } from '../../stores/settingsStore';
 import { LocalFolderModal } from '../modals/LocalFolderModal';
 import { AgentIcon } from '../common/AgentIcon';
 import { middleTruncatePath } from '../../utils/workbenchHelpers';
@@ -19,6 +20,7 @@ import type { RealApiError } from '../../services/api/http';
 import type { OnboardingAppState } from '../../types/platform';
 
 const PRIMARY_ONBOARDING_IDS = new Set(['codex', 'claude-code', 'custom-api']);
+const DETECTABLE_ONBOARDING_IDS = ['codex', 'claude-code'];
 
 export const FirstLaunchOnboarding: React.FC = () => {
   const {
@@ -35,11 +37,15 @@ export const FirstLaunchOnboarding: React.FC = () => {
     updateModelProvider,
     addModelProvider,
     isRealDataMode,
+    detectExecutors,
+    agentDetections,
   } = useSettingsStore((s) => ({
     modelProviders: s.modelProviders,
     updateModelProvider: s.updateModelProvider,
     addModelProvider: s.addModelProvider,
     isRealDataMode: s.isRealDataMode,
+    detectExecutors: s.detectExecutors,
+    agentDetections: s.agentDetections,
   }));
   const projects = useGoalsStore((s) => s.projects);
   const {
@@ -77,12 +83,32 @@ export const FirstLaunchOnboarding: React.FC = () => {
     p.kind === 'subscription' ? p.enabled && p.loggedIn : p.enabled && p.configured
   ).length;
 
-  const handleDetectAll = () => {
-    if (isRealDataMode) return;
-    setDetectHint(
-      '演示检测完成：已识别本机 Codex 与 Claude Code 登录态（未真实读取本机凭证）。其余主流 Agent 待接入适配器验证。'
-    );
-    addToast('登录态检测完成（演示）', `当前可用来源 ${readyCount} 个`);
+  const isDetectingOnboarding = DETECTABLE_ONBOARDING_IDS.some(
+    (id) => agentDetections[id]?.status === 'detecting'
+  );
+
+  const handleDetectAll = async () => {
+    if (!isRealDataMode) {
+      setDetectHint(
+        '演示检测完成：已识别本机 Codex 与 Claude Code 登录态（未真实读取本机凭证）。其余主流 Agent 待接入适配器验证。'
+      );
+      addToast('登录态检测完成（演示）', `当前可用来源 ${readyCount} 个`);
+      return;
+    }
+    setDetectHint('正在检测本机登录态…');
+    const detections = await detectExecutors(DETECTABLE_ONBOARDING_IDS);
+    const summaries = DETECTABLE_ONBOARDING_IDS.map((id) => {
+      const provider = modelProviders.find((item) => item.id === id);
+      const view = describeAgentDetection(detections[id]);
+      const detail =
+        view.tone === 'danger' || view.tone === 'warning'
+          ? view.detail
+            ? `（${view.detail}）`
+            : ''
+          : '';
+      return `${provider?.name ?? id}：${view.label}${detail}`;
+    });
+    setDetectHint(`检测完成：${summaries.join('；')}`);
   };
 
   const persistOnboardingState = async (
@@ -235,15 +261,14 @@ export const FirstLaunchOnboarding: React.FC = () => {
                   <button
                     type="button"
                     data-testid="onboarding-detect-btn"
-                    disabled={isRealDataMode}
-                    title={isRealDataMode ? '检测本机登录态（未接入）' : undefined}
-                    aria-label={isRealDataMode ? '检测本机登录态（未接入）' : undefined}
+                    disabled={isDetectingOnboarding}
+                    aria-label="检测本机登录态"
                     onClick={handleDetectAll}
                     className="h-8 px-3 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>
-                      {isRealDataMode ? '检测本机登录态（未接入）' : '检测本机登录态'}
+                      {isDetectingOnboarding ? '检测中…' : '检测本机登录态'}
                     </span>
                   </button>
                 </div>
@@ -260,6 +285,26 @@ export const FirstLaunchOnboarding: React.FC = () => {
                       prov.kind === 'subscription'
                         ? prov.enabled && Boolean(prov.loggedIn)
                         : prov.enabled && prov.configured;
+                    const detectionView =
+                      prov.kind === 'subscription'
+                        ? describeAgentDetection(agentDetections[prov.id])
+                        : null;
+                    const realDetectionLabel =
+                      isRealDataMode && detectionView
+                        ? detectionView.label
+                        : null;
+                    const badgeTone =
+                      realDetectionLabel && detectionView
+                        ? detectionView.tone === 'success'
+                          ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
+                          : detectionView.tone === 'danger'
+                            ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
+                            : detectionView.tone === 'warning'
+                              ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
+                              : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]'
+                        : ready
+                          ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
+                          : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]';
                     return (
                       <div
                         key={prov.id}
@@ -273,16 +318,12 @@ export const FirstLaunchOnboarding: React.FC = () => {
                                 {prov.name}
                               </span>
                               <span
-                                className={`px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium ${
-                                  ready
-                                    ? 'bg-[var(--color-success-bg)] text-[var(--color-success)]'
-                                    : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]'
-                                }`}
+                                className={`px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium ${badgeTone}`}
                               >
                                 {ready
                                   ? prov.kind === 'subscription'
                                     ? isRealDataMode
-                                      ? '未检测'
+                                      ? realDetectionLabel ?? '未检测'
                                       : '已登录（演示）'
                                     : '已启用'
                                   : '未启用'}

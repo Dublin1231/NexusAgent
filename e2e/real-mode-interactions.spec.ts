@@ -272,16 +272,11 @@ async function checkSettingsAndOnboarding(page: Page, real: boolean) {
   const onboarding = page.getByTestId('first-launch-onboarding');
   await expect(onboarding).toBeVisible();
   const onboardingDetect = page.getByTestId('onboarding-detect-btn');
-  if (real) {
-    await expect(onboardingDetect).toBeDisabled();
-    await expect(onboardingDetect).toHaveAttribute(
-      'aria-label',
-      '检测本机登录态（未接入）'
-    );
-  } else {
-    await expect(onboardingDetect).toBeEnabled();
-    await expect(onboardingDetect).toHaveAccessibleName('检测本机登录态');
-  }
+  // FE-01b：real 下引导页接线 GET /agents/detect 后，检测按钮恢复可用；
+  // demo 保持同一文案与可用状态，作为正向对照。
+  await expect(onboardingDetect).toHaveCount(1);
+  await expect(onboardingDetect).toBeEnabled();
+  await expect(onboardingDetect).toHaveAccessibleName('检测本机登录态');
   await page.getByTestId('onboarding-skip-btn').click();
   await expect(onboarding).toHaveCount(0);
 }
