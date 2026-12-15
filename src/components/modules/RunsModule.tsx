@@ -701,7 +701,7 @@ export const RunsModule: React.FC = () => {
                 {runsError}
               </div>
             )}
-            {isRealDataMode && runsHasMore && (
+            {runsApiBacked && runsHasMore && (
               <button
                 type="button"
                 disabled={runsLoading}
@@ -1002,7 +1002,7 @@ export const RunsModule: React.FC = () => {
                           const absoluteIndex = virtualStepWindow.start + localIndex;
                           const isExpanded =
                             expandedSteps[step.id] ?? step.expanded ?? false;
-                          const canExpand = isRealDataMode
+                          const canExpand = runsApiBacked
                             ? step.sourceSequence !== null ||
                               Object.keys(step.detail ?? {}).length > 0
                             : Boolean(step.command);
@@ -1055,7 +1055,7 @@ export const RunsModule: React.FC = () => {
                                       }));
                                       if (
                                         nextExpanded &&
-                                        isRealDataMode &&
+                                        runsApiBacked &&
                                         !step.rawEvent
                                       ) {
                                         void loadRunEvent(selectedRun.id, step.id);
@@ -1107,7 +1107,7 @@ export const RunsModule: React.FC = () => {
 
                                 {isExpanded && canExpand && (
                                   <div className="mt-3 pt-3 border-t border-[var(--color-border)] flex-1 min-h-0 overflow-y-auto">
-                                    {isRealDataMode ? (
+                                    {runsApiBacked ? (
                                       <div className="space-y-3">
                                         <div className="flex items-center justify-between gap-2">
                                           <span className="text-[12px] font-medium text-[var(--color-text-secondary)]">
@@ -1242,7 +1242,7 @@ export const RunsModule: React.FC = () => {
                         })}
                       </div>
                     </div>
-                    {isRealDataMode && (
+                    {runsApiBacked && (
                       <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--color-text-secondary)]">
                         <span>
                           已加载 {selectedRun.steps.length} 条步骤
