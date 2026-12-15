@@ -1,7 +1,7 @@
 import React, { createContext, useContext } from 'react';
 import { bootstrapApi } from '../services/api/bootstrapApi';
 import { budgetApi } from '../services/api/budgetApi';
-import { readApiBacked, readDataMode, type RealApiError } from '../services/api/http';
+import { readDataMode, type RealApiError } from '../services/api/http';
 import { settingsApi } from '../services/api/settingsApi';
 import { useStoreSelector, type Store } from './createStore';
 import { createUiStore, type UiStoreState } from './uiStore';
@@ -36,17 +36,47 @@ export interface PlatformStoresRegistry {
   realAction: (fn: () => Promise<unknown>, okTitle: string, okDesc?: string) => Promise<boolean>;
 }
 
-export function createPlatformStores(isRealMode = readDataMode() === 'real'): PlatformStoresRegistry {
+export const DEMO_API_BACKED_DEFAULTS: Readonly<PlatformStoresRegistry['apiBackedStores']> = {
+  budgetStore: false,
+  settingsStore: false,
+  goalsStore: false,
+  runsStore: false,
+  evidenceStore: false,
+  inboxStore: true,
+};
+
+const REAL_API_BACKED_ALL: PlatformStoresRegistry['apiBackedStores'] = {
+  budgetStore: true,
+  settingsStore: true,
+  goalsStore: true,
+  runsStore: true,
+  evidenceStore: true,
+  inboxStore: true,
+};
+
+export interface CreatePlatformStoresOptions {
+  apiBackedOverrides?: Partial<PlatformStoresRegistry['apiBackedStores']>;
+}
+
+export function hasAnyApiBacked(flags: PlatformStoresRegistry['apiBackedStores']): boolean {
+  return (
+    flags.budgetStore ||
+    flags.settingsStore ||
+    flags.goalsStore ||
+    flags.runsStore ||
+    flags.evidenceStore ||
+    flags.inboxStore
+  );
+}
+
+export function createPlatformStores(
+  isRealMode = readDataMode() === 'real',
+  options: CreatePlatformStoresOptions = {}
+): PlatformStoresRegistry {
   let registry: PlatformStoresRegistry;
-  const inboxApiBacked = readApiBacked();
-  const apiBackedStores: PlatformStoresRegistry['apiBackedStores'] = {
-    budgetStore: isRealMode,
-    settingsStore: isRealMode,
-    goalsStore: isRealMode,
-    runsStore: isRealMode,
-    evidenceStore: isRealMode,
-    inboxStore: inboxApiBacked,
-  };
+  const apiBackedStores: PlatformStoresRegistry['apiBackedStores'] = isRealMode
+    ? { ...REAL_API_BACKED_ALL }
+    : { ...DEMO_API_BACKED_DEFAULTS, ...options.apiBackedOverrides };
 
   const uiStore = createUiStore(
     {
@@ -79,27 +109,48 @@ export function createPlatformStores(isRealMode = readDataMode() === 'real'): Pl
     apiBackedStores.budgetStore
   );
 
-  const refreshRealSnapshot = async () => {
+  const refreshFlaggedSnapshot = async () => {
+    const flags = apiBackedStores;
+    const needsBootstrap = flags.goalsStore || flags.inboxStore || flags.evidenceStore;
+    const inboxOnly = !isRealMode && !hasAnyApiBacked({ ...flags, inboxStore: false });
     try {
       const [snap, providers, executorList, budgetStatus] = await Promise.all([
-        bootstrapApi.bootstrap(),
-        settingsApi.listModelProviders(),
-        settingsApi.listExecutors(),
-        budgetApi.getBudget(),
+        needsBootstrap ? bootstrapApi.bootstrap() : Promise.resolve(null),
+        flags.settingsStore ? settingsApi.listModelProviders() : Promise.resolve(null),
+        flags.settingsStore ? settingsApi.listExecutors() : Promise.resolve(null),
+        flags.budgetStore ? budgetApi.getBudget() : Promise.resolve(null),
       ]);
-      goalsStore.getState().applyGoalsSnapshot({
-        projects: snap.projects,
-        conversations: snap.conversations,
-        tasks: snap.tasks,
-      });
-      inboxStore.getState().applyInboxSnapshot(snap.approvals);
-      evidenceStore.getState().applyEvidenceSnapshot(snap.evidenceFiles);
-      settingsStore.getState().applySettingsSnapshot(providers, executorList);
-      budgetStore.getState().applyBudgetSnapshot(budgetStatus.usedRmb, budgetStatus.dailyBudgetRmb);
+      if (snap && flags.goalsStore) {
+        goalsStore.getState().applyGoalsSnapshot({
+          projects: snap.projects,
+          conversations: snap.conversations,
+          tasks: snap.tasks,
+        });
+      }
+      if (snap && flags.inboxStore) {
+        inboxStore.getState().applyInboxSnapshot(snap.approvals);
+      }
+      if (snap && flags.evidenceStore) {
+        evidenceStore.getState().applyEvidenceSnapshot(snap.evidenceFiles);
+      }
+      if (providers && executorList) {
+        settingsStore.getState().applySettingsSnapshot(providers, executorList);
+      }
+      if (budgetStatus) {
+        budgetStore
+          .getState()
+          .applyBudgetSnapshot(budgetStatus.usedRmb, budgetStatus.dailyBudgetRmb);
+      }
     } catch (err) {
-      uiStore.getState().addToast('读取后端数据失败', (err as RealApiError).message, 'danger');
+      const apiError = err as RealApiError;
+      const description = inboxOnly ? apiError.message || '请求失败' : apiError.message;
+      uiStore
+        .getState()
+        .addToast(inboxOnly ? '读取收件箱数据失败' : '读取后端数据失败', description, 'danger');
     }
   };
+
+  const refreshRealSnapshot = refreshFlaggedSnapshot;
 
   const realAction = async (
     fn: () => Promise<unknown>,
@@ -109,12 +160,12 @@ export function createPlatformStores(isRealMode = readDataMode() === 'real'): Pl
     try {
       await fn();
       uiStore.getState().addToast(okTitle, okDesc);
-      await refreshRealSnapshot();
+      await refreshFlaggedSnapshot();
       return true;
     } catch (err) {
       const e = err as RealApiError;
       uiStore.getState().addToast('操作未成功', `${e.message}${e.code ? `（${e.code}）` : ''}`, 'danger');
-      await refreshRealSnapshot();
+      await refreshFlaggedSnapshot();
       return false;
     }
   };
@@ -183,23 +234,13 @@ export function createPlatformStores(isRealMode = readDataMode() === 'real'): Pl
   );
 
   const refreshApiBackedStores = async () => {
-    if (isRealMode) {
-      await refreshRealSnapshot();
-    } else if (inboxApiBacked) {
-      try {
-        const snapshot = await bootstrapApi.bootstrap();
-        inboxStore.getState().applyInboxSnapshot(snapshot.approvals);
-      } catch (err) {
-        const apiError = err as RealApiError;
-        uiStore
-          .getState()
-          .addToast('读取收件箱数据失败', apiError.message || '请求失败', 'danger');
-      }
+    await refreshFlaggedSnapshot();
+    if (apiBackedStores.inboxStore) {
+      await Promise.all([
+        inboxStore.getState().refreshInbox(),
+        inboxStore.getState().refreshNotifications(),
+      ]);
     }
-    await Promise.all([
-      inboxStore.getState().refreshInbox(),
-      inboxStore.getState().refreshNotifications(),
-    ]);
   };
 
   registry = {

@@ -10,10 +10,6 @@ export function readDataMode(): DataMode {
   return document.querySelector('meta[name="nexus-data-mode"]')?.getAttribute('content') === 'real' ? 'real' : 'demo';
 }
 
-export function readApiBacked(): boolean {
-  return true;
-}
-
 export function readLocalToken(): string {
   if (typeof document === 'undefined') return '';
   return document.querySelector('meta[name="nexus-local-token"]')?.getAttribute('content')?.trim() || '';

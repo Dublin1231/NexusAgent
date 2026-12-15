@@ -14,6 +14,7 @@ import {
   type ConfirmDialogState,
   type PlatformStoresRegistry,
 } from '../stores';
+import { hasAnyApiBacked } from '../stores/platformStores';
 import {
   ACTIVE_PROJECT_STORAGE_KEY,
   saveRecentProjectsToStorage,
@@ -79,7 +80,7 @@ const PlatformEffects: React.FC<{ stores: PlatformStoresRegistry }> = ({ stores 
 
   // 首屏拉取已迁移 store 与统一 SSE 订阅（40903 时刷新快照并提示“已同步最新状态”）
   useEffect(() => {
-    if (!stores.isRealMode && !stores.apiBackedStores.inboxStore) return;
+    if (!stores.isRealMode && !hasAnyApiBacked(stores.apiBackedStores)) return;
     let lastBudgetLevel = stores.budgetStore.getState().budgetLevel;
     const refreshSnapshot = async () => {
       await stores.refreshApiBackedStores();
