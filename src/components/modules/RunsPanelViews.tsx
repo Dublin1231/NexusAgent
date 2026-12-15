@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { AgentRun } from '../../types/platform';
 import { safeCopyText } from '../../utils/clipboard';
-import { useSettingsStore } from '../../stores';
+import { usePlatformStores, useSettingsStore } from '../../stores';
 import {
   RunDetailSegment,
   RunsPanelTabKind,
@@ -126,6 +126,7 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
   setMoreMenuOpen,
 }) => {
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const runsApiBacked = usePlatformStores().apiBackedStores.runsStore;
   const [segment, setSegment] = useState<RunDetailSegment>(initialSegment || 'overview');
   const moreMenuRef = useRef<HTMLDivElement>(null);
 
@@ -135,10 +136,10 @@ export const RunDetailTabView: React.FC<RunDetailTabViewProps> = ({
   }, [run.id, initialSegment, setMoreMenuOpen]);
 
   useEffect(() => {
-    if (segment === 'logs' && isRealDataMode && !run.logsLoaded) {
+    if (segment === 'logs' && runsApiBacked && !run.logsLoaded) {
       onLoadLogs(run.id);
     }
-  }, [segment, isRealDataMode, run.id, run.logsLoaded, onLoadLogs]);
+  }, [segment, runsApiBacked, run.id, run.logsLoaded, onLoadLogs]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;

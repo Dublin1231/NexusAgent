@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { AgentRun, Conversation, EvidenceFile, TaskNode } from '../../types/platform';
 import { getTaskContextualAction } from '../../utils/workbenchHelpers';
+import { usePlatformStores } from '../../stores';
 import {
   TaskDetailSegment,
   TasksPanelTabKind,
@@ -216,6 +217,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
   moreMenuOpen,
   setMoreMenuOpen,
 }) => {
+  const detailApiBacked = usePlatformStores().apiBackedStores.runsStore;
   const [segment, setSegment] = useState<TaskDetailSegment>('detail');
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const [realTask, setRealTask] = useState<TaskDetailDto | null>(null);
@@ -238,7 +240,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
   }, [task.id, setMoreMenuOpen]);
 
   useEffect(() => {
-    if (!isRealMode) {
+    if (!detailApiBacked) {
       setRealTask(null);
       setRealCommits(null);
       setRealDeliverables(null);
@@ -285,11 +287,11 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
     return () => {
       active = false;
     };
-  }, [isRealMode, task.id, task.version]);
+  }, [detailApiBacked, task.id, task.version]);
 
   const loadMoreDeliverables = useCallback(async () => {
     if (
-      !isRealMode ||
+      !detailApiBacked ||
       !realDeliverables?.hasMore ||
       deliverablesLoadingMore
     ) {
@@ -313,7 +315,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
     } finally {
       setDeliverablesLoadingMore(false);
     }
-  }, [deliverablesLoadingMore, isRealMode, realDeliverables, task.id]);
+  }, [deliverablesLoadingMore, detailApiBacked, realDeliverables, task.id]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -332,7 +334,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
     [task, evidenceFiles, conversations]
   );
   const deliverables = useMemo<TaskDerivedDeliverable[]>(() => {
-    if (!isRealMode) return demoDeliverables;
+    if (!detailApiBacked) return demoDeliverables;
     return (realDeliverables?.items ?? []).map((item) => ({
       id: item.id,
       name: item.name,
@@ -341,13 +343,13 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
       size: formatBytes(item.sizeBytes),
       evidenceId: item.id,
     }));
-  }, [demoDeliverables, isRealMode, realDeliverables]);
+  }, [demoDeliverables, detailApiBacked, realDeliverables]);
   const demoCommits = useMemo(
     () => deriveTaskCommits(task, evidenceFiles),
     [task, evidenceFiles]
   );
   const commits = useMemo<TaskDerivedCommit[]>(() => {
-    if (!isRealMode) return demoCommits;
+    if (!detailApiBacked) return demoCommits;
     return (realCommits?.items ?? []).map((item) => ({
       id: item.hash,
       hash: item.shortHash,
@@ -357,14 +359,14 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
       timestamp: item.authoredAt,
       evidenceId: undefined,
     }));
-  }, [currentTask.branch, demoCommits, isRealMode, realCommits]);
+  }, [currentTask.branch, demoCommits, detailApiBacked, realCommits]);
   const demoLogs = useMemo(
     () => deriveTaskLogs(task, runs, evidenceFiles),
     [task, runs, evidenceFiles]
   );
   const logs = useMemo(
-    () => (isRealMode ? buildRealRunLogs(realRuns, realStepsByRun) : demoLogs),
-    [demoLogs, isRealMode, realRuns, realStepsByRun]
+    () => (detailApiBacked ? buildRealRunLogs(realRuns, realStepsByRun) : demoLogs),
+    [demoLogs, detailApiBacked, realRuns, realStepsByRun]
   );
   const ctxAction = useMemo(() => getTaskContextualAction(currentTask), [currentTask]);
   const taskStateAction = useMemo(
@@ -372,22 +374,22 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
     [currentTask]
   );
   const realProgress = useMemo(
-    () => (isRealMode ? buildTaskProgress(realRuns, realStepsByRun) : null),
-    [isRealMode, realRuns, realStepsByRun]
+    () => (detailApiBacked ? buildTaskProgress(realRuns, realStepsByRun) : null),
+    [detailApiBacked, realRuns, realStepsByRun]
   );
   const commitsBoundary = formatTaskCommitsBoundary(realCommits);
 
   const relatedRunId = useMemo(() => {
-    if (isRealMode) return realRuns[0]?.id ?? '';
+    if (detailApiBacked) return realRuns[0]?.id ?? '';
     const matched = runs.find((r) => r.taskId === task.id || r.branch === task.branch);
     return matched?.id || (task.id === 'task-3b' ? 'run-2' : 'run-1');
-  }, [isRealMode, realRuns, runs, task]);
+  }, [detailApiBacked, realRuns, runs, task]);
 
   const relatedEvidenceId = useMemo(() => {
-    if (isRealMode) return deliverables[0]?.evidenceId ?? '';
+    if (detailApiBacked) return deliverables[0]?.evidenceId ?? '';
     const matched = evidenceFiles.find((ef) => ef.taskId === task.id);
     return matched?.id || 'ev-5';
-  }, [deliverables, evidenceFiles, isRealMode, task.id]);
+  }, [deliverables, evidenceFiles, detailApiBacked, task.id]);
 
   return (
     <div
@@ -667,7 +669,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
                     </span>
                   </button>
                 ))}
-                {isRealMode && realDeliverables?.hasMore && (
+                {detailApiBacked && realDeliverables?.hasMore && (
                   <button
                     type="button"
                     data-testid="task-deliverables-load-more"

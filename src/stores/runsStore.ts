@@ -14,6 +14,7 @@ export interface RunsStoreDeps {
   isBudgetPaused: () => boolean;
   addToast: (title: string, description?: string, type?: ToastItem['type']) => void;
   addEvidenceFile: (name: string, type: EvidenceFile['type'], taskTitle: string) => string;
+  refreshEvidenceList?: () => Promise<unknown> | void;
   closeCreateWorkflowModal: () => void;
 }
 
@@ -145,17 +146,17 @@ export function createRunsStore(
   const api = options.api ?? runsApi;
   const saveEvidenceApi = api.saveEvidence ?? runsApi.saveEvidence;
   const steerRunApi = api.steerRun ?? runsApi.steerRun;
-  const initialRuns = isRealMode ? [] : INITIAL_RUNS.map(toDemoRunViewModel);
+  const initialRuns = apiBacked ? [] : INITIAL_RUNS.map(toDemoRunViewModel);
   const stepRequestVersion = new Map<string, number>();
   const steerInFlight = new Set<string>();
   const store = createStore<RunsStoreState>({
     runs: initialRuns,
-    activeRunId: isRealMode ? '' : initialRuns[0]?.id ?? '',
+    activeRunId: apiBacked ? '' : initialRuns[0]?.id ?? '',
     runsTotal: initialRuns.length,
     runsPageSize: 30,
     runsHasMore: false,
     runsLoading: false,
-    runsLoaded: !isRealMode,
+    runsLoaded: !apiBacked,
     runsError: null,
     workflows: INITIAL_WORKFLOWS,
     activeWorkflowId: 'wf-1',
@@ -164,7 +165,7 @@ export function createRunsStore(
     setActiveRunId: (id) => store.setState({ activeRunId: id }),
 
     loadRuns: async (loadOptions = {}) => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       const current = store.getState();
       if (current.runsLoading) return;
       const append = loadOptions.append === true;
@@ -212,7 +213,7 @@ export function createRunsStore(
     },
 
     refreshRun: async (runId) => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       const current = store.getState().runs.find((run) => run.id === runId);
       if (!current) return;
       try {
@@ -239,7 +240,7 @@ export function createRunsStore(
     },
 
     loadRunSteps: async (runId, stepOptions = {}) => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       const run = store.getState().runs.find((item) => item.id === runId);
       if (!run) return;
       const append = stepOptions.append === true;
@@ -298,7 +299,7 @@ export function createRunsStore(
     },
 
     loadRunEvent: async (runId, stepId) => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       const run = store.getState().runs.find((item) => item.id === runId);
       const step = run?.steps.find((item) => item.id === stepId);
       if (!step || step.rawEvent || step.rawEventLoading) return;
@@ -348,7 +349,7 @@ export function createRunsStore(
     },
 
     loadRunLogs: async (runId, logOptions = {}) => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       const run = store.getState().runs.find((item) => item.id === runId);
       if (!run || run.logsLoading) return;
       const append = logOptions.append === true;
@@ -394,7 +395,7 @@ export function createRunsStore(
     },
 
     loadRunCapabilities: async (runId) => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       const run = store.getState().runs.find((item) => item.id === runId);
       if (!run || run.steerCapability.loaded) return;
       try {
@@ -441,7 +442,7 @@ export function createRunsStore(
     },
 
     cancelQueuedRun: async (runId) => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       try {
         await api.cancelQueuedRun(runId);
         getDeps().addToast('已取消排队', '该运行不会再被派发');
@@ -457,7 +458,7 @@ export function createRunsStore(
     },
 
     promoteQueuedRun: async (runId) => {
-      if (!isRealMode) return;
+      if (!apiBacked) return;
       try {
         await api.promoteQueuedRun(runId);
         getDeps().addToast('已提到队首', '运行排位已更新');
@@ -493,7 +494,7 @@ export function createRunsStore(
     },
 
     terminateRun: (runId, reason) => {
-      if (isRealMode) {
+      if (apiBacked) {
         const run = store.getState().runs.find((item) => item.id === runId);
         if (!run || !['运行中', '等待中', '待人工干预'].includes(run.status)) {
           getDeps().addToast('当前运行不可终止', '只有排队中或执行中的运行可以终止', 'warning');
@@ -535,7 +536,7 @@ export function createRunsStore(
     sendRunInstruction: (runId, instruction) => {
       const deps = getDeps();
       if (!instruction.trim()) return;
-      if (isRealMode) {
+      if (apiBacked) {
         const capability = store
           .getState()
           .runs.find((run) => run.id === runId)?.steerCapability;
@@ -614,7 +615,7 @@ export function createRunsStore(
       ]
         .filter((line): line is string => line !== null)
         .join('\n');
-      if (isRealMode) {
+      if (apiBacked) {
         try {
           const saved = await saveEvidenceApi(runId, {
             name,
@@ -625,6 +626,7 @@ export function createRunsStore(
             saved.replayed ? '存证已存在' : '步骤存证已保存',
             `${saved.name} · ${saved.status}`
           );
+          await getDeps().refreshEvidenceList?.();
         } catch (err) {
           getDeps().addToast(
             '步骤存证保存失败',
