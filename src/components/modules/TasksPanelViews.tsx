@@ -181,7 +181,6 @@ interface TaskDetailTabViewProps {
   runs: AgentRun[];
   conversations: Conversation[];
   devSpecsVisible: boolean;
-  isRealMode: boolean;
   onPrimaryAction: (task: TaskNode) => void;
   onResolveBlocker: (taskId: string) => void;
   onTaskStateAction: (
@@ -206,7 +205,6 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
   runs,
   conversations,
   devSpecsVisible,
-  isRealMode,
   onPrimaryAction,
   onResolveBlocker,
   onTaskStateAction,
@@ -217,7 +215,9 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
   moreMenuOpen,
   setMoreMenuOpen,
 }) => {
-  const detailApiBacked = usePlatformStores().apiBackedStores.runsStore;
+  const { goalsStore: goalsApiBacked, runsStore: runsApiBacked } =
+    usePlatformStores().apiBackedStores;
+  const detailApiBacked = goalsApiBacked && runsApiBacked;
   const [segment, setSegment] = useState<TaskDetailSegment>('detail');
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const [realTask, setRealTask] = useState<TaskDetailDto | null>(null);
@@ -441,10 +441,10 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
             onClick={() =>
               onNavigateToEntity(
                 'chat',
-                isRealMode ? currentTask.goalId ?? '' : 'conv-direct-1'
+                goalsApiBacked ? currentTask.goalId ?? '' : 'conv-direct-1'
               )
             }
-            disabled={isRealMode && !currentTask.goalId}
+            disabled={goalsApiBacked && !currentTask.goalId}
             className="flex-1 h-7.5 px-2.5 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <MessageSquare className="w-3.5 h-3.5 text-[var(--color-text-secondary)]" />
@@ -541,7 +541,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[var(--color-text-secondary)] shrink-0">进度</span>
-                {isRealMode ? (
+                {goalsApiBacked && runsApiBacked ? (
                   <span
                     data-testid="task-real-progress"
                     className="text-right text-[11.5px] text-[var(--color-text)]"
@@ -602,7 +602,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
                   下一步：{currentTask.nextStep}
                 </p>
               )}
-              {!isRealMode && currentTask.status === '已阻塞' && (
+              {!goalsApiBacked && currentTask.status === '已阻塞' && (
                 <button
                   type="button"
                   onClick={() => onResolveBlocker(currentTask.id)}
@@ -613,7 +613,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
               )}
             </div>
 
-            {!isRealMode && devSpecsVisible && (
+            {!goalsApiBacked && devSpecsVisible && (
               <button
                 type="button"
                 onClick={() => onAdvanceStatus(currentTask.id)}
@@ -790,7 +790,7 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
           type="button"
           data-testid="tasks-panel-primary-action-btn"
           onClick={() => {
-            if (isRealMode) {
+            if (goalsApiBacked) {
               if (taskStateAction) {
                 onTaskStateAction(
                   currentTask.id,
@@ -802,10 +802,10 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
             }
             onPrimaryAction(task);
           }}
-          disabled={isRealMode && !taskStateAction}
+          disabled={goalsApiBacked && !taskStateAction}
           className="flex-1 h-8.5 px-3 rounded-[8px] bg-[var(--color-text)] text-[var(--color-surface)] text-[12.5px] font-medium hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {isRealMode
+          {goalsApiBacked
             ? taskStateAction?.label ?? '无可用操作'
             : ctxAction.primaryLabel}
         </button>
@@ -852,20 +852,20 @@ export const TaskDetailTabView: React.FC<TaskDetailTabViewProps> = ({
             <button
               type="button"
               role="menuitem"
-              disabled={isRealMode && !currentTask.goalId}
+              disabled={goalsApiBacked && !currentTask.goalId}
               onClick={() => {
-                if (isRealMode && !currentTask.goalId) return;
+                if (goalsApiBacked && !currentTask.goalId) return;
                 setMoreMenuOpen(false);
                 onNavigateToEntity(
                   'chat',
-                  isRealMode ? currentTask.goalId ?? '' : 'conv-direct-1'
+                  goalsApiBacked ? currentTask.goalId ?? '' : 'conv-direct-1'
                 );
               }}
               className="w-full px-3 py-1.5 text-left text-[12.5px] text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               打开执行线程
             </button>
-            {!isRealMode && task.status === '已完成' && (
+            {!goalsApiBacked && task.status === '已完成' && (
               <button
                 type="button"
                 role="menuitem"
@@ -1036,7 +1036,6 @@ export const TasksNewTabView: React.FC<TasksNewTabViewProps> = ({
 interface TasksFilteredListTabViewProps {
   kind: 'filter_all' | 'filter_blocked' | 'filter_in_progress';
   tasks: TaskNode[];
-  isRealMode: boolean;
   onOpenTask: (task: TaskNode) => void;
   onPrimaryAction: (task: TaskNode) => void;
 }
@@ -1044,10 +1043,10 @@ interface TasksFilteredListTabViewProps {
 export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> = ({
   kind,
   tasks,
-  isRealMode,
   onOpenTask,
   onPrimaryAction,
 }) => {
+  const goalsApiBacked = usePlatformStores().apiBackedStores.goalsStore;
   const title =
     kind === 'filter_blocked'
       ? '已阻塞任务'
@@ -1078,7 +1077,7 @@ export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> =
           filtered.map((t) => {
             const action = getTaskContextualAction(t);
             const stateAction = getTaskStateAction(t);
-            const primaryLabel = isRealMode
+            const primaryLabel = goalsApiBacked
               ? stateAction?.label ?? '无可用操作'
               : action.primaryLabel;
             return (
@@ -1100,7 +1099,7 @@ export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> =
                     </div>
                     <div className="text-[11.5px] text-[var(--color-text-secondary)] font-mono mt-1 truncate">
                       {t.ownerName} · {t.branch} ·{' '}
-                      {isRealMode ? '进度未接入' : `${t.progress}%`}
+                      {goalsApiBacked ? '进度未接入' : `${t.progress}%`}
                     </div>
                   </button>
                   <div className="shrink-0">{renderTaskStatusBadge(t.status)}</div>
@@ -1117,7 +1116,7 @@ export const TasksFilteredListTabView: React.FC<TasksFilteredListTabViewProps> =
                   <button
                     type="button"
                     onClick={() => onPrimaryAction(t)}
-                    disabled={isRealMode && !stateAction}
+                    disabled={goalsApiBacked && !stateAction}
                     className="h-6.5 px-2.5 rounded-[6px] border border-[var(--color-border)] bg-[var(--color-bg)] hover:bg-[var(--color-surface-hover)] text-[11.5px] font-medium text-[var(--color-text)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {primaryLabel}
@@ -1147,6 +1146,7 @@ export const TasksDependencyGraphTabView: React.FC<TasksDependencyGraphTabViewPr
   onOpenTask,
   onSwitchToFlowView,
 }) => {
+  const goalsApiBacked = usePlatformStores().apiBackedStores.goalsStore;
   const { layers, cycleTaskIds } = useMemo(
     () => buildTaskDependencyLayers(tasks),
     [tasks]
@@ -1175,7 +1175,7 @@ export const TasksDependencyGraphTabView: React.FC<TasksDependencyGraphTabViewPr
       <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--color-text-muted)] font-mono">
         <span className="truncate">{t.ownerName} · {t.branch}</span>
         <span className="shrink-0 ml-2">
-          {isRealMode ? '进度未接入' : `${t.progress}%`}
+          {goalsApiBacked ? '进度未接入' : `${t.progress}%`}
         </span>
       </div>
       {t.parallelGroup && (
