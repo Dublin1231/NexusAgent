@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -35,6 +36,9 @@ export const DEFAULT_MAX_RESTARTS = 3;
 export const DEFAULT_RESTART_BASE_DELAY_MS = 250;
 export const DEFAULT_RESTART_MAX_DELAY_MS = 2_000;
 export const DEFAULT_STOP_CONFIRM_MS = 15_000;
+export const DEFAULT_GATEWAY_INFO_TIMEOUT_MS = 5_000;
+export const DEFAULT_GATEWAY_INFO_POLL_INTERVAL_MS = 50;
+export const GATEWAY_INFO_RELATIVE_PATH = path.join('config', 'magpie', 'gateway.json');
 
 const MAGPIE_RUN_ID = 'gateway-magpie';
 const STDERR_LIMIT = 8_192;
@@ -90,13 +94,27 @@ export interface GatewayManagerOptions {
   dataDir: string;
   resourceDir?: string;
   executableName?: string;
+  /** 实际启动命令；默认 resourceDir/executableName。测试可用 process.execPath + args 指向夹具脚本。 */
+  command?: string;
+  args?: string[];
   processManager?: GatewayProcessSpawner;
   procguardPath?: string;
   verifyFn?: (resourceDir: string) => Promise<MagpieVerifyResult>;
+  /** @deprecated :0 动态端口后不再由管理器预选端口；仅保留以兼容既有注入。 */
   allocatePort?: () => Promise<number>;
   healthCheck?: GatewayHealthCheck;
   acl?: (targetPath: string) => void | Promise<void>;
   aclOptions?: TightenMagpieAclOptions;
+  /** Magpie 写出的 gateway.json；默认 dataDir/magpie/config/magpie/gateway.json。 */
+  gatewayInfoPath?: string;
+  gatewayInfoTimeoutMs?: number;
+  gatewayInfoPollIntervalMs?: number;
+  /** 每次拉起网关时生成 Admin Key；默认 32 字节随机十六进制。 */
+  adminKeyFactory?: () => string;
+  /** 就绪回调（注册动态端点、重试待同步）；异常不影响网关状态。 */
+  onReady?: (endpoint: { baseUrl: string; actualPort: number }) => void | Promise<void>;
+  /** 额外透传的环境变量（测试夹具用）。 */
+  extraEnv?: Record<string, string>;
   healthTimeoutMs?: number;
   healthPollIntervalMs?: number;
   restartWindowMs?: number;
@@ -126,6 +144,15 @@ export class GatewayHealthError extends Error {
     super(message, options);
     this.name = 'GatewayHealthError';
     this.kind = kind;
+  }
+}
+
+export class GatewayInfoError extends Error {
+  readonly code = 'GATEWAY_INFO_UNAVAILABLE';
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'GatewayInfoError';
   }
 }
 
@@ -235,6 +262,77 @@ function looksLikePortConflict(output: string, sawHttpResponse: boolean): boolea
   );
 }
 
+const GATEWAY_ADDR_PATTERN = /^127\.0\.0\.1:(\d{1,5})$/;
+
+function parseGatewayInfo(raw: string, expectedPid: number): number {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`gateway.json 不是合法 JSON：${errorMessage(error)}`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('gateway.json 顶层不是对象');
+  }
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.addr !== 'string') {
+    throw new Error('gateway.json 缺少字符串字段 addr');
+  }
+  const match = GATEWAY_ADDR_PATTERN.exec(record.addr.trim());
+  if (!match) {
+    throw new Error(`gateway.json addr 不是 127.0.0.1:<port>：${record.addr}`);
+  }
+  const port = Number(match[1]);
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
+    throw new Error(`gateway.json addr 端口越界：${record.addr}`);
+  }
+  if (typeof record.pid !== 'number' || !Number.isInteger(record.pid) || record.pid <= 0) {
+    throw new Error('gateway.json 缺少合法的整数 pid');
+  }
+  if (record.pid !== expectedPid) {
+    throw new Error(
+      `gateway.json pid 与子进程不一致（gateway.json=${String(record.pid)}，期望=${expectedPid}）`
+    );
+  }
+  return port;
+}
+
+async function waitForGatewayInfo(
+  filePath: string,
+  expectedPid: number,
+  timeoutMs: number,
+  pollIntervalMs: number,
+  signal?: AbortSignal
+): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = 'gateway.json 尚未生成';
+
+  for (;;) {
+    if (signal?.aborted) throw new GatewayAbortedError();
+    let raw: string | null = null;
+    try {
+      raw = await fs.promises.readFile(filePath, 'utf8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') lastError = `无法读取 gateway.json：${errorMessage(error)}`;
+    }
+    if (raw !== null) {
+      try {
+        return parseGatewayInfo(raw, expectedPid);
+      } catch (error) {
+        lastError = errorMessage(error);
+      }
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(pollIntervalMs, remaining), signal);
+  }
+
+  throw new GatewayInfoError(
+    `读取 gateway.json 超时（${timeoutMs}ms）：${filePath}；最后错误：${lastError}`
+  );
+}
+
 export async function checkMagpieHealth(
   port: number,
   options: GatewayHealthOptions
@@ -331,11 +429,18 @@ export class GatewayManager {
   private readonly magpieDataDir: string;
   private readonly resourceDir: string;
   private readonly executableName: string;
+  private readonly command: string;
+  private readonly args: string[];
   private readonly processManager: GatewayProcessSpawner;
   private readonly verifyFn: (resourceDir: string) => Promise<MagpieVerifyResult>;
-  private readonly allocatePort: () => Promise<number>;
   private readonly healthCheck: GatewayHealthCheck;
   private readonly acl: (targetPath: string) => void | Promise<void>;
+  private readonly gatewayInfoPath: string;
+  private readonly gatewayInfoTimeoutMs: number;
+  private readonly gatewayInfoPollIntervalMs: number;
+  private readonly adminKeyFactory: () => string;
+  private readonly onReady: GatewayManagerOptions['onReady'];
+  private readonly extraEnv: Record<string, string>;
   private readonly healthTimeoutMs: number;
   private readonly healthPollIntervalMs: number;
   private readonly restartWindowMs: number;
@@ -365,6 +470,7 @@ export class GatewayManager {
   private restartAttempts: number[] = [];
   private stderrText = '';
   private stdoutText = '';
+  private adminKey: string | null = null;
   private generation = 0;
   private disposed = false;
 
@@ -386,6 +492,10 @@ export class GatewayManager {
     this.magpieDataDir = path.join(this.dataDir, 'magpie');
     this.resourceDir = path.resolve(options.resourceDir ?? DEFAULT_MAGPIE_RESOURCE_DIR);
     this.executableName = options.executableName ?? DEFAULT_MAGPIE_EXECUTABLE;
+    this.command = options.command
+      ? path.resolve(options.command)
+      : path.join(this.resourceDir, this.executableName);
+    this.args = options.args ?? ['serve'];
     this.processManager =
       options.processManager ??
       new ProcessManager({
@@ -393,13 +503,21 @@ export class GatewayManager {
         procguardPath: options.procguardPath,
       });
     this.verifyFn = options.verifyFn ?? verifyMagpieResources;
-    this.allocatePort = options.allocatePort ?? bindEphemeralPort;
     this.healthCheck = options.healthCheck ?? checkMagpieHealth;
     this.acl =
       options.acl ??
       ((targetPath) => {
         tightenMagpieDataDirAcl(targetPath, options.aclOptions);
       });
+    this.gatewayInfoPath = path.resolve(
+      options.gatewayInfoPath ?? path.join(this.magpieDataDir, GATEWAY_INFO_RELATIVE_PATH)
+    );
+    this.gatewayInfoTimeoutMs = options.gatewayInfoTimeoutMs ?? DEFAULT_GATEWAY_INFO_TIMEOUT_MS;
+    this.gatewayInfoPollIntervalMs =
+      options.gatewayInfoPollIntervalMs ?? DEFAULT_GATEWAY_INFO_POLL_INTERVAL_MS;
+    this.adminKeyFactory = options.adminKeyFactory ?? (() => crypto.randomBytes(32).toString('hex'));
+    this.onReady = options.onReady;
+    this.extraEnv = options.extraEnv ?? {};
     this.healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
     this.healthPollIntervalMs =
       options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
@@ -432,6 +550,21 @@ export class GatewayManager {
       port: 'dynamic',
       actualPort: this.state.actualPort,
       ...(this.state.lastError ? { error: this.state.lastError } : {}),
+    };
+  }
+
+  /** 运行期 Admin 端点；未运行或无可信端口时返回 null。Admin Key 只在内存。 */
+  getAdminEndpoint(): { baseUrl: string; adminKey: string } | null {
+    if (
+      this.state.status !== 'running' ||
+      this.state.actualPort === null ||
+      !this.adminKey
+    ) {
+      return null;
+    }
+    return {
+      baseUrl: `http://127.0.0.1:${this.state.actualPort}`,
+      adminKey: this.adminKey,
     };
   }
 
@@ -526,6 +659,7 @@ export class GatewayManager {
     this.state.lastError = null;
     this.stderrText = '';
     this.stdoutText = '';
+    this.adminKey = null;
   }
 
   private async launch(mode: 'manual' | 'restart'): Promise<GatewayState> {
@@ -554,15 +688,16 @@ export class GatewayManager {
       await this.acl(this.magpieDataDir);
       this.throwIfAborted(generation, controller.signal);
 
-      const port = await selectFreePort(this.allocatePort);
-      this.throwIfAborted(generation, controller.signal);
+      const adminKey = this.adminKeyFactory();
+      this.adminKey = adminKey;
+      fs.rmSync(this.gatewayInfoPath, { force: true });
 
       const spawnOptions: SpawnAgentOptions = {
         runId: MAGPIE_RUN_ID,
-        command: path.join(this.resourceDir, this.executableName),
-        args: ['serve'],
+        command: this.command,
+        args: this.args,
         cwd: this.magpieDataDir,
-        env: this.buildMagpieEnv(port),
+        env: this.buildMagpieEnv(adminKey),
       };
 
       try {
@@ -576,6 +711,15 @@ export class GatewayManager {
       this.captureOutput(processHandle);
       this.state.pid = processHandle.pid;
       this.state.processStartedAt = processHandle.startedAt;
+      this.throwIfAborted(generation, controller.signal);
+
+      const port = await waitForGatewayInfo(
+        this.gatewayInfoPath,
+        processHandle.pid,
+        this.gatewayInfoTimeoutMs,
+        this.gatewayInfoPollIntervalMs,
+        controller.signal
+      );
       this.throwIfAborted(generation, controller.signal);
 
       const health = await Promise.race([
@@ -608,6 +752,11 @@ export class GatewayManager {
       this.state.lastError = null;
       this.state.restartCount = this.restartAttempts.length;
       this.attachExitWatch(processHandle, generation);
+      try {
+        await this.onReady?.({ baseUrl: `http://127.0.0.1:${port}`, actualPort: port });
+      } catch {
+        // 就绪回调失败不回滚网关；回调自身负责记录错误。
+      }
       return this.getState();
     } catch (error) {
       let cleanupError: unknown;
@@ -631,6 +780,7 @@ export class GatewayManager {
         ? `${errorMessage(error)}；清理进程失败：${errorMessage(cleanupError)}`
         : errorMessage(error);
       this.state.restartCount = this.restartAttempts.length;
+      this.adminKey = null;
       throw error;
     }
   }
@@ -641,10 +791,11 @@ export class GatewayManager {
     }
   }
 
-  private buildMagpieEnv(port: number): Record<string, string> {
+  private buildMagpieEnv(adminKey: string): Record<string, string> {
     const home = path.join(this.magpieDataDir, 'home');
     return {
-      MAGPIE_ADDR: `127.0.0.1:${port}`,
+      MAGPIE_ADDR: '127.0.0.1:0',
+      MAGPIE_ADMIN_KEY: adminKey,
       MAGPIE_NO_ACCOUNTS: '1',
       MAGPIE_NO_STATS: '1',
       DO_NOT_TRACK: '1',
@@ -661,6 +812,7 @@ export class GatewayManager {
       CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
       NO_PROXY: '127.0.0.1,localhost',
       no_proxy: '127.0.0.1,localhost',
+      ...this.extraEnv,
     };
   }
 

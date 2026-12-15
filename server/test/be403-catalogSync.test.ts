@@ -148,9 +148,9 @@ test('catalogService：厂商新建/修改/删除在事务提交后同步 Magpie
 
 test('AC-23：接口响应、错误、日志、SSE、数据库与待同步快照都不出现完整 Key/Admin Key', async () => {
   const fake = await startFakeMagpie();
-  configureMagpieAdminRuntime(() => ({ baseUrl: fake.url, adminKey: ADMIN_KEY }));
   const captured = captureConsole();
   const srv = await startTestServer(REAL);
+  configureMagpieAdminRuntime(() => ({ baseUrl: fake.url, adminKey: ADMIN_KEY }));
   const stream = await openStream(srv.baseUrl, '/api/v1/stream');
   try {
     await stream.waitFor((events) => events.some((event) => event.event === 'ready'));
@@ -222,9 +222,9 @@ test('AC-23：接口响应、错误、日志、SSE、数据库与待同步快照
 test('catalogService：网关 500 时厂商接口仍成功，记录待同步且不泄露响应体里的 Key', async () => {
   const fake = await startFakeMagpie();
   fake.setResponse({ status: 500, body: JSON.stringify({ echo: API_KEY, admin: ADMIN_KEY }) });
-  configureMagpieAdminRuntime(() => ({ baseUrl: fake.url, adminKey: ADMIN_KEY }));
   const captured = captureConsole();
   const srv = await startTestServer(REAL);
+  configureMagpieAdminRuntime(() => ({ baseUrl: fake.url, adminKey: ADMIN_KEY }));
   try {
     const body = {
       name: 'Kimi 待同步',

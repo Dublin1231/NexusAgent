@@ -14,6 +14,7 @@ import { DomainError, notFound, validationFailed } from '../errors';
 import {
   GatewayDisposedError,
   GatewayHealthError,
+  GatewayInfoError,
   GatewayStartError,
   type GatewayInstallationState,
   type GatewayLifecycle,
@@ -194,6 +195,12 @@ function mapGatewayOperationError(error: unknown, action: 'start' | 'stop'): unk
     return new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, error.message, undefined, {
       reasonCode: `GATEWAY_HEALTH_${error.kind.toUpperCase()}`,
       kind: error.kind,
+      action,
+    });
+  }
+  if (error instanceof GatewayInfoError) {
+    return new DomainError(ApiStatusCode.AGENT_UNAVAILABLE, error.message, undefined, {
+      reasonCode: 'GATEWAY_INFO_UNAVAILABLE',
       action,
     });
   }
