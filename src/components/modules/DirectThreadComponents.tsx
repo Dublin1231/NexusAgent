@@ -48,7 +48,14 @@ import {
   getGoalPendingApprovals,
   getSuggestedPromptsForProject,
 } from '../../utils/workbenchHelpers';
-import { useBudgetStore, useGoalsStore, useInboxStore, useSettingsStore, useUiStore } from '../../stores';
+import {
+  useBudgetStore,
+  useGoalsStore,
+  useInboxStore,
+  usePlatformStores,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import { ProjectPickerPopover } from '../modals/ProjectPickerPopover';
 import { MiddleEllipsisText } from '../common/MiddleEllipsisText';
 import { AgentIcon } from '../common/AgentIcon';
@@ -1554,6 +1561,9 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
   }));
   const navigateToEntity = useUiStore((s) => s.navigateToEntity);
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
+  const { goalsStore: goalsApiBacked, inboxStore: inboxApiBacked } =
+    usePlatformStores().apiBackedStores;
+  const goalsInboxBacked = goalsApiBacked && inboxApiBacked;
   const { dailyUsedRmb, dailyBudgetRmb } = useBudgetStore((s) => ({
     dailyUsedRmb: s.dailyUsedRmb,
     dailyBudgetRmb: s.dailyBudgetRmb,
@@ -1563,9 +1573,9 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
   const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!goalsInboxBacked) return;
     void refreshInbox();
-  }, [isRealDataMode, refreshInbox, approvals, tasks]);
+  }, [goalsInboxBacked, refreshInbox, approvals, tasks]);
 
   const linkedTasks = (goal.goalTaskIds || [])
     .map((tid) => tasks.find((t) => t.id === tid))
@@ -1841,12 +1851,12 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
               })}
 
               {blockedGoalTasks.map((t) => {
-                const inboxItem = isRealDataMode
+                const inboxItem = goalsInboxBacked
                   ? inboxItems.find(
                       (item) => item.kind === 'blocked_task' && item.id === t.id
                     )
                   : undefined;
-                const canQuickUnblock = !isRealDataMode || inboxItem?.canUnblock === true;
+                const canQuickUnblock = inboxItem?.canUnblock === true;
                 return (
                   <div
                     key={t.id}
@@ -1865,7 +1875,7 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
                         type="button"
                         data-testid={`goal-task-unblock-${t.id}`}
                         onClick={() => {
-                          if (isRealDataMode) {
+                          if (goalsInboxBacked) {
                             void unblockTask(t.id, '主理人于目标视图申请解除阻塞');
                             return;
                           }
@@ -1873,7 +1883,7 @@ export const GoalOverviewPanel: React.FC<GoalOverviewPanelProps> = ({
                         }}
                         className="h-7 px-3 rounded-[7px] border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-hover)] text-[12px] font-medium text-[var(--color-text)] cursor-pointer shrink-0"
                       >
-                        {!isRealDataMode
+                        {!goalsInboxBacked
                           ? '解除阻塞'
                           : canQuickUnblock
                           ? '解除阻塞'

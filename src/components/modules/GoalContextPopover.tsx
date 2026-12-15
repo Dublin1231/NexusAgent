@@ -25,6 +25,7 @@ import {
   useBudgetStore,
   useEvidenceStore,
   useGoalsStore,
+  usePlatformStores,
   useRunsStore,
   useSettingsStore,
   useUiStore,
@@ -109,19 +110,18 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
     runs: s.runs,
     workflows: s.workflows,
   }));
-  const { executors, modelProviders, activeProviderId, selectedModel, isRealDataMode } =
-    useSettingsStore((s) => ({
-      executors: s.executors,
-      modelProviders: s.modelProviders,
-      activeProviderId: s.activeProviderId,
-      selectedModel: s.selectedModel,
-      isRealDataMode: s.isRealDataMode,
-    }));
+  const { executors, modelProviders, activeProviderId, selectedModel } = useSettingsStore((s) => ({
+    executors: s.executors,
+    modelProviders: s.modelProviders,
+    activeProviderId: s.activeProviderId,
+    selectedModel: s.selectedModel,
+  }));
   const dailyUsedRmb = useBudgetStore((s) => s.dailyUsedRmb);
   const { navigateTo, addToast } = useUiStore((s) => ({
     navigateTo: s.navigateTo,
     addToast: s.addToast,
   }));
+  const goalsApiBacked = usePlatformStores().apiBackedStores.goalsStore;
 
   const [open, setOpen] = useState(false);
   const [progressExpanded, setProgressExpanded] = useState(true);
@@ -149,7 +149,7 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
         activeProviderId,
         selectedModel,
         dailyUsedRmb,
-        isRealMode: isRealDataMode,
+        isRealMode: goalsApiBacked,
       }),
     [
       goal,
@@ -163,7 +163,7 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
       activeProviderId,
       selectedModel,
       dailyUsedRmb,
-      isRealDataMode,
+      goalsApiBacked,
     ]
   );
 
@@ -386,7 +386,7 @@ export const GoalContextPopover: React.FC<GoalContextPopoverProps> = ({
             </div>
 
             {/* Section 2.5: 子智能体与变更摘要 */}
-            {isRealDataMode && (
+            {goalsApiBacked && (
               <div className="p-3.5 border-t border-[var(--color-border)]" data-testid="goal-popover-section-search">
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="text-[13px] font-semibold text-[var(--color-text)]">目标内搜索</span>

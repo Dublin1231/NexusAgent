@@ -45,6 +45,7 @@ import {
   useEvidenceStore,
   useGoalsStore,
   useInboxStore,
+  usePlatformStores,
   useRunsStore,
   useSettingsStore,
   useUiStore,
@@ -178,6 +179,7 @@ export const ChatModule: React.FC = () => {
     activeProviderId: s.activeProviderId,
   }));
   const demoControlsVisible = !isRealDataMode || devSpecsVisible;
+  const goalsApiBacked = usePlatformStores().apiBackedStores.goalsStore;
   const { isBudgetPaused, dailyUsedRmb, dailyBudgetRmb } = useBudgetStore((s) => ({
     isBudgetPaused: s.isBudgetPaused,
     dailyUsedRmb: s.dailyUsedRmb,
@@ -306,7 +308,7 @@ export const ChatModule: React.FC = () => {
         activeProviderId,
         selectedModel,
         dailyUsedRmb,
-        isRealMode: isRealDataMode,
+        isRealMode: goalsApiBacked,
       }),
     [
       currentConv,
@@ -320,7 +322,7 @@ export const ChatModule: React.FC = () => {
       activeProviderId,
       selectedModel,
       dailyUsedRmb,
-      isRealDataMode,
+      goalsApiBacked,
     ]
   );
 
@@ -331,9 +333,9 @@ export const ChatModule: React.FC = () => {
         tasks,
         evidenceFiles,
         branchFallback: currentProject.branch,
-        isRealMode: isRealDataMode,
+        isRealMode: goalsApiBacked,
       }),
-    [currentConv, tasks, evidenceFiles, currentProject.branch, isRealDataMode]
+    [currentConv, tasks, evidenceFiles, currentProject.branch, goalsApiBacked]
   );
 
   const currentRevertedChangeIds = useMemo(
@@ -364,9 +366,9 @@ export const ChatModule: React.FC = () => {
         executors,
         changes: currentGoalChanges,
         statusOverrides: subAgentStatusByGoal[currentConv.id],
-        isRealMode: isRealDataMode,
+        isRealMode: goalsApiBacked,
       }),
-    [currentConv, tasks, executors, currentGoalChanges, subAgentStatusByGoal, isRealDataMode]
+    [currentConv, tasks, executors, currentGoalChanges, subAgentStatusByGoal, goalsApiBacked]
   );
 
   const currentGoalHasPendingOrBlocker = useMemo(
