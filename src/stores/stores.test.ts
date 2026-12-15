@@ -68,7 +68,7 @@ test('domain stores：各域独立订阅互不干扰通知', () => {
 });
 
 test('domain stores：跨域动作（saveRunStepAsEvidence 与 navigateToEntity）正确联动', () => {
-  const stores = createPlatformStores(false);
+  const stores = createPlatformStores(false, { apiBackedOverrides: { evidenceStore: false } });
   const firstRun = stores.runsStore.getState().runs[0];
   const firstStep = firstRun.steps[0];
   const beforeCount = stores.evidenceStore.getState().evidenceFiles.length;

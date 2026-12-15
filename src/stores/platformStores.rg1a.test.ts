@@ -47,7 +47,11 @@ function installFetch(calls: RecordedCall[]): () => void {
     calls.push({ url, method: init?.method ?? 'GET' });
     if (url === '/api/v1/bootstrap') return jsonResponse(BOOTSTRAP);
     if (url.startsWith('/api/v1/model-providers')) {
-      return jsonResponse(paged([{ id: 'mp-api', name: '后端供应商' }]));
+      return jsonResponse(
+        paged([
+          { id: 'mp-api', name: '后端供应商', configured: true, enabled: true, models: ['gpt-5.3-codex'] },
+        ])
+      );
     }
     if (url.startsWith('/api/v1/executors')) {
       return jsonResponse(paged([{ id: 'exe-api', name: '后端执行器' }]));
@@ -71,13 +75,13 @@ function installFetch(calls: RecordedCall[]): () => void {
   };
 }
 
-test('demo 默认标志：只有 inbox 为 true', () => {
+test('demo 默认标志：budget/settings/evidence/inbox 为 true', () => {
   assert.deepEqual(DEMO_API_BACKED_DEFAULTS, {
-    budgetStore: false,
-    settingsStore: false,
+    budgetStore: true,
+    settingsStore: true,
     goalsStore: false,
     runsStore: false,
-    evidenceStore: false,
+    evidenceStore: true,
     inboxStore: true,
   });
   assert.deepEqual(createPlatformStores(false).apiBackedStores, { ...DEMO_API_BACKED_DEFAULTS });
@@ -97,14 +101,14 @@ test('real 下所有标志为 true，且覆盖参数不能把任何 store 设为
 
 test('demo 下覆盖参数只改对应标志', () => {
   const stores = createPlatformStores(false, {
-    apiBackedOverrides: { settingsStore: true },
+    apiBackedOverrides: { goalsStore: true },
   });
   assert.deepEqual(stores.apiBackedStores, {
-    budgetStore: false,
+    budgetStore: true,
     settingsStore: true,
-    goalsStore: false,
+    goalsStore: true,
     runsStore: false,
-    evidenceStore: false,
+    evidenceStore: true,
     inboxStore: true,
   });
 });
@@ -131,7 +135,7 @@ test('real 下请求集合与改动前一致', async () => {
   }
 });
 
-test('demo 默认请求集合只有 bootstrap、inbox、notifications', async () => {
+test('demo 默认请求集合为 bootstrap、providers、executors、budget、inbox、notifications', async () => {
   const calls: RecordedCall[] = [];
   const restore = installFetch(calls);
   try {
@@ -139,7 +143,14 @@ test('demo 默认请求集合只有 bootstrap、inbox、notifications', async ()
     await stores.refreshApiBackedStores();
     assert.deepEqual(
       calls.map((call) => `${call.method} ${call.url}`),
-      ['GET /api/v1/bootstrap', 'GET /api/v1/inbox', 'GET /api/v1/notifications?limit=100']
+      [
+        'GET /api/v1/bootstrap',
+        'GET /api/v1/model-providers?page=1&pageSize=100',
+        'GET /api/v1/executors?page=1&pageSize=100',
+        'GET /api/v1/budget',
+        'GET /api/v1/inbox',
+        'GET /api/v1/notifications?limit=100',
+      ]
     );
   } finally {
     restore();
@@ -160,6 +171,7 @@ test('demo + settings 覆盖：多出 providers 与 executors', async () => {
         'GET /api/v1/bootstrap',
         'GET /api/v1/model-providers?page=1&pageSize=100',
         'GET /api/v1/executors?page=1&pageSize=100',
+        'GET /api/v1/budget',
         'GET /api/v1/inbox',
         'GET /api/v1/notifications?limit=100',
       ]
@@ -169,7 +181,7 @@ test('demo + settings 覆盖：多出 providers 与 executors', async () => {
   }
 });
 
-test('demo 默认下 refreshApiBackedStores 与 realAction 不覆盖未迁移 store', async () => {
+test('demo 默认下 refreshApiBackedStores 不覆盖未迁移的 goals store', async () => {
   const calls: RecordedCall[] = [];
   const restore = installFetch(calls);
   try {
@@ -178,11 +190,6 @@ test('demo 默认下 refreshApiBackedStores 与 realAction 不覆盖未迁移 st
       projects: stores.goalsStore.getState().projects,
       conversations: stores.goalsStore.getState().conversations,
       tasks: stores.goalsStore.getState().tasks,
-      evidenceFiles: stores.evidenceStore.getState().evidenceFiles,
-      modelProviders: stores.settingsStore.getState().modelProviders,
-      executors: stores.settingsStore.getState().executors,
-      dailyUsedRmb: stores.budgetStore.getState().dailyUsedRmb,
-      dailyBudgetRmb: stores.budgetStore.getState().dailyBudgetRmb,
     });
     const before = snapshot();
 
@@ -192,7 +199,31 @@ test('demo 默认下 refreshApiBackedStores 与 realAction 不覆盖未迁移 st
     const ok = await stores.realAction(async () => undefined, '已完成');
     assert.equal(ok, true);
     assert.deepEqual(snapshot(), before);
-    assert.equal(stores.budgetStore.getState().dailyUsedRmb, 18.4);
+  } finally {
+    restore();
+  }
+});
+
+test('demo 默认下 refreshApiBackedStores 后 evidence/settings/budget 取自 API 快照', async () => {
+  const calls: RecordedCall[] = [];
+  const restore = installFetch(calls);
+  try {
+    const stores = createPlatformStores(false);
+    await stores.refreshApiBackedStores();
+    assert.deepEqual(
+      stores.evidenceStore.getState().evidenceFiles.map((file) => file.id),
+      ['ev-api']
+    );
+    assert.deepEqual(
+      stores.settingsStore.getState().modelProviders.map((provider) => provider.id),
+      ['mp-api']
+    );
+    assert.deepEqual(
+      stores.settingsStore.getState().executors.map((executor) => executor.id),
+      ['exe-api']
+    );
+    assert.equal(stores.budgetStore.getState().dailyUsedRmb, 50);
+    assert.equal(stores.budgetStore.getState().dailyBudgetRmb, 100);
   } finally {
     restore();
   }

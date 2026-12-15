@@ -71,6 +71,30 @@ function installFetch(calls: string[]): () => void {
     if (url.startsWith('/api/v1/notifications')) {
       return jsonResponse({ items: [], total: 0, unreadCount: 0 });
     }
+    if (url.startsWith('/api/v1/model-providers')) {
+      return jsonResponse({
+        items: [
+          { id: 'codex', name: '演示供应商', configured: true, enabled: true, models: ['gpt-5.3-codex'] },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 100,
+        hasMore: false,
+      });
+    }
+    if (url.startsWith('/api/v1/executors')) {
+      return jsonResponse({ items: [], total: 0, page: 1, pageSize: 100, hasMore: false });
+    }
+    if (url === '/api/v1/budget') {
+      return jsonResponse({
+        level: 'ok',
+        dailyBudgetRmb: 100,
+        usedRmb: 0,
+        ratio: 0,
+        localDate: '2026-12-15',
+        unpricedRecords: 0,
+      });
+    }
     throw new Error(`unexpected request: ${url}`);
   }) as typeof fetch;
   return () => {

@@ -37,11 +37,11 @@ export interface PlatformStoresRegistry {
 }
 
 export const DEMO_API_BACKED_DEFAULTS: Readonly<PlatformStoresRegistry['apiBackedStores']> = {
-  budgetStore: false,
-  settingsStore: false,
+  budgetStore: true,
+  settingsStore: true,
   goalsStore: false,
   runsStore: false,
-  evidenceStore: false,
+  evidenceStore: true,
   inboxStore: true,
 };
 
