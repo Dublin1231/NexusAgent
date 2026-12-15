@@ -74,6 +74,14 @@
 
 **已决策（2026-11-24）：** 超时按任务类型分级（对话 5 分钟 / 编码 30 分钟 / 长任务 2 小时），可在设置中覆盖。终止先发优雅信号，超时后用 Windows Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）兜底，`taskkill /T /F` 为后备。超时后保留 worktree 与未提交改动。（本阶段不实现子进程与 Job Object。）
 
+**待决项（需产品定义，建议一次答完）**（2026-12-15，RH-1b 侦察，原文见 `_logs/rh-1b-report.log:37-42`）
+
+1. 来源字段：放在 Task（每任务一档）还是 Goal（整目标一档）还是派发参数（每次派发一档）？
+2. 取值与迁移：列名/类型（TEXT + CHECK 还是枚举）、是否加 NOT NULL DEFAULT 'coding'、历史数据回填口径。
+3. 缺省与非法值：缺省是否确认 coding；非法值是 40002 拒绝派发，还是回落 coding（本单默认按 fail-closed 预置）。
+4. 不可变性：是否确认“修改来源值不影响已启动运行”（快照写入 runs.timeout_class 后即冻结）。
+5. 设置页 runTimeoutsMs 覆盖当前未接到 tracker（settingsService.ts:10/19 定义，runService 未传 timeoutsMs）；是否本批一并接线，还是另立单。
+
 ---
 
 ## OQ-04 预算规则细节

@@ -70,7 +70,7 @@ Windows 本机未出现 `better-sqlite3` 安装失败，因此没有需要抄录
 | :--- | :--- | :--- |
 | real 不挂载 legacy Gemini 兜底 | **已移除（BE-510a `06577b5`）**：`geminiRoutes.ts` 在基线中已不存在，`server/app.ts` 不再导入或挂载 `/api/gemini/*`，也不再有旧的 42201 兜底 | `server/app.ts:19-53`（路由导入清单无 gemini）；`docs/ARCHITECTURE.md:654` |
 | real `GET /api/v1/model-providers` 不返回演示内容 | 不返回“演示账号”、`loggedIn: true`、固定 `gatewayActualPort: 64288`、`vendor-deepseek`；订阅来源 `accountLabel/loggedIn/loginCheckStatus` 为 `null`，`custom-api` 网关字段为 `null`，`gatewayVendors` 来自数据库 | `src/data/agentCatalog.ts:292-330`；`server/routes/m3Routes.ts:131-133`；`server/test/realModeHonesty.test.ts` |
-| real 前端 `sendMessage` 不伪造助手回复 | real 只调用 `POST /api/v1/conversations/:id/messages` 并在成功后刷新快照；失败只弹“消息追加未成功”，不追加本地助手回复。demo 仍本地追加“对话后端未接入”系统提示 | `src/stores/goalsStore.ts:333-348,370-445`；`src/services/api/conversationsApi.ts:120-124` |
+| 前端 `sendMessage` 不伪造助手回复 | real 与 demo 均经 apiBacked 调用 `POST /api/v1/conversations/:id/messages` 并在成功后刷新快照；失败只弹“消息追加未成功”，不追加本地助手回复 | `src/stores/platformStores.ts:39-46`；`src/stores/goalsStore.ts:339-346,376-392`；`src/services/api/conversationsApi.ts:120-124` |
 | 类型放宽 | `ModelProviderConfig.accountLabel/loggedIn/loginCheckStatus/gatewayStatus` 允许 `null` | `src/types/platform.ts:74-82` |
 
 ### B. 前端接真实后端（三处）
@@ -78,7 +78,7 @@ Windows 本机未出现 `better-sqlite3` 安装失败，因此没有需要抄录
 | 项 | 结果 | 证据 |
 | :--- | :--- | :--- |
 | 顶栏预算 | real 读取 `GET /api/v1/budget`；`dailyBudgetRmb=null` 显示“未设置预算”，不告警不拦截；有预算显示 `今日 ¥x / ¥y`；设置页保存/清除调用 `PUT /api/v1/budget` | `src/stores/budgetStore.ts:50-78,91-97`；`src/stores/platformStores.ts:60-77`；`src/components/layout/ProjectTopBar.tsx:299-307`；`src/components/modules/SettingsModule.tsx:674-690,1489-1517` |
-| 设置 → 模型来源 | real 读取 `GET /api/v1/model-providers`；自定义厂商新增/删除走真实 API；Key 只显示“已配置 / 末四位”；订阅登录态显示“未验证”；网关启停/模拟失败/连接测试在 real 禁用或提示未接入 | `src/components/modules/SettingsModule.tsx:1584-1848`；`src/components/modules/CustomModelSourcesPanel.tsx` |
+| 设置 → 模型来源 | real 读取 `GET /api/v1/model-providers`；自定义厂商新增/删除走真实 API；Key 只显示“已配置 / 末四位”；订阅登录态显示“未验证”；网关状态/启停已接真实 `GET/POST /gateway`，资源校验失败时显示 `unavailable:<code>`（当前 `MANIFEST_EMPTY`），启动返回 422 / `42201` | `src/components/modules/SettingsModule.tsx:1584-1848`；`src/components/modules/CustomModelSourcesPanel.tsx`；`server/routes/gatewayRoutes.ts:88-167,360-401` |
 | 设置 → 执行者 | real 读取 `GET /api/v1/executors`；新建/编辑走 `POST/PATCH`，删除走软删除；状态显示“未验证” | `src/stores/settingsStore.ts:350-422`；`src/components/modules/SettingsModule.tsx:2038-2216` |
 | 层测试 | 预算读取/设置/清除、模型来源读取/创建/删除、执行者读取/创建/更新各 1 条 | `src/services/realDataApi.test.ts`（6 条） |
 | e2e | real 模式在设置页设置预算 → 顶栏包含 `100`；清空后 → 顶栏显示“未设置预算” | `e2e/smoke.spec.ts:43-70` |
@@ -426,7 +426,7 @@ curl.exe -s -N --max-time 3 -H $H `
 - 阈值：`server/services/budgetService.ts`；`null / <=0 / 非有限数` 返回 `unset`，不告警不暂停。
 - 100% 拦截创建目标、接受拆分并创建任务、创建任务、启动运行，返回 `40904`。
 - 测试：`server/test/units.test.ts` 覆盖 null / 80% / 100% / 本机时区切日；`server/test/m3Api.test.ts` 覆盖未设置不拦截、80% 预警不拦截、100% 拦截、修改预算解除。
-- real 前端顶栏/设置页读取 `GET /api/v1/budget`，`null` 显示“未设置预算”；demo 仍本地 `18.4/null`。
+- real 与 demo 前端顶栏/设置页均经 apiBacked 读取 `GET /api/v1/budget`，`null` 显示“未设置预算”；demo 不再使用本地 `18.4/null`。
 - 已实现（BE-327，2026-12-01）：运行事件（`run.usage`）经 `emitUsage` 写入 `usage_records` 并累加 `runs` 的 `input_tokens/output_tokens/cost_rmb/usage_source`；仍未接入：网关 token 采集、真实价格表（内置价为占位值）。`POST /api/v1/conversations/:id/messages` 已调用 `budget.assertNotPaused('发送消息')`，`RunService.steer()` 内亦检查预算；独立 `POST /api/v1/runs/:id/steer` 已由 RF-1（`eec2af1`）落地，路由先检查预算、落库用户消息，再调用 `RunService.steer()`（`server/routes/m3Routes.ts:415-428`、`server/services/runService.ts:1422-1423`）。
 
 ### 5. 密钥
@@ -489,7 +489,7 @@ curl.exe -s -N --max-time 3 -H $H `
 
 ## 八、仍使用 demo 数据的前端页面
 
-real 模式已接入：项目、目标、任务、审批、存证、预算、模型来源（含自定义厂商）、执行者、运行页、收件箱通知、变更与合并、设置页执行者检测/价格/worktree。以下仍为本地/演示数据：
+real 模式已接入：项目、目标、任务、审批、存证、预算、模型来源（含自定义厂商）、执行者、运行页、收件箱通知、变更与合并、设置页执行者检测/价格/worktree/网关状态与启停。以下仍为本地/演示数据：
 
 | 页面/区域 | 现状 | 证据 |
 | :--- | :--- | :--- |
@@ -500,11 +500,11 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | 设置-预授权/工作树/好友/归档/钩子 | 预授权/好友/归档/钩子仍为组件内 `useState`；~~工作树为本地状态~~ FE-08a 已接 worktree 列表/清理/`40920` | `src/components/modules/SettingsExtendedPanels.tsx`；`src/services/api/worktreesApi.ts` |
 | 设置-模型编排/顾问 | 本地 `modelOrchestration` 状态，未落后端 | `src/stores/settingsStore.ts:205,537-542` |
 | 空间/私信 | `INITIAL_SPACE_CHANNELS` / `INITIAL_DM_THREADS` | `src/components/modules/ChatModule.tsx:151-152` |
-| 对话消息发送/工具卡片/推理摘要/侧边聊天 | real 经 `POST /api/v1/conversations/:id/messages` 追加用户消息，不生成助手回复；`/api/gemini` 调用已移除（BE-510a），AI 会话后端仍未接入；demo 仅本地追加系统提示 | `src/stores/goalsStore.ts:370-444`；`src/services/api/conversationsApi.ts:120`；`docs/FRONTEND_MOCK_GAPS.md` §2.2 |
+| 对话消息发送/工具卡片/推理摘要/侧边聊天 | real 与 demo 均经 `apiBacked` 的 `POST /api/v1/conversations/:id/messages` 追加用户消息，不生成助手回复；`/api/gemini` 调用已移除（BE-510a），AI 会话后端仍未接入；工具卡片/推理摘要仍为本地演示 | `src/stores/platformStores.ts:39-46`；`src/stores/goalsStore.ts:339-346,376-392`；`src/services/api/conversationsApi.ts:120`；`docs/FRONTEND_MOCK_GAPS.md` §2.2 |
 | 任务交付物/提交/日志 | real 任务列表来自 bootstrap 快照；详情、提交、交付物分页、运行日志与状态动作已由 FE-02（M1-6 `da3f044`）接入；依赖图仅基础分层，拓扑布局与 real 新建任务仍待接 | `src/components/modules/TasksPanelViews.tsx`；`src/services/api/tasksApi.ts`；`docs/FRONTEND_MOCK_GAPS.md` §3 |
 | 存证截屏/补登/删除 | 列表与核验已 real；截屏占位、补登/删除仍有本地路径 | `docs/FRONTEND_MOCK_GAPS.md` §4 |
 | 项目最近列表/分支刷新 | 项目列表/打开已 real；最近项目在 `localStorage`，分支/Commit 不自动刷新 | `src/utils/workbenchHelpers.ts:425-449`；`src/stores/goalsStore.ts:151-158`；`docs/FRONTEND_MOCK_GAPS.md` §1 |
-| 右侧面板子智能体/变更/终端/新标签搜索 | 子智能体/终端/新标签仍本地派生；~~变更本地派生~~ FE-05（M1-3，`b20845d`）已接真实 changes/merge API | `src/components/modules/RightPanelTabViews.tsx`；`src/services/api/changesApi.ts` |
+| 右侧面板子智能体/变更/终端/新标签搜索 | 子智能体在 demo/real 均因 `goalsApiBacked` 为空，仅源码守卫；终端日志走 API；变更 true-real 走 changes/merge API，demo 仍按 `isRealDataMode` 使用演示筛选/撤销；新标签搜索仍本地派生 | `src/components/modules/ChatModule.tsx:360-369`；`src/utils/sidebarHelpers.ts:1352-1361`；`src/components/modules/RightPanelTabViews.tsx:622-733`；`src/services/api/changesApi.ts` |
 
 ---
 
@@ -514,9 +514,9 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 
 本轮指定项的直接证据：
 
-- `server/app.ts:348` 仍以 `createGatewayRouter({ gateway: null, catalog })` 注册网关路由；`GET /gateway` 如实返回未配置，启停返回 `42201`，不能把 GatewayManager 的单测当成生产已接线。
+- `server/app.ts:331-350` 已在 real 段注册真实 `GatewayManager` 与 `createGatewayRouter({ gateway, catalog })`；启动时校验资源，失败日志为 `gateway=unavailable:<code>`（当前 `MANIFEST_EMPTY`），`GET /gateway` 返回 `reasonCode`，启停失败返回 422 / `42201`。demo 段不挂载网关路由。
 - `server/app.ts:274-275` 的 real bootstrap 中 `workflows` 与 `agents` 均为空数组；`server/app.ts:323` 的 `createAgentRouter` 只注册 `GET /api/v1/agents/detect` 与 `GET /api/v1/agents/:id/capabilities`（`server/routes/agentRoutes.ts:75-132`），不存在 `GET /api/v1/agents`、`POST /api/v1/agents` 等智能体 CRUD。
-- `server/services/runService.ts:37` 的 `TIMEOUT_CLASS` 固定为 `coding`；`RunTimeoutTracker` 已实际执行，但 goals/tasks 尚无 `timeout_class` 字段，不能按 chat/coding/long 动态选档。
+- `server/services/runService.ts:37` 的 `TIMEOUT_CLASS` 固定为 `coding`；`RunTimeoutTracker` 已实际执行，但 goals/tasks 尚无 `timeout_class` 字段，不能按 chat/coding/long 动态选档。该能力**待决：需产品定义**，5 个子问题见第 4 项与 OQ-03。
 - `server/services/runService.ts:1374-1392` 的 `terminate()` 先把运行落为「已终止 / cancelled」终态并作废挂起审批，再对 `activeSessions` 中的活动会话执行 `stop('user', 5000)`：先协议中断，超时后按 `graceMs` 强杀进程树。`createSession` 窗口内终止只 stop 新会话，不写 `run.started`，也不产生第二终态。终止的 HTTP 入口是 `POST /api/v1/runs/:id/terminate`（`server/routes/m3Routes.ts:355`）；`PATCH /api/v1/runs/:id/state` 属于 **MVP 不做（暂停/恢复已暂缓，`docs/PRD.md:108`、`:323`、`:533`、`:548`）**，不是遗漏接口。
 
 | # | 项目 | 2026-12-12 结论 | 证据 / 仍缺什么 |
@@ -524,14 +524,14 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | 1 | 真实 Agent 适配器 | 部分实现 | Codex / Claude 适配器、协议解析、能力门禁与显式 `codex-cli` / `claude-code` 工厂已存在（`server/agents/adapterFactory.ts:30-61`）；real 默认 `none`，`auto` 仍是占位（`server/config.ts:108-112`）。仍缺真实 CLI 的完整产品旅程与原生续接实测，见 AC-29。 |
 | 2 | Worktree 生命周期 | 已实现 | `server/worktree/worktreeService.ts`、`server/routes/worktreeRoutes.ts`；创建/复用/脏工作区与未合并提交 `40920`/清理/启动恢复均有测试（`server/test/worktree.test.ts:237` 起）。 |
 | 3 | Windows 进程树终止 / Job Object | 已实现 | `server/process/processManager.ts` 经 `tools/procguard` 建立 Job；Codex / Claude 的 `stop()` 走协议中断与 procguard 强杀兜底（`server/agents/codex/codexAdapter.ts:1481`、`server/agents/claude/claudeAdapter.ts:745`）；`server/test/process.test.ts:214` 起覆盖强杀与 0 残留。 |
-| 4 | 运行超时执行 | 部分实现 | `server/process/timeouts.ts` 提供 chat/coding/long 阈值与暂停扣除；`runService.ts:1106-1116` 已接 `RunTimeoutTracker`。缺按任务档位选择，当前固定 coding。 |
+| 4 | 运行超时执行 | 待决：需产品定义 | 执行侧已实现：`server/process/timeouts.ts` 提供 chat/coding/long 阈值与暂停扣除，`runService.ts:1116-1123` 已接 `RunTimeoutTracker`。动态选档未实现，`runService.ts:37` 固定 coding；待产品定义 5 个子问题：①来源字段放 Task / Goal / 派发参数；②列名/类型、NOT NULL DEFAULT 与历史回填；③缺省是否 coding、非法值拒绝还是回落；④修改来源值是否不影响已启动运行（runs.timeout_class 快照冻结）；⑤设置页 `runTimeoutsMs` 是否本批接到 tracker。侦察结论见 `_logs/rh-1b-report.log:18-42`。 |
 | 5 | 预算用量的网关侧采集 | 部分实现 | 运行事件侧入账与 `runs` 汇总已实现（`server/services/usageService.ts`、`server/test/rb2a-usage-cost-parity.test.ts:115`）；网关 token 采集与真实价格表仍未接。 |
 | 6 | 发送消息 / 运行指令拦截 | 已实现 | `POST /api/v1/conversations/:id/messages` 已实现发送消息、运行中 steer 与无能力时下一轮降级（`server/services/conversationService.ts:864-938`），并调用预算门禁 `assertNotPaused('发送消息')`；独立 `POST /api/v1/runs/:id/steer` 已由 RF-1（`eec2af1`）落地，复用 `RunService.steer()`（`server/routes/m3Routes.ts:415-428`）。 |
 | 7 | Goal threadStatus 自动转换 | 已实现 | `server/services/goalProjector.ts:12-57` 根据运行/审批/任务状态投影 running / pending_approval / idle，并写状态事件。 |
 | 8 | Run 暂停 / 恢复 / 待人工干预 / steer | 部分实现 | 暂停/继续属 **MVP 不做（暂停/恢复已暂缓）**：PRD `:108`、`:323`（FR-RUN-08）、`:533`、`:548`（S-06）明确其不在 MVP，real 模式应隐藏，`PATCH /runs/:id/state` 不实现。运行中 steer 见第 6 条，独立路由为 `POST /api/v1/runs/:id/steer`；中断运行续接已由 `POST /runs/:id/resume` 与 S-13 门禁实现（`server/test/be508b-resume.test.ts:973`）。用户终止使用 `POST /runs/:id/terminate`。 |
 | 9 | 真实 AI 拆分 / 派发 | 真实未实现 | `server/orchestrator/splitPlanner.ts` 仍是规则判定，`ruleSource: 'rule'`，`usageMultiplier: null`（`server/test/splitPlanner.test.ts:40`）；没有 AI 拆分器。 |
 | 10 | 独立 Change 表 / `change.goal_id` | 已实现 | `changes` 表、快照与 `change.updated` 已落库；合并成功后任务、worktree、changes 状态已更新（`server/services/changeService.ts`、`server/test/be501b-snapshot.test.ts`、`server/test/be502-merge.test.ts`）。 |
-| 11 | 真实模型网关 / 登录态 | 部分实现 | GatewayManager、Magpie 校验、厂商同步与路由单测存在；生产仍以 `gateway: null` 注册（`server/app.ts:348`）。缺真实 Magpie 资源、生产启停与登录态探测。 |
+| 11 | 真实模型网关 / 登录态 | 部分实现 | RH-1a 已把 real 段接到真实 `GatewayManager`：资源校验、`:0` 动态端口、`gateway.json`、每次拉起生成且只在内存的 Admin Key、运行期 Admin 端点、就绪后待同步重试、`GET /gateway` 的 `reasonCode` 与启停 422/`42201` 均已接线，替身网关测试覆盖（`server/app.ts:331-350`、`server/gateway/magpieManager.ts:556-610,689-719,791-810`、`server/test/rh1a-gatewayWiring.test.ts:181-430`）。仍缺 402b-2 的真实 Magpie 二进制来源/SHA256 登记/生产 ACL 实跑/真实 Magpie 实测，以及登录态探测；当前 `SHA256SUMS` 为空，状态 `MANIFEST_EMPTY`。 |
 | 12 | 执行者删除接口 | 已实现 | 软删除与真实前端入口已接线；`server/test/be509-executor-delete.test.ts:57`。 |
 | 13 | 模型来源连接测试 | 已实现 | `POST /model-providers/:id/test` 与前端调用已接线；`server/test/be404-gatewayRoutes.test.ts:428` 起覆盖。 |
 | 14 | 会话后端 | 部分实现 | 列表/搜索/置顶/归档、消息分页、发送与目标元数据更新已实现（`server/services/conversationService.ts`、`server/routes/conversationRoutes.ts`）；仍不生成助手回复，token 级流式事件尚未接。 |
@@ -551,13 +551,13 @@ real 模式已接入：项目、目标、任务、审批、存证、预算、模
 | :--- | :--- | :--- |
 | OQ-01 存储与数据目录 | 符合 | 单文件 SQLite、`%LOCALAPPDATA%\NexusAgent`、`NEXUS_DATA_DIR` 覆盖；启动日志与 health 可观测驱动。 |
 | OQ-02 Worktree | 符合 | 每任务 worktree、创建/复用、脏改动与未合并提交保护、保留天数、自动/手动清理和启动恢复均已实现；真实产品旅程仍待 AC-06/AC-25 的 UI 级验收。 |
-| OQ-03 超时/进程树 | 部分符合 | procguard Job 树、优雅停止后强杀和运行超时跟踪器已实现；`timeout_class` 动态选档未实现，当前固定 coding。 |
+| OQ-03 超时/进程树 | 部分符合 | procguard Job 树、优雅停止后强杀和运行超时跟踪器已实现；`timeout_class` 动态选档**待决：需产品定义**，当前固定 coding，5 个子问题见第九节第 4 项与 OQ-03。 |
 | OQ-04 预算 | 部分符合 | 80%/100%/null/本机时区、后端拦截、real 前端读取/保存、运行中发送消息的 `assertNotPaused('发送消息')` 已实现；网关侧 token 采集、真实价格表、项目级预算未实现。 |
 | OQ-05 审批策略 | 部分符合 | 高危审批类型、USER-only、自审批禁止已实现；预授权规则、低危自动放行未实现。 |
 | OQ-06 存证 | 符合 | 永久保留、服务端 SHA-256、`verifiedBy/verifiedAt/note`、二次确认、禁止物理删除；删除项目只归档（当前没有删除项目接口）。 |
 | OQ-07 事件日志 | 符合 | 5 分钟/2048 条内存 + 磁盘 7 天 + 40903 + 启动/每小时清理已实现；客户端 1→2→5→10→30 秒退避、Last-Event-ID 续传和 40903 快照刷新已实现。 |
 | OQ-08 多项目并发 | 部分符合 | 全局上限 4 + 排队 + 优先级 + 取消 + 槽位/队列超时已实现，真实运行共用同一槽位；尚未按 worktree/进程单独计量资源配额。 |
-| OQ-09 Magpie | 部分符合 | 资源已固定到 `resources/magpie/0.1.4651/` 并实现 SHA256 校验（BE-401），但校验尚未接入启动流程；无版本矩阵、无升级流程，网关子进程仍未接入。 |
+| OQ-09 Magpie | 部分符合 | 资源路径与 SHA256 校验已固定（BE-401），RH-1a 已把校验接入 real 启动流程并接真实 `GatewayManager`；但 `SHA256SUMS` 为空（`MANIFEST_EMPTY`），真实二进制、生产 ACL 与真实 Magpie 实测待 402b-2，仍无版本矩阵与升级流程。 |
 | OQ-10 本地鉴权 | 已接受折中 | 回环 + token + 同源校验；token 同时写入 HTML meta 供前端 header 使用（`server/app.ts:376-377`、`src/services/realDataApi.ts:24-27`），HttpOnly cookie 仍保留；未绑定 OS 用户。2026-11-25 已在 OQ-10 记录“已接受折中”。 |
 | OQ-11 Agent 范围 | 部分符合 | 首批 Codex CLI / Claude Code 适配器、协议、能力门禁和 procguard 已实现；real 默认仍为 `none`，`auto` 未实现，真实 CLI 的原生续接与完整旅程仍待资源验收。 |
 | OQ-12 Mock 替换节奏 | 部分符合 | real 已接项目/目标/任务/审批/存证/预算/模型来源/执行者/运行页/通知/会话消息/引导完成状态；工作流、智能体 CRUD、引导页登录态检测与部分右侧面板仍为本地数据或未接线。 |
@@ -601,7 +601,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | 项 | 结果 |
 | :--- | :--- |
 | 合入方式 | `merge/be-401-504-501` 以 `--ff-only` 合入 main，HEAD `fdbce1c` |
-| BE-401 | 401a 已完成（`feat/be-401-magpie-verify` @ `94644ed`）：资源固定 + SHA256 校验，篡改/缺失/缺登记/多余文件均判定失败（4 文件）；401b 未开始：随 P4 网关拉起接入启动流程 |
+| BE-401 | 401a 已完成（`feat/be-401-magpie-verify` @ `94644ed`）：资源固定 + SHA256 校验，篡改/缺失/缺登记/多余文件均判定失败（4 文件）；401b 已由 RH-1a（`2854576`，合并 `83f1e7a`）接入 real 启动流程 |
 | BE-501 | 501a 已完成（`feat/be-501-change-service` @ `3586c71`）：读接口、文件级 diff、折叠/二进制、index.lock 独立报错、临时索引撤销（3 文件）；501b 未开始：运行结束快照、changes 表写入、change.updated 事件、路由注册（2026-12-10 更新：501b 已在 M1-1 合入，见第十五节） |
 | BE-504 | 504a 已完成（`feat/be-504-conversation-service` @ `92c60d6`）：列表搜索/置顶/归档、seq 游标分页、白名单元数据更新（3 文件）；504b 当时未开始：卡片消息写入、POST messages real、PATCH /goals/:id、路由注册（2026-12-11 已由 M1-3 完成，见第十七节） |
 | 验证 | `npm ci`、`npm run lint`、`npm test` 通过（496 tests / 489 pass / 0 fail / 7 skipped）；build、e2e、procguard、doctor、dev:fake 均已独立复验 |
@@ -609,7 +609,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 **未接线与遗留（非阻断）**
 
 - `changeRoutes` / `conversationRoutes` 未在 `server/app.ts` 注册，生产端点仍 404；本批只交付 service 与 router。（2026-12-10 更新：`changeRoutes` 已在 M1-1 注册）
-- `verifyMagpieResources()` 无生产调用方；`dev:fake` 启动日志为 `gateway=skipped`（P4 未接入）。
+- ~~`verifyMagpieResources()` 无生产调用方~~ RH-1a 已由 `GatewayManager.inspectInstallation()` 在 real 段调用；当前资源为空，启动日志为 `gateway=unavailable:MANIFEST_EMPTY`。
 - BE-501：~~运行结束快照、`changes` 表写入、`change.updated` 事件未接~~（2026-12-10 更新：501b 已在 M1-1 合入，见第十五节）；BE-502 合并状态更新未做；`revert-incomplete` 在 `update-ref` 之后抛出前未同步 worktree 状态；`assertSafeRelativePath` 不做 Windows 反斜杠归一化。
 - BE-504：`listGoals` 每行调用一次 `goalTaskIds`（N+1），后续改为一次 `IN` 查询。（2026-12-11 已由 504b 改为一次 IN，见第十七节）
 - AC-06/07 核查结论（2026-12-09）：fixme 理由已过时；后端已齐、前端未接（结论 C）；BE-325 不分段；分支名出口和排位实时性两项待定。
@@ -671,7 +671,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | 项 | 结果 |
 | :--- | :--- |
 | 合入方式 | `merge/m1-1` 以 `--ff-only` 合入 main，代码 HEAD `408c1a3`（源分支 `feat/be-402` @ `06e5971`、`feat/be-501b` @ `159623d`、`feat/be-508` @ `5a33405`、`feat/be-509` @ `d56c1e6`）；文档提交随 M1-1 收口单追加 |
-| BE-402 | 402a 已合入：GatewayManager 生命周期与数据目录 ACL，用 fake ProcessManager 验证；402b 待办：真实 Magpie 资源（`SHA256SUMS` 为空，校验返回 `MANIFEST_EMPTY`）、真实 procguard Job 树、生产 ACL、生产接入、端口改为 `:0` 加 `gateway.json` 消除选端口竞争窗口 |
+| BE-402 | 402a 已合入；402b-1 由 RH-1a 交付：生产接线、`:0` 加 `gateway.json`、Admin Key 内存注册、待同步重试与替身网关测试；402b-2 待用户拍板：真实 Magpie 二进制来源、SHA256 登记、生产 ACL 实跑和真实 Magpie 实测（`SHA256SUMS` 仍为空，状态 `MANIFEST_EMPTY`） |
 | BE-501 | 501b 已合入：临时 `GIT_INDEX_FILE` 快照、文件级摘要、预暂存文件保护、`changes` 表写入、`change.updated`、`index.lock` 失败事件、`changeRoutes` 注册；待决：目前只在 `succeeded` 时自动快照，和 ARCHITECTURE「运行结束快照」的写法有差异；501a 两个旧遗留（反斜杠归一化、`revert-incomplete` 未 `syncWorktreeState`）保持不变 |
 | BE-508 | 508a 已合入：运行列表（分页对象）、`steps`、`logs`、单事件、排队位；508b（M1-4，`b3efcc3`）已完成：`POST /runs/:id/resume`、S-13 门禁、`42230` 正反测试、先排队取得槽位再建会话、`run_steps` 承载审批请求和结果以及错误步骤；508c 待办：真实 Codex thread / Claude session 原生续接实测（需要真实 CLI 调用；P2b 预算已用完，需产品负责人重新批预算）；`GET /runs` 分页对象已由 FE-04a 适配 |
 | BE-509 | 509a 已合入：refresh/archive、按 `last_opened_at` 排序、app-state、执行者软删除、`/worktrees` 和 cleanup、`40920`、`worktreeRetentionDays`；509b 当时待办：bootstrap 扩充、启动自动清理、demo wrapper 转发、`orphanedDiskWorktrees` 前端展示（归 FE-01/FE-08）（2026-12-11 已由 M1-3 完成，见第十七节） |
@@ -694,8 +694,8 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | 合入方式 | `merge/m1-2` 以 `--ff-only` 合入 main，代码接线 HEAD `eb99710`，集成分支 HEAD `2e045f3`；源分支 `feat/be-403` @ `62c3e9c`、`feat/be-507` @ `6c8e642` / `eb1288c`、`feat/be-404` @ `566cc70`、`feat/fe-04` @ `7320324`、`feat/fe-01` @ `34516c4` / `c5786ce`、`feat/be-502` @ `74e31bc` / `92457c0` / `64c37c1`；文档提交号为本次收口提交（本提交） |
 | BE-502 | ✅ 已完成：脏目标、目标前进、merge-tree 冲突预检；三来源 hooks；合并审批；`--no-ff`/squash；冲突三选项与解除后重试；合并前后 HEAD 记录与重读；任务完成及 worktree/changes 状态更新 |
 | BE-507 | 507a 已合入：Inbox 聚合/排序/等待时长、`inbox.updated` 防抖、通知落库/查询/read-all、S-02 分类解除、S-13 条件筛选与 `42230` 门禁、`POST /tasks/:id/unblock`；507b 待办：S-13 的真实续接执行归 BE-508b（M1-4 `b3efcc3` 已完成 508b；508c 待真实 CLI 原生续接实测） |
-| BE-403 | 403a 已合入：厂商新建/修改/删除事务提交后同步 Magpie，密钥随 `provider_secrets` 更新，网关失败记录待同步并可重试，AC-23 脱敏覆盖接口/日志/SSE/数据库/待同步快照；403b 待办：生产动态网关地址与 Admin Key 注册，依赖 BE-402b |
-| BE-404 | 404a 已合入：`GET /gateway`、`POST /gateway/start|stop`、`POST /model-providers/:id/test` 路由与契约测试；404b 待办：生产启停依赖 BE-402b，当前 `server/app.ts` 以 `gateway: null` 注册 |
+| BE-403 | 403a 已合入：厂商新建/修改/删除事务提交后同步 Magpie，密钥随 `provider_secrets` 更新，网关失败记录待同步并可重试，AC-23 脱敏覆盖接口/日志/SSE/数据库/待同步快照；403b 已由 RH-1a 交付（`2854576`）：动态网关地址与内存 Admin Key 注册、就绪后待同步重试，真实 Magpie Admin 契约待 402b-2 实测 |
+| BE-404 | 404a 已合入；404b 已由 RH-1a 交付（`2854576`）：real 段注册真实 `GatewayManager`，`GET /gateway` 返回 `reasonCode`，启停失败 422 / `42201`，demo 不挂载网关路由 |
 | FE-04 | 04a 已合入：real 运行列表/详情/分页、步骤时间线与原始事件、只读日志、用量来源、终止、排队位/取消/提到队首、steer 能力查询与门禁展示；04b 待办：real 下 steer、发起新运行仍禁用或提示未接入；暂停/继续按 PRD 属 MVP 不做，RC1-A 已交付 real 下隐藏暂停控件（`e2e/real-mode-text.spec.ts:89,178`）。按 `rc-mainline@3f99517` 复核：步骤保存为存证已在 real 接线（`src/stores/runsStore.ts:583-620`、`POST /runs/:id/save-evidence`）。 |
 | FE-01 | 01a 已合入：项目列表/打开/刷新/归档、最近项目按 `last_opened_at`、app-state 引导、预算胶囊三态与明细、S-07 预算预填、断线提示；01b 当时待办：real 下登录态检测仍禁用并标注「未接入」。后续 FE-08a 已把设置页检测接到 `GET /agents/detect`；首次启动引导页按钮仍禁用，见第九节第 15 条与 QA 矩阵 AC-01/02。 |
 | 验证 | `NEXUS_SQLITE_DRIVER=node:sqlite npm test`：612 tests / 605 pass / 0 fail / 7 skipped；`npm run build:procguard` EXIT 0；文档改动只检查 `git diff --check`、UTF-8 无 BOM 与原换行 |
@@ -703,7 +703,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 **遗留（非阻断）**
 
 - ~~`inbox.updated` 防抖定时器在数据库关闭后仍会触发，报 `The database connection is not open`；当前 `createInboxRouter()` 返回的 `stop()` 未接入应用关闭流程。~~ W（M1-3，`5e884f3`）已把 `inboxRouter` / `evidenceAutoRegistrar` / `conversationCards` 的 `stop()` 接入统一关闭顺序；单测日志中的同句仍是事件发布层夹具告警，尚未消除。
-- real 下网关路由以 `gateway: null` 运行，`GET /gateway` 如实返回未配置，启停返回 `42201`，待 BE-402b。
+- ~~real 下网关路由以 `gateway: null` 运行。~~ RH-1a（`2854576`）已改为 real 段注册真实 `GatewayManager`；当前 `MANIFEST_EMPTY`，`GET /gateway` 返回该 `reasonCode`，启停返回 422 / `42201`，真实资源待 402b-2。
 - ~~`change.updated` 尚未进入前端 `STREAM_EVENT_TYPES`，见第九节第 21 条，M1-1 已记录，本节不重复。~~ RE-2 D（`6e5d6bc`，合并 `4b007f9`）已解决。
 
 ---
@@ -715,11 +715,11 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | 合入方式 | `merge/m1-3` 以 `--ff-only` 合入 main，代码 HEAD `b20845d`，W 接线 `5e884f3`；源分支 `feat/be-503` @ `457f642`、`feat/be-504b` @ `1840214`、`feat/be-405a` @ `5830028`、`feat/be-509b` @ `ca0f3fd`、`feat/fe-05` @ `cf4707a`、`feat/fe-06` @ `dc12cf2`、`feat/fe-08` @ `020ceac` / 文案修正 `fb28602`；文档提交号为本次收口提交（本提交） |
 | BE-503 | 503a ✅ 已完成：运行终态自动登记运行报告，合并成功后登记代码 Diff、运行报告与审批记录；迁移 017 提供来源幂等账本；服务端计算 SHA-256，重复事件、重启与 stop 均有测试。503b ✅ 已完成（M1-4，`b3efcc3`；源分支 `feat/be-503b`，提交 `6455f78`）：`POST /runs/:id/save-evidence`（服务端计算哈希，幂等）、单个和批量归档（只写 `archived_at`，不物理删除）、`GET /evidence/archived/list`、`/evidence/:id/content`、`/goals/:id/evidence-chain`、`/goals/:id/evidence-missing`；测试 `server/test/be503b-evidence-extra.test.ts`；路由 `server/routes/evidenceExtraRoutes.ts` 由 W 在 `server/app.ts` real 段注册；前端 FE-07 默认从普通列表过滤 `archivedAt`；服务端 `GET /evidence` 未传 `archived` 时目前返回全部，默认是否排除已归档存证待决 |
 | BE-504 | 504b ✅ 已完成：六类卡片幂等投影；`POST /conversations/:id/messages` 实现运行中 steer / 下一轮降级；`PATCH /goals/:id`；`conversationRoutes` 注册；504a 的 `listGoals` N+1 改为批量查询 |
-| BE-405 | 405a ✅ 已完成：envInjector 纯数据生成，Codex/Claude 适配器显式注入、托管 `CODEX_HOME`、配置清理与 fail closed 测试；405b 待办：BE-402b 真实网关资源/地址/Admin Key，以及 envInjector 接入 RunSupervisor/生产运行链路 |
+| BE-405 | 405a ✅ 已完成：envInjector 纯数据生成，Codex/Claude 适配器显式注入、托管 `CODEX_HOME`、配置清理与 fail closed 测试；405b 仍待 envInjector 接入 RunSupervisor/生产运行链路。网关动态地址/Admin Key 已由 RH-1a 提供，真实 Magpie 资源待 402b-2 |
 | BE-509 | 509b ✅ 已完成：bootstrap 的 `orphanedDiskWorktrees`/`worktreeRetentionDays`、启动自动清理、demo wrapper 转发；严格 `40920` 且保留 S-13 可续接项 |
 | FE-05 | ✅ 已完成：真实变更列表/单文件 diff/二进制/截断、撤销确认、合并确认、`40910/40911` 错误保留与冲突三选项均有源码和测试 |
 | FE-06 | 06a ✅ 已完成：审批/退回/拒绝二次确认、Inbox 聚合排序、顶栏高风险只读、通知、S-11 命令原文门禁、S-02 分类审批、credential 文案与 `42230` 提示；06b 待办：S-13 real 续接（BE-508c：真实 Codex thread / Claude session 原生续接实测）与 `AgentsModule` 权限选项和真实策略枚举对齐 |
-| FE-08 | 08a ✅ 已完成：执行者检测/能力门禁、价格表、超时/合并/关闭策略、worktree 列表/清理/孤儿目录、执行者删除、模型来源与连接测试、网关状态/启停接口接线；08b 待办：BE-402b 真实网关数据，real 页当前显示「未接入」 |
+| FE-08 | 08a ✅ 已完成：执行者检测/能力门禁、价格表、超时/合并/关闭策略、worktree 列表/清理/孤儿目录、执行者删除、模型来源与连接测试、网关状态/启停接口接线；08b 未完成：RH-1a 已接真实 GatewayManager，但 402b-2 真实 Magpie 资源待拍板，当前显示 `MANIFEST_EMPTY`，不能执行真实启停 |
 | 验证 | 两种 SQLite 驱动 `npm test` 均为 673 tests / 666 pass / 0 fail / 7 skipped；e2e 16 passed；本单只追加文档，不重跑 npm / 测试 |
 
 **遗留（非阻断）**
@@ -769,9 +769,21 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 
 | 项 | 结果 |
 | :--- | :--- |
-| store 迁移（RG-1a～1f） | 合并提交 `44b77c8`（1a 基座）、`b53f5e6`（1b budget/settings）、`7858e36`（1c evidence）、`1108bef`（1d runs）、`2542657`（1e goals 读）、`8e9c258`（1f-1 goals 创建/消息）、`fe6246e`（1f-2H 派发/拆分/任务动作）、`304db27`/`f86f412`（1f-2I 任务/会话组件）、`e2254e3`（1f-2J 种子 block_kind）、`6f87c0e`/`ccc29e0`（1f-2I1/2I2）；demo 下预算、设置、存证、收件箱、目标、运行六个 store 全部持有 apiBacked 分支 |
+| store 迁移（RG-1a～1g） | 合并提交：`44b77c8`（1a 基座）、`16dcd4b`（5a DemoStore 死字段清理）、`b53f5e6`（1b budget/settings）、`7858e36`（1c evidence）、`1108bef`（1d runs）、`2542657`（1e goals 读）、`8e9c258`（1f-1 goals 创建/消息）、`fe6246e`（1f-2H 派发/拆分/任务动作）、`e2254e3`（1f-2J 种子 block_kind）、`6f87c0e`（合并 `304db27`，1f-2I1 任务组件门禁）、`ccc29e0`（合并 `f86f412`，1f-2I2 会话与运行组件门禁）。功能提交：`f0dcdcc`（BE-510b-4b demo 翻转 budget/settings/evidence 为 apiBacked，由 `1108bef` 合并）、`304db27`（任务组件取数与数据形态门禁跟随 goals/runs 标志）、`f86f412`（会话与运行组件门禁跟随 goals/runs 标志）。demo 下预算、设置、存证、收件箱、目标、运行六个 store 全部持有 apiBacked 分支 |
 | RG-1g demo 翻转 | 合并 `52a537b` + 修复 `65d5436`、`950c507`（HEAD `950c507`）：`DEMO_API_BACKED_DEFAULTS` 的 `goalsStore` / `runsStore` 改为 `true`（`src/stores/platformStores.ts:39-46`），demo 与 real 统一走 API；`REAL_API_BACKED_ALL` 与 `apiBackedOverrides` 机制保持不变 |
 | refreshEvidenceList 接线 | `src/stores/platformStores.ts:219` 在 runsStore 惰性 deps 中加入 `refreshEvidenceList: () => evidenceStore.getState().refreshEvidenceList()`；`saveRunStepAsEvidence` 成功保存后（`src/stores/runsStore.ts:629`）会重新拉取 `GET /api/v1/evidence`，单测 `platformStores.rg1g.test.ts` 断言该请求在保存之后发出 |
 | 组件门禁 | `src/components/modules/RunsModule.tsx:1078` 步骤标签由 `isRealDataMode ? step.kind : step.category` 改为 `runsApiBacked ? step.kind : step.category`，避免 demo 数据来自 API 后读取不存在的 `category` |
 | AC-27 正向对照 | `e2e/real-mode-text.spec.ts` 的 demo 对照改用种子运行 `run-3`（`src/data/initialData.ts:1150-1152`，状态「已完成」；`server/db/demoSeed.ts:151-165` 只写终态运行），先断言 `[data-run-id="run-3"]` 为 1，再断言 `runs-panel-detail` 可见与 `runs-panel-pause-btn` 文本为「继续」；渲染分支为 `RunsPanelViews.tsx:187`（demo `!isRealDataMode`）、`:155`（isRunning）、`:194-203`（暂停/继续文案） |
 | 验证 | `rg-4m-test-default-run3.log`、`rg-4m-test-node-sqlite-run3.log` 均 tests 958 / pass 950 / fail 0 / skipped 8、`EXIT=0`；`rg-4m-e2e-run3.log` Running 23 tests、22 passed / 1 skipped、`EXIT=0`；lint 与 build `EXIT=0` |
+
+---
+
+## 二十二、2026-12-15 RH 批：RH-1a 网关生产接线 / RH-1c demoStore 收敛 / RH-1b 待决
+
+| 项 | 结果 |
+| :--- | :--- |
+| RH-1a（`2854576`，合并 `83f1e7a`） | BE-401b / 402b-1 / 403b / 404b 交付。real 段注册真实 `GatewayManager`（`server/app.ts:331-350`）；资源校验失败时日志为 `gateway=unavailable:<code>`，当前 `MANIFEST_EMPTY`；`GET /gateway` 返回 `availability`、`reasonCode` 与 `reason`（`server/routes/gatewayRoutes.ts:88-167`）；start 失败返回 422 / `42201`（`:367-383`）。启动参数为 `MAGPIE_ADDR=127.0.0.1:0`，每次拉起生成 Admin Key，只在内存（`server/gateway/magpieManager.ts:556-569,689-699,791-800`），并读取/校验 `gateway.json`（`:272-332,714-720`）；就绪后调用 `retryPending()`（`server/app.ts:335-337`）。demo 不挂载网关路由。以上由替身网关覆盖，不能替代 402b-2 的真实 Magpie 实测。 |
+| 402b-2 待决 | 真实 Magpie 二进制来源、`SHA256SUMS`/SHA256 登记、生产 ACL 真实执行、真实 Magpie 实测（包括是否认 `MAGPIE_ADMIN_KEY`、`:0`、`gateway.json`）待用户拍板；`resources/magpie/0.1.4651/SHA256SUMS` 当前为空，`GET /gateway` 为 `MANIFEST_EMPTY`。 |
+| RH-1c（`d38682e`，合并 `05e5b22`） | BE-510b-5 完成：`demoStore` 收敛为纯种子构造，不保存模块级可变状态、不提供变更方法（`server/services/demoStore.ts:11-24`）；5a 死字段清理为 `16dcd4b`。bootstrap 两模式统一从 DB/服务层读取（`server/app.ts:271-290`），不再返回 demo store。 |
+| `timeout_class` 动态选档 | **待决：需产品定义**。`runService.ts:37` 固定 `coding`，Task/Goal/Dispatch 与 migrations 均无承载字段；5 个子问题见第九节第 4 项与 OQ-03，侦察结论 `_logs/rh-1b-report.log:18-42`。 |
+| 验证 | RH-1m：node:sqlite 全量 tests 966 / pass 958 / fail 0 / cancelled 0 / skipped 8、`EXIT=0`；build `EXIT=0`；e2e 22 passed / 1 skipped、`EXIT=0`；默认驱动、lint、procguard 复用 `rh-1-merge-*` 日志。 |
