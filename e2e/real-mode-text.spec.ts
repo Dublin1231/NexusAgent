@@ -175,7 +175,7 @@ test('AC-27：real 运行页展开步骤与运行日志弹层无演示字样，�
   await expectNoDemoWords(page, 'real 运行日志弹层');
 });
 
-test('AC-27 正向对照：demo 运行页仍显示暂停控件', async ({ page }) => {
+test('AC-27 正向对照：demo 运行页仍显示暂停/继续控件', async ({ page }) => {
   await page.goto(`${DEMO_BASE}/?autostart=1`);
   await expect(page.locator('meta[name="nexus-data-mode"]')).toHaveAttribute('content', 'demo');
   const stage = page.getByTestId('workbench-module-stage');
@@ -186,13 +186,13 @@ test('AC-27 正向对照：demo 运行页仍显示暂停控件', async ({ page }
   await waitForSingleModule(page);
   await expect(stage).toHaveAttribute('data-active-module', 'runs');
 
-  const runButton = page.locator('[data-run-id="run-1"]');
+  const runButton = page.locator('[data-run-id="run-3"]');
   await expect(runButton).toHaveCount(1);
   await runButton.click();
   await expect(page.getByTestId('runs-panel-detail')).toBeVisible();
   const pauseButton = page.getByTestId('runs-panel-pause-btn');
   await expect(pauseButton).toHaveCount(1);
-  await expect(pauseButton).toContainText('暂停');
+  await expect(pauseButton).toContainText('继续');
 });
 
 test('AC-27：real 模式全页面与设置分区无「演示/仿真/模拟」', async ({ page }) => {

@@ -1075,7 +1075,7 @@ export const RunsModule: React.FC = () => {
                                   </div>
                                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
                                     <span className="px-2 py-0.5 rounded bg-[var(--color-surface-muted)] text-[11.5px] text-[var(--color-text-secondary)] whitespace-nowrap">
-                                      {isRealDataMode ? step.kind : step.category}
+                                      {runsApiBacked ? step.kind : step.category}
                                     </span>
                                     {step.badge && (
                                       <span className="px-2 py-0.5 rounded bg-[var(--color-success-bg)] text-[11.5px] font-medium text-[var(--color-success)] font-mono whitespace-nowrap">

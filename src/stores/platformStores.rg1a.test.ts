@@ -75,12 +75,12 @@ function installFetch(calls: RecordedCall[]): () => void {
   };
 }
 
-test('demo 默认标志：budget/settings/evidence/inbox 为 true', () => {
+test('demo 默认标志：六个 store 均为 true', () => {
   assert.deepEqual(DEMO_API_BACKED_DEFAULTS, {
     budgetStore: true,
     settingsStore: true,
-    goalsStore: false,
-    runsStore: false,
+    goalsStore: true,
+    runsStore: true,
     evidenceStore: true,
     inboxStore: true,
   });
@@ -101,13 +101,13 @@ test('real 下所有标志为 true，且覆盖参数不能把任何 store 设为
 
 test('demo 下覆盖参数只改对应标志', () => {
   const stores = createPlatformStores(false, {
-    apiBackedOverrides: { goalsStore: true },
+    apiBackedOverrides: { goalsStore: false },
   });
   assert.deepEqual(stores.apiBackedStores, {
     budgetStore: true,
     settingsStore: true,
-    goalsStore: true,
-    runsStore: false,
+    goalsStore: false,
+    runsStore: true,
     evidenceStore: true,
     inboxStore: true,
   });
@@ -181,11 +181,13 @@ test('demo + settings 覆盖：多出 providers 与 executors', async () => {
   }
 });
 
-test('demo 默认下 refreshApiBackedStores 不覆盖未迁移的 goals store', async () => {
+test('demo 显式关闭 goals/runs 时 refreshApiBackedStores 不覆盖本地 goals store', async () => {
   const calls: RecordedCall[] = [];
   const restore = installFetch(calls);
   try {
-    const stores = createPlatformStores(false);
+    const stores = createPlatformStores(false, {
+      apiBackedOverrides: { goalsStore: false, runsStore: false },
+    });
     const snapshot = () => ({
       projects: stores.goalsStore.getState().projects,
       conversations: stores.goalsStore.getState().conversations,

@@ -187,11 +187,11 @@ test('demo + goalsStore 覆盖：初始为空，refreshApiBackedStores 写入 bo
   }
 });
 
-test('demo 默认：refreshApiBackedStores 不覆盖 goals 本地数据', async () => {
+test('demo 显式关闭 goals 时 refreshApiBackedStores 不覆盖 goals 本地数据', async () => {
   const calls: string[] = [];
   const restore = installFetch(calls);
   try {
-    const stores = createPlatformStores(false);
+    const stores = createPlatformStores(false, { apiBackedOverrides: { goalsStore: false } });
     const before = {
       projects: stores.goalsStore.getState().projects,
       conversations: stores.goalsStore.getState().conversations,
