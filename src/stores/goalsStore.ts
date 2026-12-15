@@ -280,7 +280,7 @@ export function createGoalsStore(
       const deps = getDeps();
       let addedCost = 0.08;
       let dispatchResult: DispatchGoalResult | null = null;
-      if (deps.isRealMode) {
+      if (apiBacked) {
         const target = baseStore.getState().conversations.find((c) => c.id === convId);
         const willExecuteCommand = target?.mode !== 'single';
         try {
@@ -333,7 +333,7 @@ export function createGoalsStore(
           }`
         : `已计入今日用量 ¥${addedCost.toFixed(2)}`;
       deps.addToast('已派发团队协作任务', summary);
-      if (deps.isRealMode) await deps.refreshRealSnapshot();
+      if (apiBacked) await deps.refreshRealSnapshot();
     },
 
     appendGoalMessage: async (convId, content, runId) => {
@@ -810,7 +810,7 @@ export function createGoalsStore(
       const targetMsg = target.messages.find((m) => m.id === messageId);
       if (!targetMsg?.splitSuggestion || targetMsg.splitSuggestion.status !== 'pending') return;
 
-      if (deps.isRealMode) {
+      if (apiBacked) {
         const suggestionId = targetMsg.splitSuggestion.id;
         void deps.realAction(
           () => goalsApi.decideSplit(convId, { decision, suggestionId }),
@@ -1155,7 +1155,7 @@ export function createGoalsStore(
     createTaskFromInput: (text) => {
       const deps = getDeps();
       if (!text.trim()) return;
-      if (deps.isRealMode) {
+      if (apiBacked) {
         deps.addToast('新建任务未接入', '真实模式尚未接入任务创建入口', 'warning');
         return;
       }
@@ -1226,7 +1226,7 @@ export function createGoalsStore(
         accept: '确认验收',
       };
 
-      if (deps.isRealMode) {
+      if (apiBacked) {
         await deps.realAction(
           () =>
             tasksApi.applyTaskState(
@@ -1310,7 +1310,7 @@ export function createGoalsStore(
         .getState()
         .conversations.find((c: Conversation) => c.id === convId);
       if (!target) return false;
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         updateState((prev) => ({
           ...prev,
           conversations: prev.conversations.map((c) =>
