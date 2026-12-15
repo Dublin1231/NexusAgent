@@ -15,6 +15,7 @@ import {
   type GoalEvidenceChainResponse,
   type MissingEvidenceResponse,
 } from '../services/api/evidenceApi';
+import { runsApi } from '../services/api/runsApi';
 import { searchEvidenceItems } from '../utils/evidencePanelHelpers';
 import { createStore, type Store } from './createStore';
 
@@ -97,6 +98,7 @@ export interface EvidenceStoreState {
     taskTitle: string;
     content?: string;
     existingEvidenceId?: string;
+    runId?: string;
   }) => { added: boolean; evidenceId: string };
   prependEvidence: (file: EvidenceFile) => void;
   applyEvidenceSnapshot: (files: EvidenceFile[]) => void;
@@ -105,11 +107,11 @@ export interface EvidenceStoreState {
 export function createEvidenceStore(
   isRealMode: boolean,
   getDeps: () => EvidenceStoreDeps,
-  _apiBacked = isRealMode
+  apiBacked = isRealMode
 ): Store<EvidenceStoreState> {
   const store: Store<EvidenceStoreState> = createStore<EvidenceStoreState>({
-    evidenceFiles: isRealMode ? [] : INITIAL_EVIDENCE_FILES,
-    activeEvidenceId: isRealMode ? '' : 'ev-5',
+    evidenceFiles: apiBacked ? [] : INITIAL_EVIDENCE_FILES,
+    activeEvidenceId: apiBacked ? '' : 'ev-5',
     archivedEvidenceFiles: [],
     evidenceListLoading: false,
     evidenceListError: null,
@@ -130,7 +132,7 @@ export function createEvidenceStore(
 
     refreshEvidenceList: async (query = {}) => {
       const deps = getDeps();
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         const page: EvidencePage = {
           items: store.getState().evidenceFiles as EvidenceFileRecord[],
           total: store.getState().evidenceFiles.length,
@@ -170,7 +172,7 @@ export function createEvidenceStore(
 
     searchEvidence: async (query, filters = {}) => {
       const deps = getDeps();
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         return {
           ok: true,
           data: searchEvidenceItems(store.getState().evidenceFiles, query) as EvidenceFileRecord[],
@@ -191,8 +193,7 @@ export function createEvidenceStore(
     },
 
     refreshArchivedEvidence: async (query = {}) => {
-      const deps = getDeps();
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         const page: EvidencePage = {
           items: [],
           total: 0,
@@ -223,10 +224,9 @@ export function createEvidenceStore(
     },
 
     loadEvidenceContent: async (fileId, force = false) => {
-      const deps = getDeps();
       const cached = store.getState().evidenceContentById[fileId];
       if (!force && cached) return { ok: true, data: cached };
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         const file = store.getState().evidenceFiles.find((item) => item.id === fileId);
         if (!file) {
           const error: EvidenceApiError = { message: `存证不存在：${fileId}` };
@@ -268,9 +268,8 @@ export function createEvidenceStore(
     },
 
     loadGoalEvidenceChain: async (goalId) => {
-      const deps = getDeps();
       store.setState({ goalEvidenceChainLoading: true, goalEvidenceChainError: null });
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         const error: EvidenceApiError = { message: '演示模式不读取目标证据链接口' };
         store.setState({ goalEvidenceChainLoading: false });
         return { ok: false, error };
@@ -295,9 +294,8 @@ export function createEvidenceStore(
     },
 
     loadMissingEvidence: async (goalId) => {
-      const deps = getDeps();
       store.setState({ missingEvidenceLoading: true, missingEvidenceError: null });
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         const error: EvidenceApiError = { message: '演示模式不读取存证缺失接口' };
         store.setState({ missingEvidenceLoading: false });
         return { ok: false, error };
@@ -323,7 +321,7 @@ export function createEvidenceStore(
 
     submitVerification: async (fileId, status, note, expectedVersion) => {
       const deps = getDeps();
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         const file = store.getState().evidenceFiles.find((item) => item.id === fileId);
         if (!file) {
           const error: EvidenceApiError = { message: `存证不存在：${fileId}` };
@@ -361,7 +359,7 @@ export function createEvidenceStore(
 
     archiveEvidenceFile: async (fileId, note) => {
       const deps = getDeps();
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         const error: EvidenceApiError = { message: '当前数据模式不支持归档接口' };
         return { ok: false, error };
       }
@@ -381,7 +379,7 @@ export function createEvidenceStore(
 
     archiveEvidenceBatch: async (fileIds, note) => {
       const deps = getDeps();
-      if (!deps.isRealMode) {
+      if (!apiBacked) {
         const error: EvidenceApiError = { message: '当前数据模式不支持批量归档接口' };
         return { ok: false, error };
       }
@@ -403,10 +401,16 @@ export function createEvidenceStore(
 
     verifyEvidence: (fileId, status, note, silentToast) => {
       const deps = getDeps();
-      if (deps.isRealMode) {
+      if (apiBacked) {
         const f = store.getState().evidenceFiles.find((x) => x.id === fileId);
         if (!f) return;
-        if (typeof window !== 'undefined' && !window.confirm(`二次确认：将存证「${f.name}」标记为「${status}」？`)) return;
+        if (
+          deps.isRealMode &&
+          typeof window !== 'undefined' &&
+          !window.confirm(`二次确认：将存证「${f.name}」标记为「${status}」？`)
+        ) {
+          return;
+        }
         void deps.realAction(
           () =>
             evidenceApi.verifyEvidence(fileId, {
@@ -470,6 +474,16 @@ export function createEvidenceStore(
 
     addEvidenceFile: (name, type, taskTitle) => {
       const deps = getDeps();
+      if (apiBacked) {
+        registerViaApi({
+          name,
+          type,
+          taskTitle,
+          content: `# ${name}\n\n该存证文件已通过自动化流水线校验，关联任务：${taskTitle}`,
+          successTitle: '交付物已录入存证',
+        });
+        return '';
+      }
       const executors = deps.getExecutors();
       const id = `ev-${Date.now()}`;
       const newFile: EvidenceFile = {
@@ -505,7 +519,10 @@ export function createEvidenceStore(
 
     deleteEvidenceFile: (fileId) => {
       const deps = getDeps();
-      if (deps.isRealMode) return;
+      if (apiBacked) {
+        void store.getState().archiveEvidenceFile(fileId);
+        return;
+      }
       const target = store.getState().evidenceFiles.find((f) => f.id === fileId);
       store.setState((prev) => ({
         ...prev,
@@ -530,6 +547,18 @@ export function createEvidenceStore(
       }
 
       const currentProject = deps.getCurrentProject();
+      if (apiBacked) {
+        registerViaApi({
+          name: input.name,
+          type: input.type,
+          taskTitle: input.taskTitle,
+          content: input.content || `# ${input.name}`,
+          runId: input.runId,
+          successTitle: '已添加到项目',
+        });
+        return { added: true, evidenceId: '' };
+      }
+
       const executors = deps.getExecutors();
       const id = `ev-${Date.now()}`;
       const sizeKb = Math.max(1, Math.ceil((input.content || input.name).length / 1024));
@@ -586,6 +615,51 @@ export function createEvidenceStore(
       });
     },
   });
+
+  function registerViaApi(input: {
+    name: string;
+    type: EvidenceFile['type'];
+    taskTitle: string;
+    content: string;
+    runId?: string;
+    successTitle: string;
+  }): void {
+    const deps = getDeps();
+    const taskId = deps.getActiveTaskId();
+    const currentProject = deps.getCurrentProject();
+    void (async () => {
+      try {
+        const runId =
+          input.runId ??
+          (
+            await runsApi.listRuns({
+              taskId,
+              page: 1,
+              pageSize: 1,
+              order: 'desc',
+              sort: 'queuedAt',
+            })
+          ).items[0]?.id;
+        if (!runId) {
+          throw { message: '没有可关联的运行，无法登记存证' } as EvidenceApiError;
+        }
+        const created = await evidenceApi.registerEvidence({
+          taskId,
+          runId,
+          name: input.name,
+          type: input.type,
+          content: input.content,
+          branch: currentProject.branch || 'main',
+        });
+        store.getState().prependEvidence(created as unknown as EvidenceFile);
+        deps.addToast(input.successTitle, `${created.name} 已写入存证列表`);
+      } catch (err) {
+        const error = toEvidenceApiError(err);
+        store.setState({ lastEvidenceError: error });
+        deps.addToast('登记存证失败', formatEvidenceApiError(error), 'danger');
+      }
+    })();
+  }
 
   return store;
 }

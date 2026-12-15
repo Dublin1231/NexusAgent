@@ -137,6 +137,16 @@ export interface EvidenceArchiveBatchResponse {
   replayedIds: string[];
 }
 
+export interface RegisterEvidenceRequest {
+  taskId: string;
+  runId: string;
+  name: string;
+  type: EvidenceType;
+  content: string;
+  branch?: string;
+  hash?: string;
+}
+
 export interface EvidenceApiError {
   status?: number;
   code?: number;
@@ -256,5 +266,9 @@ export const evidenceApi = {
       ...(note ? { note } : {}),
     });
     return { ...result, items: result.items.map(normalizeEvidenceRecord) };
+  },
+
+  async registerEvidence(input: RegisterEvidenceRequest): Promise<EvidenceFileRecord> {
+    return normalizeEvidenceRecord(await apiCall<EvidenceFileRecord>('POST', '/api/v1/evidence', input));
   },
 };
