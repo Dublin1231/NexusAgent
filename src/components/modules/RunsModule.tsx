@@ -20,7 +20,13 @@ import {
   Activity,
   PanelRight,
 } from 'lucide-react';
-import { useBudgetStore, useRunsStore, useSettingsStore, useUiStore } from '../../stores';
+import {
+  useBudgetStore,
+  usePlatformStores,
+  useRunsStore,
+  useSettingsStore,
+  useUiStore,
+} from '../../stores';
 import { PageShell } from '../layout/PageShell';
 import { EmptyState } from '../common/StateViews';
 import { CustomSelect } from '../common/CustomSelect';
@@ -114,6 +120,7 @@ export const RunsModule: React.FC = () => {
     isRealDataMode: s.isRealDataMode,
     executors: s.executors,
   }));
+  const runsApiBacked = usePlatformStores().apiBackedStores.runsStore;
   const {
     navigateToEntity,
     navigationFocus,
@@ -220,12 +227,12 @@ export const RunsModule: React.FC = () => {
     : '下发运行时干预指令 (steer)，调整执行路径...';
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!runsApiBacked) return;
     void loadRuns();
-  }, [isRealDataMode, loadRuns]);
+  }, [runsApiBacked, loadRuns]);
 
   useEffect(() => {
-    if (!isRealDataMode || !selectedRun) return;
+    if (!runsApiBacked || !selectedRun) return;
     setStepScrollTop(0);
     if (stepTimelineRef.current) stepTimelineRef.current.scrollTop = 0;
     const timer = window.setTimeout(() => {
@@ -234,7 +241,7 @@ export const RunsModule: React.FC = () => {
     }, searchQuery.trim() ? 250 : 0);
     return () => window.clearTimeout(timer);
   }, [
-    isRealDataMode,
+    runsApiBacked,
     selectedRun?.id,
     searchQuery,
     loadRunSteps,
@@ -242,16 +249,16 @@ export const RunsModule: React.FC = () => {
   ]);
 
   useEffect(() => {
-    if (!isRealDataMode || !selectedRun) return;
+    if (!runsApiBacked || !selectedRun) return;
     if (!['运行中', '等待中', '待人工干预'].includes(selectedRun.status)) return;
     const timer = window.setInterval(() => {
       void loadRunSteps(selectedRun.id, { append: true });
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [isRealDataMode, selectedRun?.id, selectedRun?.status, loadRunSteps]);
+  }, [runsApiBacked, selectedRun?.id, selectedRun?.status, loadRunSteps]);
 
   useEffect(() => {
-    if (!isRealDataMode) return;
+    if (!runsApiBacked) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = sseClient.subscribe({
       onEvent: (message) => {
@@ -277,7 +284,7 @@ export const RunsModule: React.FC = () => {
       unsubscribe();
     };
   }, [
-    isRealDataMode,
+    runsApiBacked,
     activeRunId,
     terminalRun?.id,
     refreshRun,
@@ -286,7 +293,7 @@ export const RunsModule: React.FC = () => {
   ]);
 
   useEffect(() => {
-    if (!isRealDataMode || !terminalRun) return;
+    if (!runsApiBacked || !terminalRun) return;
     void loadRunLogs(terminalRun.id);
     if (!['运行中', '等待中', '待人工干预'].includes(terminalRun.status)) return;
     const timer = window.setInterval(() => {
@@ -294,7 +301,7 @@ export const RunsModule: React.FC = () => {
     }, 1500);
     return () => window.clearInterval(timer);
   }, [
-    isRealDataMode,
+    runsApiBacked,
     terminalRun?.id,
     terminalRun?.status,
     loadRunLogs,

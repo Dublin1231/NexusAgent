@@ -125,7 +125,8 @@ export const InboxModule: React.FC = () => {
     currentUser: s.currentUser,
   }));
   const isRealDataMode = useSettingsStore((s) => s.isRealDataMode);
-  const inboxApiBacked = usePlatformStores().apiBackedStores.inboxStore;
+  const { inboxStore: inboxApiBacked, runsStore: runsApiBacked } =
+    usePlatformStores().apiBackedStores;
 
   const [filterTab, setFilterTab] = useState<InboxFilterTab>('all');
   const [selectedUid, setSelectedUid] = useState<string>('');
@@ -225,10 +226,10 @@ export const InboxModule: React.FC = () => {
   }, [inboxApiBacked, refreshInbox, approvals, runs, tasks, workflows, evidenceFiles]);
 
   useEffect(() => {
-    if (!isRealDataMode || runsLoaded) return;
+    if (!runsApiBacked || runsLoaded) return;
     if (!inboxItems.some((item) => item.category === 'run')) return;
     void loadRuns();
-  }, [isRealDataMode, runsLoaded, inboxItems, loadRuns]);
+  }, [runsApiBacked, runsLoaded, inboxItems, loadRuns]);
 
   useEffect(() => {
     if (!inboxApiBacked || !activeApprovalId) return;
