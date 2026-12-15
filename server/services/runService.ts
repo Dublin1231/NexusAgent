@@ -29,7 +29,15 @@ import { createChangeService, type ChangeService, type SnapshotResult } from './
 import type { EvidenceService } from './evidenceService';
 import { projectGoal } from './goalProjector';
 import { SlotCancelledError, SlotTimeoutError, type SlotService } from './slotService';
-import { USAGE_SOURCES, computeUsageCost, type UsageService, type UsageSource } from './usageService';
+import {
+  GATEWAY_USAGE_DEVIATION_RATIO,
+  USAGE_SOURCES,
+  computeUsageCost,
+  type GatewayRunUsageInput,
+  type GatewayRunUsageResult,
+  type UsageService,
+  type UsageSource,
+} from './usageService';
 
 const SYSTEM: Actor = { type: 'SYSTEM', id: 'run-orchestrator', name: '运行编排' };
 const AUTO_MERGE_ACTOR: Actor = { type: 'SYSTEM', id: 'merge-auto-requester', name: '平台（自动合并审批）' };
@@ -1263,6 +1271,29 @@ export function createRunService(deps: {
         firstEventAt: c.firstEventAt,
         flushedAt: c.flushedAt,
       }));
+    },
+
+    /**
+     * BE-406 网关用量入账接缝：由网关用量拉取器（真实 Magpie 端点待 402b-2 实测）或替身调用。
+     * 按 runId 关联 run/task，写 source='gateway'；与同一运行 agent_event 来源偏差超过
+     * ARCHITECTURE §8.1 的 10% 阈值时写诊断，并按预算口径触发软停检查。
+     */
+    recordGatewayUsage(input: GatewayRunUsageInput): {
+      recorded: boolean;
+      deviation: GatewayRunUsageResult['deviation'];
+    } {
+      if (!usage) return { recorded: false, deviation: null };
+      const result = usage.recordGatewayRunUsage(input);
+      if (result.deviation && result.deviation.ratio > GATEWAY_USAGE_DEVIATION_RATIO) {
+        diagnostic(input.runId, 'usage.gateway_deviation', {
+          gatewayTotalTokens: result.deviation.gatewayTotalTokens,
+          agentEventTotalTokens: result.deviation.agentEventTotalTokens,
+          ratio: result.deviation.ratio,
+          threshold: GATEWAY_USAGE_DEVIATION_RATIO,
+        });
+      }
+      if (budget.checkAfterUsage().level === 'paused') stopAllForBudget();
+      return { recorded: true, deviation: result.deviation };
     },
 
     /** 创建运行并排队（不等待执行结束）；预算拦截点 = 运行指令 */
