@@ -137,6 +137,7 @@ export interface DispatcherDeps {
   detect?: (adapterId: string) => Promise<Pick<DetectedAgentEntry, 'installed' | 'loginState' | 'detail'>>;
   fetchFn?: typeof fetch;
   gatewayBaseUrl?: string;
+  gatewayRuntime?: () => { running: boolean; baseUrl: string | null };
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   detectTimeoutMs?: number;
@@ -366,14 +367,22 @@ export function createDispatcher(deps: DispatcherDeps) {
     return active.id;
   }
 
+  function isGatewayMode(adapterId: string | null): boolean {
+    if (adapterId === 'codex-cli') return codexAuthMode !== 'cli';
+    if (adapterId === 'claude-code') return claudeAuthMode !== 'cli';
+    return false;
+  }
+
   function gatewayUrlFor(adapterId: string | null): string | null {
     if (adapterId === 'codex-cli') {
       if (codexAuthMode === 'cli') return null;
+      if (deps.gatewayRuntime) return deps.gatewayRuntime().baseUrl;
       return deps.gatewayBaseUrl ?? env.NEXUS_GATEWAY_URL ?? DEFAULT_GATEWAY_URL;
     }
     if (adapterId === 'claude-code') {
       if (claudeAuthMode === 'cli') return null;
       // Claude 只有显式配置网关时才做零消耗模型校验；订阅模式免本地登录
+      if (deps.gatewayRuntime) return deps.gatewayRuntime().baseUrl;
       return deps.gatewayBaseUrl ?? env.ANTHROPIC_BASE_URL ?? null;
     }
     return null;
@@ -489,8 +498,16 @@ export function createDispatcher(deps: DispatcherDeps) {
     const model = goal.model?.trim() || null;
     summary.model = model;
     const gatewayUrl = gatewayUrlFor(adapterId);
-    if (adapterId && adapterId !== 'fake' && gatewayUrl) {
-      if (!model) {
+    if (adapterId && adapterId !== 'fake' && isGatewayMode(adapterId)) {
+      if (!gatewayUrl) {
+        if (deps.gatewayRuntime) {
+          issues.push({
+            reason: 'gateway_down',
+            message: '网关未运行，拒绝派发（fail closed）；请先启动网关',
+            details: { adapterId },
+          });
+        }
+      } else if (!model) {
         issues.push({
           reason: 'model_unavailable',
           message: '目标未指定模型，无法做启动前零消耗校验',

@@ -167,6 +167,8 @@ export interface FakeAgentAdapterOptions {
   /** 可选覆盖 session pid / sessionRef */
   pid?: number | null;
   sessionRef?: string | null;
+  /** 测试钩子：记录 createSession 收到的子进程 env；未设置时零行为变化 */
+  onSessionEnv?: (env: Record<string, string>) => void;
 }
 
 export const DEFAULT_FAKE_SCRIPT: FakeScript = (task) => [
@@ -619,6 +621,7 @@ export class FakeAgentAdapter implements AgentAdapter {
 
   async createSession(opts: AgentStartOptions & { hooks: SessionHooks }): Promise<FakeAgentSession> {
     this.sessionSeq += 1;
+    this.opts.onSessionEnv?.({ ...(opts.env ?? {}) });
     const sessionRef =
       this.opts.sessionRef !== undefined
         ? this.opts.sessionRef

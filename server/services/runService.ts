@@ -219,6 +219,8 @@ export function createRunService(deps: {
   usage?: UsageService;
   /** 返回 null 表示当前模式不允许任何适配器（real 默认） */
   adapterFactory: AdapterFactory | null;
+  /** 生产运行链路：实时读取运行中网关的动态地址；null 表示网关未就绪 */
+  gatewayEnv?: () => { baseUrl: string } | null;
   /** null 表示当前模式不启用 worktree 隔离（demo 内存种子数据没有真实仓库） */
   worktrees: Pick<WorktreeService, 'ensureForTask'> | null;
   /** 未注入时按同一数据库懒创建，避免 app.ts 额外接线 */
@@ -883,7 +885,13 @@ export function createRunService(deps: {
       const permission = resolvedExecutor.issue ? '只读' : resolvedExecutor.executor?.permission ?? '只读';
       // gateway 模式下 Dispatcher 的零消耗校验读 process.env.ANTHROPIC_BASE_URL；会话创建必须收到同一个值，否则两边网关口径分叉
       const adapterEnv: Record<string, string> = {};
-      if (
+      const liveGateway = deps.gatewayEnv?.() ?? null;
+      if (liveGateway) {
+        adapterEnv.NEXUS_GATEWAY_URL = liveGateway.baseUrl;
+        if (adapter.id === 'claude-code' && resolveClaudeAuthMode(process.env) === 'gateway') {
+          adapterEnv.ANTHROPIC_BASE_URL = liveGateway.baseUrl;
+        }
+      } else if (
         resolveClaudeAuthMode(process.env) === 'gateway' &&
         process.env.ANTHROPIC_BASE_URL !== undefined
       ) {
