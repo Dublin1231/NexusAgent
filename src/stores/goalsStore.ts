@@ -338,7 +338,7 @@ export function createGoalsStore(
 
     appendGoalMessage: async (convId, content, runId) => {
       const deps = getDeps();
-      if (!deps.isRealMode) return null;
+      if (!apiBacked) return null;
       try {
         const result = await conversationsApi.sendMessage(convId, content, runId);
         if (result.notice) deps.addToast('消息已追加', result.notice);
@@ -386,7 +386,7 @@ export function createGoalsStore(
         deps.addToast('今日预算已达上限 · 已暂停', '请在设置中调高日预算后再发起新对话执行', 'danger');
         return;
       }
-      if (deps.isRealMode) {
+      if (apiBacked) {
         const result = await baseStore.getState().appendGoalMessage(convId, content, undefined);
         if (!result) return;
         return;
@@ -462,7 +462,7 @@ export function createGoalsStore(
       if (!trimmed) return;
       const st = baseStore.getState();
 
-      if (deps.isRealMode) {
+      if (apiBacked) {
         try {
           const out = await goalsApi.createGoal({
             projectId: st.activeProjectId,
