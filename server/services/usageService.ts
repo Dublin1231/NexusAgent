@@ -22,6 +22,7 @@ export interface PricingRow {
 export interface RecordUsageInput {
   id: string;
   runId?: string | null;
+  goalId?: string | null;
   projectId?: string | null;
   executorId?: string | null;
   providerId?: string | null;
@@ -42,6 +43,46 @@ export interface RecordUsageResult {
   isSubscription: boolean;
   matchedPattern: string | null;
 }
+
+/**
+ * 网关侧上报的单个运行用量。契约只定义「按运行 key（NEXUS_RUN_ID）关联」与
+ * `source='gateway'`（ARCHITECTURE §8.1），Magpie 的具体查询端点待 402b-2 实测；
+ * 本接口是运行链路唯一的网关用量入账接缝，由调用方（未来的网关用量拉取器/替身）
+ * 负责把网关数据整理成该形状。
+ */
+export interface GatewayRunUsageInput {
+  runId: string;
+  model?: string | null;
+  inputTokens?: number | null;
+  cachedInputTokens?: number | null;
+  outputTokens?: number | null;
+  totalTokens?: number | null;
+  at?: Date;
+}
+
+/** 同一运行两个来源的 token 偏差（ARCHITECTURE §8.1：偏差超过 10% 写诊断） */
+export interface UsageDeviation {
+  gatewayTotalTokens: number;
+  agentEventTotalTokens: number;
+  /** |gateway - agent_event| / gateway */
+  ratio: number;
+}
+
+export interface GatewayRunUsageResult {
+  recorded: RecordUsageResult;
+  association: {
+    runId: string;
+    goalId: string | null;
+    projectId: string | null;
+    executorId: string | null;
+    providerId: string | null;
+    vendorId: string | null;
+  };
+  deviation: UsageDeviation | null;
+}
+
+/** ARCHITECTURE §8.1 的偏差阈值：超过 10% 视为两个来源不一致 */
+export const GATEWAY_USAGE_DEVIATION_RATIO = 0.1;
 
 export interface UsageCostInput {
   model?: string | null;
@@ -187,57 +228,147 @@ export function createUsageService(
   const listPricing = (): PricingRow[] =>
     db.prepare('SELECT * FROM pricing ORDER BY model_pattern, id').all<PricingRow>();
 
+  const recordUsage = (input: RecordUsageInput): RecordUsageResult => {
+    const at = input.at ?? now();
+    const model = str(input.model) ?? '';
+    const vendorId = str(input.vendorId);
+    const providerId = str(input.providerId);
+    const inputTokens = num(input.inputTokens);
+    const cachedInputTokens = num(input.cachedInputTokens);
+    const outputTokens = num(input.outputTokens);
+    const totalTokens = input.totalTokens != null ? num(input.totalTokens) : inputTokens + outputTokens;
+    const priced = computeUsageCost(listPricing(), {
+      model,
+      providerId,
+      vendorId,
+      inputTokens,
+      cachedInputTokens,
+      outputTokens,
+    });
+
+    db.prepare(
+      `INSERT INTO usage_records
+         (id, run_id, goal_id, project_id, executor_id, provider_id, vendor_id, model, input_tokens,
+          cached_input_tokens, output_tokens, total_tokens, cost_rmb, source, price_known, local_date, recorded_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      input.id,
+      input.runId ?? null,
+      input.goalId ?? null,
+      input.projectId ?? null,
+      input.executorId ?? null,
+      providerId,
+      vendorId,
+      model || null,
+      inputTokens,
+      cachedInputTokens,
+      outputTokens,
+      totalTokens,
+      priced.costRmb,
+      input.source,
+      priced.priceKnown,
+      localDateOf(at, opts.timeZone),
+      at.toISOString()
+    );
+
+    return {
+      id: input.id,
+      costRmb: priced.costRmb,
+      priceKnown: priced.priceKnown,
+      isSubscription: priced.isSubscription,
+      matchedPattern: priced.matchedPattern,
+    };
+  };
+
   return {
     listPricing,
 
-    recordUsage(input: RecordUsageInput): RecordUsageResult {
+    recordUsage,
+
+    /**
+     * 网关用量入账（BE-406）：按 runId 关联 run/task/goal/executor/vendor，写 source='gateway'，
+     * 同步累加 runs 的 token 与金额，并返回与同一运行 agent_event 来源的 token 偏差。
+     * 偏差是否写诊断由调用方（runService）决定，保持本层为纯数据服务。
+     */
+    recordGatewayRunUsage(input: GatewayRunUsageInput): GatewayRunUsageResult {
+      const runId = str(input.runId);
+      if (!runId) throw new Error('recordGatewayRunUsage 需要 runId');
+      const row = db
+        .prepare(
+          `SELECT r.goal_id, t.project_id, r.executor_id, e.provider_id, e.vendor_id
+           FROM runs r
+           LEFT JOIN tasks t ON t.id = r.task_id
+           LEFT JOIN executors e ON e.id = r.executor_id
+           WHERE r.id = ?`
+        )
+        .get<{
+          goal_id: string | null;
+          project_id: string | null;
+          executor_id: string | null;
+          provider_id: string | null;
+          vendor_id: string | null;
+        }>(runId);
+      if (!row) throw new Error(`运行不存在：${runId}`);
+
       const at = input.at ?? now();
-      const model = str(input.model) ?? '';
-      const vendorId = str(input.vendorId);
-      const providerId = str(input.providerId);
-      const inputTokens = num(input.inputTokens);
-      const cachedInputTokens = num(input.cachedInputTokens);
-      const outputTokens = num(input.outputTokens);
-      const totalTokens = input.totalTokens != null ? num(input.totalTokens) : inputTokens + outputTokens;
-      const priced = computeUsageCost(listPricing(), {
-        model,
-        providerId,
-        vendorId,
-        inputTokens,
-        cachedInputTokens,
-        outputTokens,
+      const recorded = recordUsage({
+        id: newId('usage'),
+        runId,
+        goalId: row.goal_id,
+        projectId: row.project_id,
+        executorId: row.executor_id,
+        providerId: row.provider_id,
+        vendorId: row.vendor_id,
+        model: input.model,
+        inputTokens: input.inputTokens,
+        cachedInputTokens: input.cachedInputTokens,
+        outputTokens: input.outputTokens,
+        totalTokens: input.totalTokens,
+        source: 'gateway',
+        at,
       });
 
+      const inputTokens = num(input.inputTokens);
+      const outputTokens = num(input.outputTokens);
       db.prepare(
-        `INSERT INTO usage_records
-           (id, run_id, project_id, executor_id, provider_id, vendor_id, model, input_tokens, cached_input_tokens,
-            output_tokens, total_tokens, cost_rmb, source, price_known, local_date, recorded_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        input.id,
-        input.runId ?? null,
-        input.projectId ?? null,
-        input.executorId ?? null,
-        providerId,
-        vendorId,
-        model || null,
-        inputTokens,
-        cachedInputTokens,
-        outputTokens,
-        totalTokens,
-        priced.costRmb,
-        input.source,
-        priced.priceKnown,
-        localDateOf(at, opts.timeZone),
-        at.toISOString()
-      );
+        `UPDATE runs SET
+           input_tokens = COALESCE(input_tokens, 0) + ?,
+           output_tokens = COALESCE(output_tokens, 0) + ?,
+           cost_rmb = CASE WHEN ? IS NULL THEN cost_rmb ELSE COALESCE(cost_rmb, 0) + ? END,
+           usage_source = 'gateway',
+           updated_at = ?
+         WHERE id = ?`
+      ).run(inputTokens, outputTokens, recorded.costRmb, recorded.costRmb, nowIso(), runId);
+
+      const sums = db
+        .prepare(
+          `SELECT source, COALESCE(SUM(total_tokens), 0) AS tokens, COUNT(*) AS count
+           FROM usage_records
+           WHERE run_id = ? AND source IN ('gateway', 'agent_event')
+           GROUP BY source`
+        )
+        .all<{ source: string; tokens: number; count: number }>(runId);
+      const gateway = sums.find((s) => s.source === 'gateway');
+      const agent = sums.find((s) => s.source === 'agent_event');
+      let deviation: UsageDeviation | null = null;
+      if (gateway && agent && Number(gateway.tokens) > 0 && Number(agent.count) > 0) {
+        const gatewayTotalTokens = Number(gateway.tokens);
+        const agentEventTotalTokens = Number(agent.tokens);
+        const ratio = Math.abs(gatewayTotalTokens - agentEventTotalTokens) / gatewayTotalTokens;
+        deviation = { gatewayTotalTokens, agentEventTotalTokens, ratio };
+      }
 
       return {
-        id: input.id,
-        costRmb: priced.costRmb,
-        priceKnown: priced.priceKnown,
-        isSubscription: priced.isSubscription,
-        matchedPattern: priced.matchedPattern,
+        recorded,
+        association: {
+          runId,
+          goalId: row.goal_id,
+          projectId: row.project_id,
+          executorId: row.executor_id,
+          providerId: row.provider_id,
+          vendorId: row.vendor_id,
+        },
+        deviation,
       };
     },
 
