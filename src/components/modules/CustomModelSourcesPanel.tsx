@@ -22,6 +22,7 @@ import { validateCreateModelProviderReq } from '../../shared/apiContracts';
 import {
   describeGatewayStatus,
   gatewayApi,
+  isGatewayStartDisabled,
   type GatewayStatus,
 } from '../../services/api/gatewayApi';
 import type { RealApiError } from '../../services/api/http';
@@ -371,13 +372,9 @@ export const CustomModelSourcesPanel: React.FC = () => {
       : gatewayStatus === 'failed'
       ? 'bg-[var(--color-danger-bg)] text-[var(--color-danger)]'
       : 'bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]';
-  const startDisabled =
-    gatewayBusy !== null ||
-    (settingsApiBacked
-      ? gatewayView.label === '未接入' ||
-        gatewayView.label === '启动中' ||
-        gatewayView.label === '运行中'
-      : gatewayStatus === 'running');
+  const startDisabled = settingsApiBacked
+    ? isGatewayStartDisabled(gateway, gatewayBusy !== null)
+    : gatewayBusy !== null || gatewayStatus === 'running';
   const stopDisabled =
     gatewayBusy !== null ||
     (settingsApiBacked ? gatewayView.label !== '运行中' : gatewayStatus !== 'running');
@@ -420,6 +417,14 @@ export const CustomModelSourcesPanel: React.FC = () => {
                 ? gatewayView.detail
                 : '由本机 Magpie 提供模型协议转换，仅监听 127.0.0.1；模型由已接入的 Agent 按进程使用。'}
             </p>
+            {isRealDataMode && gatewayView.code && (
+              <div
+                data-testid="model-gateway-reason-code"
+                className="text-[11px] font-mono text-[var(--color-text-muted)]"
+              >
+                原因码：{gatewayView.code}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -431,7 +436,7 @@ export const CustomModelSourcesPanel: React.FC = () => {
               }}
               disabled={startDisabled}
               title={
-                isRealDataMode && gatewayView.label === '未接入'
+                isRealDataMode && startDisabled
                   ? gatewayView.detail
                   : undefined
               }

@@ -102,7 +102,9 @@ export interface SettingsStoreState {
   updateExecutor: (id: string, patch: Partial<Omit<ExecutorConfig, 'id'>>) => Promise<boolean>;
   deleteExecutor: (id: string) => Promise<boolean>;
   detectAgent: (providerId: string) => Promise<AgentDetectionEntry | null>;
-  detectExecutors: (providerIds: string[]) => Promise<void>;
+  detectExecutors: (
+    providerIds: string[]
+  ) => Promise<Record<string, AgentDetectionEntry>>;
   setModelOrchestration: React.Dispatch<React.SetStateAction<ModelOrchestrationConfig>>;
 
   setActiveAgentId: (id: string) => void;
@@ -425,7 +427,7 @@ export function createSettingsStore(
 
     detectExecutors: async (providerIds) => {
       const deps = getDeps();
-      if (!apiBacked) return;
+      if (!apiBacked) return {};
 
       const targets = Array.from(
         new Set(
@@ -434,7 +436,7 @@ export function createSettingsStore(
             .filter((providerId) => Boolean(ADAPTER_BY_PROVIDER[providerId]))
         )
       );
-      if (targets.length === 0) return;
+      if (targets.length === 0) return {};
 
       store.setState((prev) => ({
         ...prev,
@@ -482,49 +484,53 @@ export function createSettingsStore(
           capabilityByProvider.set(item.providerId, item);
         }
 
-        store.setState((prev) => {
-          const agentDetections = { ...prev.agentDetections };
-          for (const providerId of targets) {
-            const result = detections.get(providerId);
-            if (!result) {
-              agentDetections[providerId] = {
-                status: 'error',
-                error: '后端未返回该执行者的检测结果',
-              };
-              continue;
-            }
-            const capabilityResult = capabilityByProvider.get(providerId);
-            agentDetections[providerId] = {
-              status: 'done',
-              result,
-              ...(capabilityResult?.capability
-                ? { capability: capabilityResult.capability }
-                : {}),
-              ...(capabilityResult?.error
-                ? { capabilityError: capabilityResult.error }
-                : {}),
-              detectedAt: result.checkedAt,
+        const detected: Record<string, AgentDetectionEntry> = {};
+        for (const providerId of targets) {
+          const result = detections.get(providerId);
+          if (!result) {
+            detected[providerId] = {
+              status: 'error',
+              error: '后端未返回该执行者的检测结果',
             };
+            continue;
           }
-          return { ...prev, agentDetections };
-        });
+          const capabilityResult = capabilityByProvider.get(providerId);
+          detected[providerId] = {
+            status: 'done',
+            result,
+            ...(capabilityResult?.capability
+              ? { capability: capabilityResult.capability }
+              : {}),
+            ...(capabilityResult?.error
+              ? { capabilityError: capabilityResult.error }
+              : {}),
+            detectedAt: result.checkedAt,
+          };
+        }
+        store.setState((prev) => ({
+          ...prev,
+          agentDetections: { ...prev.agentDetections, ...detected },
+        }));
+        return detected;
       } catch (err) {
         const e = err as RealApiError;
-        store.setState((prev) => {
-          const agentDetections = { ...prev.agentDetections };
-          for (const providerId of targets) {
-            agentDetections[providerId] = {
-              status: 'error',
-              error: e.message,
-            };
-          }
-          return { ...prev, agentDetections };
-        });
+        const failed: Record<string, AgentDetectionEntry> = {};
+        for (const providerId of targets) {
+          failed[providerId] = {
+            status: 'error',
+            error: e.message,
+          };
+        }
+        store.setState((prev) => ({
+          ...prev,
+          agentDetections: { ...prev.agentDetections, ...failed },
+        }));
         deps.addToast(
           '执行者检测失败',
           `${e.message}${e.code ? `（${e.code}）` : ''}`,
           'danger'
         );
+        return failed;
       }
     },
 
