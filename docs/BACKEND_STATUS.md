@@ -762,3 +762,16 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | RF-2（`a3efecd`） | demo 挂载真实会话/收件箱路由、bootstrap 两种模式统一、种子补齐；`server/routes/demoLegacyRoutes.ts` 整份删除，demo 与 real 走同一代码路径 |
 | RF-3（`7217dbb`） | 前端拆分 `dataMode` / `apiBacked`；收件箱经 `apiBackedStores` / `readApiBacked()` 走 API，`PlatformContext` 在 demo 下也订阅 SSE 并刷新已迁移 store |
 | RF-FIX1（`caa38e8`） | 网关 `/v1/models` 预检加 `Connection: close`，不复用 keep-alive 池化连接；claude/codex 错误文案追加 `err.cause`；回归测试 `server/test/rf-fix1-gateway-keepalive.test.ts`（6 条） |
+
+---
+
+## 二十一、2026-12-15 RG 批：RG-1a～RG-1g 前端 store apiBacked 收口
+
+| 项 | 结果 |
+| :--- | :--- |
+| store 迁移（RG-1a～1f） | 合并提交 `44b77c8`（1a 基座）、`b53f5e6`（1b budget/settings）、`7858e36`（1c evidence）、`1108bef`（1d runs）、`2542657`（1e goals 读）、`8e9c258`（1f-1 goals 创建/消息）、`fe6246e`（1f-2H 派发/拆分/任务动作）、`304db27`/`f86f412`（1f-2I 任务/会话组件）、`e2254e3`（1f-2J 种子 block_kind）、`6f87c0e`/`ccc29e0`（1f-2I1/2I2）；demo 下预算、设置、存证、收件箱、目标、运行六个 store 全部持有 apiBacked 分支 |
+| RG-1g demo 翻转 | 合并 `52a537b` + 修复 `65d5436`、`950c507`（HEAD `950c507`）：`DEMO_API_BACKED_DEFAULTS` 的 `goalsStore` / `runsStore` 改为 `true`（`src/stores/platformStores.ts:39-46`），demo 与 real 统一走 API；`REAL_API_BACKED_ALL` 与 `apiBackedOverrides` 机制保持不变 |
+| refreshEvidenceList 接线 | `src/stores/platformStores.ts:219` 在 runsStore 惰性 deps 中加入 `refreshEvidenceList: () => evidenceStore.getState().refreshEvidenceList()`；`saveRunStepAsEvidence` 成功保存后（`src/stores/runsStore.ts:629`）会重新拉取 `GET /api/v1/evidence`，单测 `platformStores.rg1g.test.ts` 断言该请求在保存之后发出 |
+| 组件门禁 | `src/components/modules/RunsModule.tsx:1078` 步骤标签由 `isRealDataMode ? step.kind : step.category` 改为 `runsApiBacked ? step.kind : step.category`，避免 demo 数据来自 API 后读取不存在的 `category` |
+| AC-27 正向对照 | `e2e/real-mode-text.spec.ts` 的 demo 对照改用种子运行 `run-3`（`src/data/initialData.ts:1150-1152`，状态「已完成」；`server/db/demoSeed.ts:151-165` 只写终态运行），先断言 `[data-run-id="run-3"]` 为 1，再断言 `runs-panel-detail` 可见与 `runs-panel-pause-btn` 文本为「继续」；渲染分支为 `RunsPanelViews.tsx:187`（demo `!isRealDataMode`）、`:155`（isRunning）、`:194-203`（暂停/继续文案） |
+| 验证 | `rg-4m-test-default-run3.log`、`rg-4m-test-node-sqlite-run3.log` 均 tests 958 / pass 950 / fail 0 / skipped 8、`EXIT=0`；`rg-4m-e2e-run3.log` Running 23 tests、22 passed / 1 skipped、`EXIT=0`；lint 与 build `EXIT=0` |
