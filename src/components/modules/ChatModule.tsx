@@ -1,4 +1,4 @@
-import type { ApprovalMode, Conversation } from '../../types/platform';
+import type { ApprovalMode, ChatMessage, Conversation } from '../../types/platform';
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -50,6 +50,11 @@ import {
   useSettingsStore,
   useUiStore,
 } from '../../stores';
+import {
+  chatStreamStore,
+  hasPersistedAgentAfterBaseline as hasPersistedAgentAfterStreamBaseline,
+  useChatStreamStore,
+} from '../../stores/chatStreamStore';
 import { PageShell } from '../layout/PageShell';
 import { MarkdownView } from '../common/MarkdownView';
 import { MiddleEllipsisText } from '../common/MiddleEllipsisText';
@@ -293,6 +298,16 @@ export const ChatModule: React.FC = () => {
     };
   const primaryAgent =
     agents.find((a) => a.id === currentConv.primaryAgentId) || agents[0];
+  const streamingEntry = useChatStreamStore((s) =>
+    currentConv.id ? s.byGoalId[currentConv.id] ?? null : null
+  );
+
+  useEffect(() => {
+    if (!currentConv.id) return;
+    const enabled = isRealDataMode && spaceMode === 'single' && !isStartPage;
+    chatStreamStore.getState().connectChatStream(currentConv.id, enabled);
+    return () => chatStreamStore.getState().connectChatStream(currentConv.id, false);
+  }, [isRealDataMode, spaceMode, currentConv.id, isStartPage, streamingEntry?.runId]);
 
   const currentGoalContextData = useMemo(
     () =>
@@ -1143,6 +1158,32 @@ export const ChatModule: React.FC = () => {
     if (roleFilter === 'tool') return m.toolCalls && m.toolCalls.length > 0;
     return m.agentName === roleFilter;
   });
+  const hasPersistedAgentAfterBaseline = Boolean(
+    streamingEntry &&
+      hasPersistedAgentAfterStreamBaseline(
+        currentConv.messages,
+        streamingEntry.baselineLastMessageId
+      )
+  );
+  const streamingMessage: ChatMessage | null =
+    isRealDataMode &&
+    spaceMode === 'single' &&
+    streamingEntry &&
+    streamingEntry.text.length > 0 &&
+    !hasPersistedAgentAfterBaseline
+      ? {
+          id: `chat-stream-${streamingEntry.runId}`,
+          senderType: 'agent',
+          agentId: currentConv.primaryAgentId,
+          agentName: primaryAgent?.name,
+          timestamp: new Date().toLocaleTimeString('zh-CN', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          content: streamingEntry.text,
+        }
+      : null;
+  const visibleMessages = streamingMessage ? [...filteredMessages, streamingMessage] : filteredMessages;
 
   const showStartPage = spaceMode === 'single' && isStartPage;
 
@@ -1841,7 +1882,7 @@ export const ChatModule: React.FC = () => {
                   {/* Messages List */}
                   <div className={spaceMode === 'single' ? 'space-y-5' : 'space-y-6'}>
                     <AnimatePresence initial={false}>
-                      {filteredMessages.map((msg) => {
+                      {visibleMessages.map((msg) => {
                         if (spaceMode === 'single') {
                           if (msg.senderType === 'user') {
                             return (

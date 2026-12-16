@@ -15,7 +15,12 @@ import { appendStateEvent, redactPayload, redactText } from '../events/stateEven
 import { DomainError, invalidTransition, notFound } from '../errors';
 import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { newId, nowIso } from '../ids';
-import { createRunEventSink, type ProjectedRunUsage } from '../orchestrator/runEventSink';
+import {
+  createRunEventSink,
+  publishRunTextDelta,
+  publishRunTextFinished,
+  type ProjectedRunUsage,
+} from '../orchestrator/runEventSink';
 import { buildPrompt } from '../orchestrator/promptBuilder';
 import { evaluatePolicy, type PolicyAction, type PolicyDecision } from '../orchestrator/policyEngine';
 import { POLICY_LEVEL_SEVERITY } from '../orchestrator/policyRules';
@@ -792,6 +797,14 @@ export function createRunService(deps: {
         });
       }
     }
+    if (chatSession && (finalRow.status === '已完成' || finalRow.status === '已终止')) {
+      publishRunTextFinished({
+        runId,
+        goalId: chatSession.goal_id,
+        outcome: finalRow.outcome,
+        hasFinalMessage: finalText !== null && finalText.trim().length > 0,
+      });
+    }
 
     let snapshot: SnapshotResult | null = null;
     if (finalRow.outcome === 'succeeded' && finalRow.worktree_id) {
@@ -1246,7 +1259,7 @@ export function createRunService(deps: {
             break;
           }
           if (isChat && ev.type === 'item.text.delta') {
-            const payload = ev.payload as { channel?: string; text?: unknown };
+            const payload = ev.payload as { channel?: string; text?: unknown; itemId?: unknown };
             const channel = typeof payload.channel === 'string' ? payload.channel : '';
             if (
               channel.length > 0 &&
@@ -1254,6 +1267,14 @@ export function createRunService(deps: {
               typeof payload.text === 'string'
             ) {
               assistantDeltas += payload.text;
+              publishRunTextDelta({
+                runId,
+                goalId: task.goal_id ?? '',
+                sequence: ev.sequence,
+                channel,
+                text: payload.text,
+                ...(typeof payload.itemId === 'string' ? { itemId: payload.itemId } : {}),
+              });
             }
           } else if (isChat && ev.type === 'item.completed') {
             const payload = ev.payload as {

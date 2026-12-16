@@ -3,11 +3,40 @@ import type {
   AgentItemKind,
   ItemTextChannel,
 } from '../agents/types';
+import type {
+  ChatTextDeltaEventData,
+  ChatTextFinishedEventData,
+} from '../../src/shared/apiContracts';
 import { redact, redactText } from '../logging';
 
 export const DEFAULT_LOG_BUFFER_SIZE = 2000;
 export const DEFAULT_LOG_FLUSH_INTERVAL_MS = 100;
 export const DEFAULT_MAX_LOG_CHUNK_BYTES = 8 * 1024;
+
+export type RunTextStreamEvent =
+  | { event: 'chat.text.delta'; data: ChatTextDeltaEventData }
+  | { event: 'chat.text.finished'; data: ChatTextFinishedEventData };
+
+type RunTextStreamListener = (event: RunTextStreamEvent) => void;
+
+const runTextStreamListeners = new Set<RunTextStreamListener>();
+
+export function subscribeRunTextStream(listener: RunTextStreamListener): () => void {
+  runTextStreamListeners.add(listener);
+  return () => runTextStreamListeners.delete(listener);
+}
+
+export function publishRunTextDelta(data: ChatTextDeltaEventData): void {
+  for (const listener of runTextStreamListeners) {
+    listener({ event: 'chat.text.delta', data });
+  }
+}
+
+export function publishRunTextFinished(data: ChatTextFinishedEventData): void {
+  for (const listener of runTextStreamListeners) {
+    listener({ event: 'chat.text.finished', data });
+  }
+}
 
 export type TimerHandle = ReturnType<typeof setTimeout>;
 export type TimerSetTimeout = (fn: () => void, ms: number) => TimerHandle;
