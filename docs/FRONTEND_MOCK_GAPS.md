@@ -187,7 +187,7 @@
 | 检测登录态 | ~~演示 toast~~ real 调 `GET /agents/detect` 并展示三态、版本与超时；没有独立的 `POST /providers/:id/detect` | `settingsStore.ts:425-536`；`server/routes/agentRoutes.ts:81-96` | `GET /api/v1/agents/detect` | 已接入；没有 Provider 级检测端点 |
 | 自定义厂商 | ~~本地增删改~~ FE-08a 已接真实 `POST/DELETE /model-providers`；demo 也因 `settingsStore` apiBacked 走同一接口 | `src/stores/platformStores.ts:39-46`；`src/stores/settingsStore.ts:280-333`；`src/components/modules/CustomModelSourcesPanel.tsx:53-59` | 已实现 | ~~未调用接口~~；demo/real 均使用 API |
 | 连接测试 | ~~演示成功/失败~~ FE-08a 已接 `POST /model-providers/:id/test`；真实网关不可用时显示后端错误 | `CustomModelSourcesPanel`；`gatewayApi` | 已实现 | ~~未调用接口~~ |
-| 网关状态 | ~~固定 `running + 64288`~~ FE-08a 已接 `GET /gateway`；RH-1a 后 real 注册真实 `GatewayManager`，资源不可用时返回 `unavailable:<code>`（当前 `MANIFEST_EMPTY`） | `settingsStore`；`gatewayApi`；`server/routes/gatewayRoutes.ts:88-167` | 已实现 | 真实 Magpie 资源待 402b-2 |
+| 网关状态 | ~~固定 `running + 64288`~~ FE-08a 已接 `GET /gateway`；RH-1a 后 real 注册真实 `GatewayManager`，资源不可用时返回 `unavailable:<code>`（当前 `MANIFEST_EMPTY`）；RI-1c 后状态卡展示原因码（如 `MANIFEST_EMPTY`），资源校验未通过时禁用启动入口，`lifecycle=failed` 且资源可用时允许重试 | `settingsStore`；`gatewayApi`；`server/routes/gatewayRoutes.ts:88-167` | 已实现 | 真实 Magpie 资源与真实启停待 402b-2 |
 | 网关启动/停止 | ~~演示 toast~~ FE-08a 已接 `POST /gateway/start|stop`；RH-1a 后 real 路由调用真实管理器，失败返回 422 / `42201` 与 `reasonCode` | `CustomModelSourcesPanel`；`gatewayApi`；`server/routes/gatewayRoutes.ts:367-401` | 已实现 | 当前 `MANIFEST_EMPTY`，真实启停待 402b-2 |
 | API Key | 只显示末四位 | `CustomModelVendor.apiKeyLast4` | 后端 `hasKey/apiKeyLast4` | 前端无完整 Key（正确） |
 | 模型编排 | 本地 state | `INITIAL_MODEL_ORCHESTRATION` | 目标契约：`GET/PUT /model-orchestration` | 未定义/未实现 |
@@ -299,7 +299,7 @@
 
 | 区域 | 当前数据/行为 | 来源 | 应对应接口/字段 | 缺口 |
 | :--- | :--- | :--- | :--- | :--- |
-| Agent 登录态检测 | demo 为演示检测；real 按钮禁用并标「检测本机登录态（未接入）」，设置页已有 `GET /agents/detect` 可用 | `src/components/onboarding/FirstLaunchOnboarding.tsx:237-252`；`settingsStore.ts:425-536` | `GET /api/v1/agents/detect` | 引导页尚未接线；后端检测与设置页已实现 |
+| Agent 登录态检测 | ~~demo 演示检测；real 按钮禁用「未接入」~~ RI-1c 后 real 引导页接线 `GET /agents/detect`，按 `loginState` 展示已登录/未登录/未知/失败，接口不可用如实提示；demo 保持演示提示 | `src/components/onboarding/FirstLaunchOnboarding.tsx`；`settingsStore.ts:426-536` | `GET /api/v1/agents/detect` | 已接入 Codex / Claude；其他 Provider 无检测适配器，显示「接入方式待验证」 |
 | 模型来源列表 | real 从 `GET /model-providers` 供数；demo 用 `createInitialModelProviders` | `FirstLaunchOnboarding.tsx:34-76`；`settingsStore.ts:648` | `GET /api/v1/model-providers` | real 已接入；模型名仍标「未验证模型名」 |
 | 引导完成 | real 写后端 `app_state:onboarding`，localStorage 仅作 demo 与首屏占位 | `FirstLaunchOnboarding.tsx:87-144`；`PlatformContext.tsx:53-75` | `GET/PUT /api/v1/app-state/onboarding` | 完成/跳过已接；逐步即时续接未实现 |
 

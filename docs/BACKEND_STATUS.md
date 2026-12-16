@@ -769,7 +769,7 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 
 | 项 | 结果 |
 | :--- | :--- |
-| store 迁移（RG-1a～1g） | 合并提交：`44b77c8`（1a 基座）、`16dcd4b`（5a DemoStore 死字段清理）、`b53f5e6`（1b budget/settings）、`7858e36`（1c evidence）、`1108bef`（1d runs）、`2542657`（1e goals 读）、`8e9c258`（1f-1 goals 创建/消息）、`fe6246e`（1f-2H 派发/拆分/任务动作）、`e2254e3`（1f-2J 种子 block_kind）、`6f87c0e`（合并 `304db27`，1f-2I1 任务组件门禁）、`ccc29e0`（合并 `f86f412`，1f-2I2 会话与运行组件门禁）。功能提交：`f0dcdcc`（BE-510b-4b demo 翻转 budget/settings/evidence 为 apiBacked，由 `1108bef` 合并）、`304db27`（任务组件取数与数据形态门禁跟随 goals/runs 标志）、`f86f412`（会话与运行组件门禁跟随 goals/runs 标志）。demo 下预算、设置、存证、收件箱、目标、运行六个 store 全部持有 apiBacked 分支 |
+| store 迁移（RG-1a～1g） | 合并提交：`44b77c8`（1a 基座）、`16dcd4b`（5a DemoStore 死字段清理）、`b53f5e6`（1b budget/settings）、`7858e36`（1c evidence）、`1108bef`（1d runs）、`2542657`（1e goals 读）、`8e9c258`（1f-1 goals 创建/消息）、`fe6246e`（1f-2H 派发/拆分/任务动作）、`e2254e3`（1f-2J 种子 block_kind）、`6f87c0e`（合并 `304db27`，1f-2I1 任务组件门禁）、`ccc29e0`（合并 `f86f412`，1f-2I2 会话与运行组件门禁）。功能提交：`f0dcdcc`（BE-510b-4b demo 翻转 budget/settings/evidence 为 apiBacked；该提交直接落在合并分支上，是 `1108bef` 的第一父提交，不是「由 `1108bef` 合并」）、`304db27`（任务组件取数与数据形态门禁跟随 goals/runs 标志）、`f86f412`（会话与运行组件门禁跟随 goals/runs 标志）。demo 下预算、设置、存证、收件箱、目标、运行六个 store 全部持有 apiBacked 分支 |
 | RG-1g demo 翻转 | 合并 `52a537b` + 修复 `65d5436`、`950c507`（HEAD `950c507`）：`DEMO_API_BACKED_DEFAULTS` 的 `goalsStore` / `runsStore` 改为 `true`（`src/stores/platformStores.ts:39-46`），demo 与 real 统一走 API；`REAL_API_BACKED_ALL` 与 `apiBackedOverrides` 机制保持不变 |
 | refreshEvidenceList 接线 | `src/stores/platformStores.ts:219` 在 runsStore 惰性 deps 中加入 `refreshEvidenceList: () => evidenceStore.getState().refreshEvidenceList()`；`saveRunStepAsEvidence` 成功保存后（`src/stores/runsStore.ts:629`）会重新拉取 `GET /api/v1/evidence`，单测 `platformStores.rg1g.test.ts` 断言该请求在保存之后发出 |
 | 组件门禁 | `src/components/modules/RunsModule.tsx:1078` 步骤标签由 `isRealDataMode ? step.kind : step.category` 改为 `runsApiBacked ? step.kind : step.category`，避免 demo 数据来自 API 后读取不存在的 `category` |
@@ -787,3 +787,11 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 | RH-1c（`d38682e`，合并 `05e5b22`） | BE-510b-5 完成：`demoStore` 收敛为纯种子构造，不保存模块级可变状态、不提供变更方法（`server/services/demoStore.ts:11-24`）；5a 死字段清理为 `16dcd4b`。bootstrap 两模式统一从 DB/服务层读取（`server/app.ts:271-290`），不再返回 demo store。 |
 | `timeout_class` 动态选档 | **待决：需产品定义**。`runService.ts:37` 固定 `coding`，Task/Goal/Dispatch 与 migrations 均无承载字段；5 个子问题见第九节第 4 项与 OQ-03，侦察结论 `_logs/rh-1b-report.log:18-42`。 |
 | 验证 | RH-1m：node:sqlite 全量 tests 966 / pass 958 / fail 0 / cancelled 0 / skipped 8、`EXIT=0`；build `EXIT=0`；e2e 22 passed / 1 skipped、`EXIT=0`；默认驱动、lint、procguard 复用 `rh-1-merge-*` 日志。 |
+
+---
+
+## 二十三、2026-12-15 RI 批遗留记录
+
+- `server/services/runService.ts` 对所有适配器（包括 cli 认证模式）都写入 `NEXUS_GATEWAY_URL`；当前不影响 cli 启动（适配器不再消费网关注入），但与「cli 模式完全无网关变量」的表述不一致，待后续收口。
+- `runService.recordGatewayUsage` 没有生产触发器：真实 Magpie 用量何时拉取（运行结束 / 定时窗口）需在 402b-2 端点确认后接线。
+- `server/test/helpers.ts` 的 `keepAliveTimeout` / `headersTimeout` 调整（RI-1a 为解决测试服连接池复用导致 ECONNRESET）属于白名单外的偏差，已在 `ri-1a-report.log` 与 `ri-1-fix-report.log` 记录，评估是否收编为正式测试基础设施。
