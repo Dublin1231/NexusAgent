@@ -31,6 +31,7 @@ import {
   resolveGoalSubmitStrategy,
 } from '../utils/workbenchHelpers';
 import { generateCustomerReplyDraft, isCustomerReplyPrompt } from '../utils/customerDraftHelpers';
+import { chatStreamStore } from './chatStreamStore';
 import { createStore, type Store } from './createStore';
 
 /** real 模式尚未打开任何项目时的占位（不是演示数据，不会写入后端） */
@@ -339,9 +340,16 @@ export function createGoalsStore(
     appendGoalMessage: async (convId, content, runId) => {
       const deps = getDeps();
       if (!apiBacked) return null;
+      const baselineLastMessageId =
+        baseStore.getState().conversations.find((c) => c.id === convId)?.messages.at(-1)?.id ?? null;
       try {
         const result = await conversationsApi.sendMessage(convId, content, runId);
         if (result.delivery === 'chat_run') {
+          chatStreamStore.getState().beginChatRun({
+            goalId: convId,
+            runId: result.runId,
+            baselineLastMessageId,
+          });
           await deps.refreshRealSnapshot();
           return result;
         }

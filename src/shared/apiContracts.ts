@@ -727,3 +727,19 @@ export interface BootstrapSnapshot {
   notifications: NotificationItem[];
   currentUser?: UserProfile;
 }
+
+export interface ChatTextDeltaEventData {
+  runId: string;
+  goalId: string;
+  sequence: number;
+  channel: string;
+  text: string;
+  itemId?: string;
+}
+
+export interface ChatTextFinishedEventData {
+  runId: string;
+  goalId: string;
+  outcome: 'succeeded' | 'failed' | 'cancelled' | 'timeout' | 'interrupted' | 'start_failed' | null;
+  hasFinalMessage: boolean;
+}

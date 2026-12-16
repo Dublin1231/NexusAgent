@@ -1,6 +1,7 @@
 import express from 'express';
 import { ApiStatusCode, failResponse } from '../../src/shared/apiContracts';
 import { EventHub, RevisionGapError, type StreamEvent } from '../events/eventHub';
+import { subscribeRunTextStream } from '../orchestrator/runEventSink';
 
 /**
  * SSE 骨架（契约 8.3 + OQ-07）：
@@ -83,5 +84,26 @@ export function createStreamRouter(hub: EventHub, opts: { heartbeatMs?: number }
 
   r.get('/api/v1/stream', open(() => true));
   r.get('/api/v1/conversations/:id/stream', (req, res) => open((e) => e.goalId === req.params.id)(req, res));
+  r.get('/api/v1/runs/:id/text-stream', (req, res) => {
+    res.status(200).set({
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders();
+
+    const unsubscribe = subscribeRunTextStream((message) => {
+      if (message.data.runId !== req.params.id) return;
+      res.write(`event: ${message.event}\ndata: ${JSON.stringify(message.data)}\n\n`);
+    });
+    res.write(`retry: 3000\nevent: ready\ndata: ${JSON.stringify({ replayed: 0 })}\n\n`);
+
+    const hb = setInterval(() => res.write(`event: heartbeat\ndata: {"at":"${new Date().toISOString()}"}\n\n`), heartbeatMs);
+    req.on('close', () => {
+      clearInterval(hb);
+      unsubscribe();
+    });
+  });
   return r;
 }

@@ -1,4 +1,8 @@
-import { ApiStatusCode } from '../shared/apiContracts';
+import {
+  ApiStatusCode,
+  type ChatTextDeltaEventData,
+  type ChatTextFinishedEventData,
+} from '../shared/apiContracts';
 import { readLocalToken } from './api/http';
 
 export const STREAM_EVENT_TYPES = [
@@ -21,6 +25,8 @@ export const STREAM_EVENT_TYPES = [
   'run.failed',
   'run.cancelled',
   'run.timeout',
+  'chat.text.delta',
+  'chat.text.finished',
 ] as const;
 
 export const DEFAULT_SSE_BACKOFF_MS = [1000, 2000, 5000, 10000, 30000] as const;
@@ -38,6 +44,7 @@ export type SnapshotRefreshReason = 'revision_gap' | 'reconnect';
 export interface SseListener {
   onEvent?: (msg: SseEventMessage) => void;
   onSnapshotRefresh?: (reason: SnapshotRefreshReason) => void;
+  onReconnect?: () => void;
 }
 
 export interface SseClientOptions {
@@ -143,6 +150,7 @@ export function createSseClient(options: SseClientOptions = {}): SseClient {
   let abortController: AbortController | null = null;
   let activeConnectionId = 0;
   let running = false;
+  let hasConnectedOnce = false;
 
   const clearRetryTimer = () => {
     if (retryTimer !== null) {
@@ -270,6 +278,10 @@ export function createSseClient(options: SseClientOptions = {}): SseClient {
       }
 
       reconnectAttempt = 0;
+      if (hasConnectedOnce) {
+        for (const listener of listeners) listener.onReconnect?.();
+      }
+      hasConnectedOnce = true;
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -366,5 +378,28 @@ export function subscribeRealEvents(
         onChange();
       }
     },
+  });
+}
+
+export interface ChatTextStreamListener {
+  onDelta: (data: ChatTextDeltaEventData) => void;
+  onFinished: (data: ChatTextFinishedEventData) => void;
+  onReconnect?: () => void;
+  onSnapshotRefresh?: () => void;
+}
+
+export function subscribeRunChatText(runId: string, listener: ChatTextStreamListener): () => void {
+  if (typeof fetch === 'undefined') return () => {};
+  const client = createSseClient({ url: `/api/v1/runs/${encodeURIComponent(runId)}/text-stream` });
+  return client.subscribe({
+    onEvent: (message) => {
+      if (message.event === 'chat.text.delta') {
+        listener.onDelta(message.data as ChatTextDeltaEventData);
+      } else if (message.event === 'chat.text.finished') {
+        listener.onFinished(message.data as ChatTextFinishedEventData);
+      }
+    },
+    onReconnect: listener.onReconnect,
+    onSnapshotRefresh: listener.onSnapshotRefresh,
   });
 }
