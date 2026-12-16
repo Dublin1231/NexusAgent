@@ -82,6 +82,8 @@
 4. 不可变性：是否确认“修改来源值不影响已启动运行”（快照写入 runs.timeout_class 后即冻结）。
 5. 设置页 runTimeoutsMs 覆盖当前未接到 tracker（settingsService.ts:10/19 定义，runService 未传 timeoutsMs）；是否本批一并接线，还是另立单。
 
+**补充**：已决（2026-12-15）——`chat` 档由 CHAT-1 使用，对话会话空闲超时按 5 分钟回收子进程，下次发消息走原生 resume。
+
 ---
 
 ## OQ-04 预算规则细节
@@ -220,6 +222,17 @@
 **影响**：Agent 兼容性、供应链安全、回滚能力。
 
 **已决策（2026-11-24）：** 随应用固定 Magpie v0.1.4651，记录“应用版本 ↔ Magpie 版本 ↔ 已验证 Agent 版本”矩阵，不自动更新。（本阶段不做内置。）
+
+**402b-2 已决（2026-12-15）**：版本固定 v0.1.4651，用官方 release 的 `magpie-cli-windows-amd64.exe`。
+
+- exe 不进 git，计划在 `.gitignore` 加 `resources/magpie/*/*.exe`。
+- 由用户本机下载，用 `Get-FileHash` 核对，期望值 `d100a3a5bec1ab5d5978da66193f84d04ee1396f1f2f598df7d2903129445b28`；并用 `docs/MAGPIE_EMBED_SPIKE.md` §16.2 的固定公钥对官方 `SHA256SUMS` 做 ed25519 验签，验签记录写进文档。执行方不下载、不登记哈希。
+- 仓库内的 `SHA256SUMS` 只保留 Windows exe 那一行，从官方清单原样摘出。原因：`server/gateway/magpieVerify.ts:215-223` 要求清单里每个文件都存在，否则报 `FILE_MISSING`；严格校验不改。
+- `resources/magpie/0.1.4651/README.md` 要用 `git mv` 挪到 `resources/magpie/README.md`，并改写其中「用官方 SHA256SUMS 原始字节覆盖」「删除本 README」两句。
+- 加了 `.gitignore` 规则后，干净 checkout 下 `GET /gateway` 会从 `MANIFEST_EMPTY` 变成 `FILE_MISSING`；实现时要先 grep 测试和 e2e 里有没有写死 `MANIFEST_EMPTY`。
+- 允许实跑生产 ACL（`icacls`），范围只限 NexusAgent 测试数据目录，不得涉及 `%USERPROFILE%` 及其祖先目录；不得碰承载对话通道的那个 Magpie，实测一律用新的数据目录和 `:0` 动态端口。
+- 分两段：**402b-2a 零消耗**（`MAGPIE_ADMIN_KEY`、`:0`、`gateway.json`、`/api/hello`、启停 10 次无残留、ACL 实际生效、NOTICE 第三方许可清单）；**402b-2b** 经网关真实调用模型，预算未批，不安排。「启动时是否自动拉起网关」仍待定，2a 实测后再报给用户。
+- 402b-2a 降级为「MVP-0 闭环后再做」：只有 CHAT 调研证明闭环必须走网关时才提前。
 
 ---
 

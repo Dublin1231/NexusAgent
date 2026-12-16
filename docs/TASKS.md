@@ -150,7 +150,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 | ID | 任务 | 产出 / 文件 | 验收 | 依赖 |
 |---|---|---|---|---|
 | BE-401 | Magpie 资源固定：`resources/magpie/0.1.4651/` + SHA256SUMS，启动前校验 | `server/gateway/magpieVerify.ts` | 篡改后拒绝启动<br>401a 已完成（2026-12-09，合入 main `fdbce1c`；源分支 `feat/be-401-magpie-verify`，提交 `94644ed`）：资源固定 + SHA256 校验（篡改/缺失/缺登记/多余文件均判定失败）<br>- 判断点：对「多余文件」采用严格拒绝策略<br>401b ✅ 已交付（RH-1a `2854576`，合并 `83f1e7a`）：real 段启动 `GatewayManager` 前校验资源，校验失败不拉起进程，`GET /gateway` 返回 `reasonCode`，`POST /gateway/start` 返回 422 / `42201`；当前用替身网关验证，真实 Magpie 二进制资源见 402b-2 | — |
-| BE-402 | GatewayManager：空闲端口、启动、`/api/hello` 健康检查、崩溃重启、数据目录 ACL 收紧、随后端退出 | `server/gateway/magpieManager.ts` | 启停 10 次无残留<br>402a 已合入（2026-12-10，M1-1 `408c1a3`；源分支 `feat/be-402`，提交 `06e5971`）：GatewayManager 生命周期与数据目录 ACL，使用 fake ProcessManager 验证<br>402b-1 ✅ 已交付（RH-1a `2854576`，合并 `83f1e7a`）：生产接线、`:0` 动态端口、读取并校验 `gateway.json`、每次拉起生成 Admin Key 且只在内存、运行期 Admin 端点注册与就绪后待同步重试；替身网关覆盖启停 10 次无残留、崩溃重启、资源校验失败与 demo 不注册<br>402b-2 待用户拍板：真实 Magpie 二进制来源、`SHA256SUMS`/SHA256 登记、生产 ACL 真实执行、真实 Magpie 实测（包括是否认 `MAGPIE_ADMIN_KEY`、`:0`、`gateway.json`）；当前 `SHA256SUMS` 为空，`GET /gateway` 为 `MANIFEST_EMPTY`，不得把替身网关结果当成真实 Magpie 已验证 | 305 |
+| BE-402 | GatewayManager：空闲端口、启动、`/api/hello` 健康检查、崩溃重启、数据目录 ACL 收紧、随后端退出 | `server/gateway/magpieManager.ts` | 启停 10 次无残留<br>402a 已合入（2026-12-10，M1-1 `408c1a3`；源分支 `feat/be-402`，提交 `06e5971`）：GatewayManager 生命周期与数据目录 ACL，使用 fake ProcessManager 验证<br>402b-1 ✅ 已交付（RH-1a `2854576`，合并 `83f1e7a`）：生产接线、`:0` 动态端口、读取并校验 `gateway.json`、每次拉起生成 Admin Key 且只在内存、运行期 Admin 端点注册与就绪后待同步重试；替身网关覆盖启停 10 次无残留、崩溃重启、资源校验失败与 demo 不注册<br>**402b-2 已决（2026-12-15）**：版本固定 v0.1.4651，用官方 release 的 `magpie-cli-windows-amd64.exe`；exe 不进 git，计划在 `.gitignore` 加 `resources/magpie/*/*.exe`。由用户本机下载、用 `Get-FileHash` 核对期望值 `d100a3a5bec1ab5d5978da66193f84d04ee1396f1f2f598df7d2903129445b28`，并用 `docs/MAGPIE_EMBED_SPIKE.md` §16.2 的固定公钥对官方 `SHA256SUMS` 做 ed25519 验签，验签记录写进文档；执行方不下载、不登记哈希。仓库内 `SHA256SUMS` 只保留 Windows exe 那一行、从官方清单原样摘出（`server/gateway/magpieVerify.ts:215-223` 要求清单里每个文件都存在，否则报 `FILE_MISSING`，严格校验不改）。`resources/magpie/0.1.4651/README.md` 用 `git mv` 挪到 `resources/magpie/README.md`，并改写其中「用官方 SHA256SUMS 原始字节覆盖」「删除本 README」两句。加 `.gitignore` 规则后，干净 checkout 下 `GET /gateway` 会从 `MANIFEST_EMPTY` 变成 `FILE_MISSING`；实现时先 grep 测试与 e2e 里写死的 `MANIFEST_EMPTY`（现有命中：`server/test/be404-gatewayRoutes.test.ts:291,314,395,414`、`server/test/rh1a-gatewayWiring.test.ts:403,411,417`、`server/test/magpieVerify.test.ts:116`）。允许实跑生产 ACL（`icacls`），范围只限 NexusAgent 测试数据目录，不得涉及 `%USERPROFILE%` 及其祖先目录；不得碰承载对话通道的那个 Magpie，实测一律用新的数据目录和 `:0` 动态端口。分两段：**402b-2a 零消耗**（`MAGPIE_ADMIN_KEY`、`:0`、`gateway.json`、`/api/hello`、启停 10 次无残留、ACL 实际生效、NOTICE 第三方许可清单）；**402b-2b** 经网关真实调用模型，预算未批，不安排。「启动时是否自动拉起网关」仍待定，2a 实测后再报给用户。402b-2a 降级为「MVP-0 闭环后再做」：只有 CHAT 调研证明闭环必须走网关时才提前。当前 `SHA256SUMS` 仍为空、`GET /gateway` 为 `MANIFEST_EMPTY`，不得把替身网关结果当成真实 Magpie 已验证 | 305 |
 | BE-403 | 厂商同步：`model_vendors`/`provider_secrets` 通过 Admin API 写入 Magpie；Admin Key 只在后端 | 改 `catalogService.ts`、`secretStore.ts` | AC-23：接口、日志、界面都不出现完整 Key<br>403a ✅ 已合入（2026-12-11，M1-2 `eb99710`）：厂商新建/修改/删除在事务提交后同步 Magpie，密钥随 `provider_secrets` 更新；网关失败记录待同步并在恢复后重试，接口/日志/SSE/待同步快照不出现完整 Key 或 Admin Key<br>403b ✅ 已交付（RH-1a `2854576`，合并 `83f1e7a`）：real 启动注册动态网关地址与内存 Admin Key，网关就绪后重试待同步项；替身网关验证运行期端点注册、待同步重试与 Key 脱敏。真实 Magpie 是否按该 Admin 契约工作待 402b-2 实测 | 402 |
 | BE-404 | `GET /gateway`、`POST /gateway/start|stop`、`POST /model-providers/:id/test` | `gatewayRoutes.ts` | 契约测试<br>404a ✅ 已合入（2026-12-11，M1-2 `eb99710`）：`GET /gateway`、`POST /gateway/start|stop`、`POST /model-providers/:id/test` 路由与契约测试完成；fake `GatewayManager` 覆盖启停，模型连通测试覆盖协议、鉴权、超时与错误脱敏<br>404b ✅ 已交付（RH-1a `2854576`，合并 `83f1e7a`）：real 段注册真实 `GatewayManager`；`GET /gateway` 返回 `unavailable:<code>` 与 `reasonCode`（当前 `MANIFEST_EMPTY`），启停失败返回 422 / `42201`；替身网关覆盖真实路由接线，demo 不挂载网关路由 | 402 |
 | BE-405 | envInjector：按执行者 × 厂商生成子进程 env 与托管配置（Codex 托管 `CODEX_HOME` 固定 `%LOCALAPPDATA%` + 显式 `[windows] sandbox = "unelevated"` + **`[sandbox_workspace_write] exclude_tmpdir_env_var = true`** + `env_key` 假 key + 清 `OPENAI_*`；**严禁对 `%USERPROFILE%` 及其祖先配置 `deny` 路径**；Claude `settingSources: []` + `ANTHROPIC_BASE_URL` + 假 key + 清 `ANTHROPIC_AUTH_TOKEN`；均设 `NO_PROXY`；**网关模式下两边均无需本地登录态**；启动前零消耗校验 `/v1/models`；**R-14：注入真实 key 时须为服务端有额度上限、可撤销的子 key**）；接入 RunSupervisor | `server/gateway/envInjector.ts` | AC-24：Codex CLI 与 Claude 经网关免本地登录态完成任务，用量记在该厂商下；单测校验托管 `CODEX_HOME` 不落入 `%TEMP%`、显式含 `exclude_tmpdir_env_var = true` 且**不得出现 `%USERPROFILE%` 或其祖先的 `deny` 路径**；**网关真实 key 须为有额度上限的子 key，文档注明不可本地保护**<br>405a ✅ 已完成（2026-12-11，M1-3 `b20845d`；源分支 `feat/be-405a`，提交 `5830028`）：envInjector 纯数据生成；Codex/Claude 适配器支持显式注入，覆盖托管 `CODEX_HOME`、`config.toml`、`OPENAI_*`/`ANTHROPIC_AUTH_TOKEN` 清理、`NO_PROXY`、缺少 `LOCALAPPDATA` fail closed；P4 `kill ESRCH` 本次只做串行复跑，根因未修，归下一次进程类测试专项<br>405b-a ✅ 已交付（2026-12-15 RI 批，功能提交 `f266d7e`、合并提交 `7118cad`）：real 生产链路经 `createLiveEnvInjector` 实时读取运行中 `GatewayManager` 的 `actualPort` 注入 Codex/Claude，网关重启换端口后新运行拿新值、已启动运行不受影响；派发前置校验在网关非 running 时 fail-closed（42210 / `gateway_down`）；demo 行为不变；注入 key 不进运行快照/事件/SSE/接口/日志<br>405b-b ✅ 已交付（2026-12-15 RI 批返工，功能提交 `8c358c2`、合并提交 `9538755`）：cli 认证模式下 Codex/Claude 适配器不再调用 `envInjector.forRun`，网关未运行不影响本地登录态运行；网关模式的 fail-closed 保持不变<br>405b-c 未交付：真实 Magpie 子 key（有额度上限、可撤销）与按 `NEXUS_RUN_ID` 关联用量，契约未定义，待 402b-2 实测；当前真实资源为 `MANIFEST_EMPTY` | 402、324 |
@@ -273,6 +273,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 - ~~`POST /api/v1/runs` 直接调用 `runs.start`，绕过 `Dispatcher.precheckGoal`，缺少目标级派发前置校验。~~ 已由 RB-1C（`be4b166`）解决。
 - Claude final adjustment 双计、SSE costRmb 为空；已由 RB-1D（`39149ec`）和 RB-2a（`994b4e8`）解决。
 - Claude Agent SDK（专有许可）是否允许进入根依赖仍沿用「需要你决定的事」第 5 条；BE-315 的排期取决于该决定。
+  - **已决（2026-12-15）**：MVP 不引入 `@anthropic-ai/claude-agent-sdk`，继续用原生 `claude.exe` stream-json，复用用户本机安装的版本、不打包；BE-315 的 SDK 路径冻结，MVP 之后再评估（记录见 `docs/ARCHITECTURE.md` §5.4、R-11）。
 
 **RB 批次**
 
@@ -344,8 +345,21 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 | APP-603 | 原生通知（审批、待干预、运行失败、预算 80%/100%，可关闭，S-09） | 点通知能定位到原线程 |
 | APP-604 | 打包：electron-builder NSIS、`better-sqlite3` 重编或回退 `node:sqlite`、Magpie 资源、Rust `nexus-procguard.exe`；**卸载流程挂载 BE-310b 清理托管目录/worktree 残留能力 SID ACE** | 干净机器能安装并干净卸载。**备注（W1 遗留）**：打包 `acl-cleanup-uninstall.ps1` 和 `win32Acl.ps1`；`%TEMP%` 历史残留由用户确认后删除 |
 | APP-605 | ACL 收紧（数据目录、secret.key、magpie）、DPAPI 评估 | 其他用户读不到 |
-| APP-606 | 签名与自更新策略（按 Q-07） | 决策记录 |
-| APP-607 | AC-29：干净 Windows 机器上 Codex 和 Claude 各走一遍旅程 B | MVP 完成 |
+| APP-606 | 签名与自更新策略（按 Q-07） | 决策记录。**已决（2026-12-15）**：MVP 只给用户自己和熟人用，不买代码签名证书、不做自更新，安装包附 SHA256 供核对；对外分发前重新决策（见 PRD Q-07） |
+| APP-607 | AC-29：干净 Windows 机器上 Codex 和 Claude 各走一遍旅程 B | MVP 完成。**已决（2026-12-15）新增验收**：未签名的安装包、`nexus-procguard.exe`、Electron 主程序在 Defender 默认设置下不被拦截；被拦截就重开 Q-07 |
+
+---
+
+## CHAT 主线（MVP-0｜2026-12-15 已决）
+
+> 产品核心：NexusAgent 要做成「和用户现在用的转发器一样、Orca 式的多角色 Agent」。MVP-0 由五项组成——L1 real 模式打开 Git 项目、在对话框输入一句话就拉起绑定 worktree 的 Agent 会话（Codex 优先）、文字流式进现有 agent 气泡（UI 不变）；L2 同一对话继续发消息进入同一会话的下一个 turn、上下文连续；L3 turn 内可读文件、改文件、跑命令，高危命令弹审批卡、批准后继续，用量计入预算；L4 多角色——审核方会话（只读）写提示词、执行方会话执行并交报告、审核方抽查后判定通过 / 不通过 / 需要用户决定，通过前自动进入下一轮，遇人工闸门停下；L5 变更列表能看到执行方改动，合并由用户在合并确认框里点头。
+>
+> 交付顺序：**单角色（L1+L2+L3+L5）= MVP-0a** 先单独跑通并验收（用户消息原样作为 turn 发出，体验等同直接用 Codex CLI）；**多角色（L4）= MVP-0b** 随后再做。认证先走 cli 登录态（用户本机已登录的 Codex / Claude），不等 Magpie。入口复用对话框里现有的模式切换控件，默认单角色。
+
+| ID | 任务 | 验收 / 已决要点 |
+|---|---|---|
+| CHAT-1 | 单角色对话（MVP-0a） | **已决（2026-12-15），待调研拆单**：<br>- 一个对话对应一个 Agent 会话，绑定当前目标的 worktree；复用 goal/run 模型，作为长时间存活的 run，每个 turn 写成 `run_steps`，审批、用量、存证沿用现有链路。<br>- 每条消息就是一个 turn，流式文字进现有 agent 气泡；工具调用、命令、审批在同一个对话流里按顺序出现。<br>- UI 不变：新增状态提示用现有系统消息样式。<br>- 权限沿用输入框的「完全访问 / 按需确认」，设置在 turn 上；高危命令照常走审批卡。<br>- 空闲超时用 `server/process/timeouts.ts:11-15` 的 chat 档回收进程，下次发消息走原生 resume（508b）；应用关闭后不保留进程。<br>- 起始页「建目标 → 拆分 → 派发」保留并存。<br>- 每个 turn 计入预算，到 100% 不再发新 turn。<br>- 模型选择器要如实化：`src/stores/settingsStore.ts:206` 写死了 `'gpt-5.3-codex'`；`applySettingsSnapshot`（`src/stores/settingsStore.ts:644-652`）在当前来源还在列表里时不更新模型。没有可用模型时如实显示。<br>- 单角色体验等同直接用 Codex CLI：不改写用户消息，不额外拆分。 |
+| CHAT-2 | 多角色自动循环（MVP-0b） | **已决（2026-12-15），待调研拆单**：<br>- 审核方 + 执行方两个角色顺序循环。<br>- 人工闸门：快进 main 与 push、任何删除操作、高危审批、预算到 80% / 100%、审核方判定「需要用户决定」的事项。<br>- 熔断：每个目标最多 10 轮；连续 2 轮审核不通过就停（借鉴 `docs/ORCA_REFERENCE.md` §3 的 circuit breaker）。<br>- 每个角色单独选执行者；审核方会话只读，走已放开的只读任务能力门禁。<br>- 依赖 CHAT-1a / 1b；UI 不变。<br>- 多执行方并行仍放 V1.1。 |
 
 ---
 
@@ -369,10 +383,12 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 
 1. **P2 实验由你在本机执行**（W1 开始）：我提供脚本，你跑完把输出发回来。
 2. ~~PRD Q-01～Q-09~~ **已决（2026-11-25）**：全部按推荐选项，已写进 PRD 第 11 章；S-01～S-15 已全部采纳（PRD 第 10 章）。
+   - **Q-07 已决（2026-12-15）**：MVP 只给用户自己和熟人用，不买代码签名证书、不做自更新，安装包附 SHA256 供核对；对外分发前重新决策（记录见 `docs/PRD.md` Q-07、本文件 APP-606 / APP-607）。
 3. ~~新增四项~~ **已决（2026-11-25）**：Q-A 订阅不计入预算；Q-B 新增“审批记录”；Q-C 快照固定开启（Q-F 取代“可关闭”）；Q-D 按权限模式决定（按需确认要审批，完全访问自动放行）。
    **Q-E 已决**：完全访问下四类高危（合并、发布、删除、外网写入）仍须审批，只有依赖安装和关键写入自动放行。
 4. ~~procguard 是否自建~~ **已决（2026-11-25）**：**交付形态为 Rust `nexus-procguard.exe`**（PowerShell 版本仅作机制验证）；Agent 进程出生即在 Job 内（`CREATE_SUSPENDED` 或 `PROC_THREAD_ATTRIBUTE_JOB_LIST`），**禁止 `adopt`**；签名随安装包（Q-07）。
 5. **Claude Agent SDK 许可**：专有许可（All rights reserved）。工程推荐是只作控制层依赖、复用用户本机的 `claude.exe`、安装包不打包二进制（架构 §5.4、R-11）；集成条款请你看原文确认。
+   - **已决（2026-12-15）**：MVP 不引入 `@anthropic-ai/claude-agent-sdk`，继续用原生 `claude.exe` stream-json，复用用户本机安装的版本、不打包；BE-315 的 SDK 路径冻结，MVP 之后再评估。QA 固定一个已验证的 claude 版本范围，范围外如实报「未验证」（记录见 `docs/ARCHITECTURE.md` §5.4、R-11）。
 6. ~~Q-F 自动快照开关~~ **已决（2026-11-25）**：取消开关，快照固定开启；历史整洁靠 Q-06 squash。
 7. **P2b 补测与沙箱决策（2026-11-26 收尾更新）**：
    - 默认 `sandbox = "unelevated"`（零调用 `codex sandbox` 已证实外部写入被拒）；**`elevated` 不排期（`path deny` 超时中断会造成宿主 ACL 半途写入，且本机未发现针对 `CodexSandboxOffline` 的出站阻断规则，离线账户直连成功）**；产品不得对 `%USERPROFILE%` 及其祖先配置 `deny` 路径（BE-314/BE-405）；Codex 沙箱 setup/ACL 写入阶段不得被 Job 强杀（BE-310）。
