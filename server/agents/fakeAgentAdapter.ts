@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   AgentAdapterError,
   type AgentAdapter,
@@ -12,6 +14,7 @@ import {
   type SessionHooks,
   type StopReason,
 } from './types';
+import { assertPathInsideRoot } from '../worktree/naming';
 
 export interface FakeClock {
   now(): number;
@@ -150,14 +153,30 @@ function normalizeClock(clock?: (() => string) | FakeClock): FakeClock {
  */
 export type FakeScript = (task: AgentStartOptions['task']) => Omit<AgentEvent, 'at'>[];
 
-export type FakeScriptPreset = 'default' | 'approval' | 'usage' | 'long-silence' | 'nonzero-exit' | 'force-kill';
+export type FakeScriptPreset =
+  | 'default'
+  | 'approval'
+  | 'usage'
+  | 'long-silence'
+  | 'nonzero-exit'
+  | 'force-kill'
+  | 'chat-stream';
+
+export interface FakeWorktreeWrite {
+  path: string;
+  content: string;
+}
 
 export interface FakeAgentAdapterOptions {
   script?: FakeScriptPreset | FakeScript;
   stepDelayMs?: number;
+  /** chat-stream 预设发出的 item.text.delta 段数，默认 3 */
+  chatStreamChunks?: number;
   clock?: (() => string) | FakeClock;
   capabilities?: Partial<AgentCapabilities>;
   onSteer?: (text: string) => void;
+  /** 可选的 worktree 写入动作；目标必须是 session workdir 内的相对路径 */
+  worktreeWrite?: FakeWorktreeWrite;
   /** long-silence 脚本的无输出静默时长（ms），默认 240_000（4 分钟） */
   silentDelayMs?: number;
   /** nonzero-exit 脚本的退出码，默认 2 */
@@ -227,6 +246,7 @@ export class FakeAgentSession implements AgentSession {
   private readonly hooks: SessionHooks;
   private readonly task: AgentStartOptions['task'];
   private readonly opts: FakeAgentAdapterOptions;
+  private readonly turnNumber: number;
 
   private eventsConsumed = false;
   private streamDone = false;
@@ -243,7 +263,8 @@ export class FakeAgentSession implements AgentSession {
     createOpts: AgentStartOptions & { hooks: SessionHooks },
     adapterOpts: FakeAgentAdapterOptions,
     capabilities: AgentCapabilities,
-    sessionRef: string | null
+    sessionRef: string | null,
+    turnNumber: number
   ) {
     this.task = createOpts.task;
     this.hooks = createOpts.hooks;
@@ -252,6 +273,7 @@ export class FakeAgentSession implements AgentSession {
     this.clock = normalizeClock(adapterOpts.clock);
     this.pid = adapterOpts.pid === undefined ? null : adapterOpts.pid;
     this.sessionRef = sessionRef;
+    this.turnNumber = turnNumber;
   }
 
   get interruptCalls(): number {
@@ -337,6 +359,53 @@ export class FakeAgentSession implements AgentSession {
     return { sequence, type, at: this.clock.nowIso(), payload };
   }
 
+  private writeWorktreeFile(): string | null {
+    const spec = this.opts.worktreeWrite;
+    if (!spec) return null;
+    const relativePath = spec.path;
+    if (!relativePath || relativePath.includes('\0')) {
+      return 'worktreeWrite.path 非法或为空';
+    }
+    if (path.isAbsolute(relativePath) || path.win32.isAbsolute(relativePath)) {
+      return `worktreeWrite 拒绝绝对路径：${relativePath}`;
+    }
+    if (relativePath.split(/[\\/]+/).some((segment) => segment === '..')) {
+      return `worktreeWrite 拒绝 .. 路径穿越：${relativePath}`;
+    }
+
+    try {
+      const target = assertPathInsideRoot(path.resolve(this.task.workdir, relativePath), this.task.workdir);
+      const realWorktree = fs.realpathSync(this.task.workdir);
+      let cursor = path.resolve(this.task.workdir);
+      for (const segment of relativePath.split(/[\\/]+/).filter((part) => part && part !== '.')) {
+        cursor = path.join(cursor, segment);
+        let stat: fs.Stats;
+        try {
+          stat = fs.lstatSync(cursor);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') break;
+          throw err;
+        }
+        if (stat.isSymbolicLink()) {
+          const realCursor = fs.realpathSync(cursor);
+          const relativeToRoot = path.relative(realWorktree, realCursor);
+          if (
+            relativeToRoot === '..' ||
+            relativeToRoot.startsWith(`..${path.sep}`) ||
+            path.isAbsolute(relativeToRoot)
+          ) {
+            throw new Error(`worktree 路径越出根目录：${cursor}`);
+          }
+        }
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, spec.content, 'utf8');
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }
+
   private awaitPermission(req: PermissionRequest): Promise<PermissionDecision> {
     const manualPromise = new Promise<PermissionDecision>((resolve, reject) => {
       this.pendingPermissions.set(req.callId, { resolve, reject });
@@ -371,6 +440,19 @@ export class FakeAgentSession implements AgentSession {
     }
     this.eventsConsumed = true;
     try {
+      const worktreeError = this.writeWorktreeFile();
+      if (worktreeError) {
+        yield this.makeEvent(1, 'item.completed', {
+          itemId: 'item-worktree-write',
+          kind: 'file_change',
+          title: '写入 worktree 文件',
+          status: 'failed',
+          detail: { error: worktreeError },
+        });
+        yield this.makeEvent(2, 'turn.status', { status: 'failed', exitCode: 1, message: worktreeError });
+        return;
+      }
+
       const script = this.opts.script ?? 'default';
       if (typeof script === 'function') {
         for (const ev of script(this.task)) {
@@ -383,6 +465,46 @@ export class FakeAgentSession implements AgentSession {
       }
 
       switch (script) {
+        case 'chat-stream': {
+          const configuredChunks = this.opts.chatStreamChunks ?? 3;
+          const chunkCount = Number.isFinite(configuredChunks) ? Math.max(0, Math.trunc(configuredChunks)) : 3;
+          const items: Omit<AgentEvent, 'at'>[] = [
+            { sequence: 1, type: 'turn.status', payload: { status: 'started' } },
+          ];
+          for (let chunk = 1; chunk <= chunkCount; chunk += 1) {
+            items.push({
+              sequence: items.length + 1,
+              type: 'item.text.delta',
+              payload: {
+                channel: 'assistant',
+                text: `turn ${this.turnNumber} · chunk ${chunk}/${chunkCount}`,
+              },
+            });
+          }
+          items.push({
+            sequence: items.length + 1,
+            type: 'item.completed',
+            payload: {
+              itemId: 'item-chat-stream',
+              kind: 'message',
+              title: `turn ${this.turnNumber} 完成`,
+              summary: `turn ${this.turnNumber} 完成`,
+              status: 'completed',
+            },
+          });
+          items.push({
+            sequence: items.length + 1,
+            type: 'turn.status',
+            payload: { status: 'completed', exitCode: 0 },
+          });
+          for (const ev of items) {
+            if (this.shouldAbortStream()) return;
+            if (!(await this.maybeStepDelay())) return;
+            if (this.shouldAbortStream()) return;
+            yield { ...ev, at: this.clock.nowIso() };
+          }
+          return;
+        }
         case 'default': {
           for (const ev of DEFAULT_FAKE_SCRIPT(this.task)) {
             if (this.shouldAbortStream()) return;
@@ -600,6 +722,7 @@ export class FakeAgentAdapter implements AgentAdapter {
   readonly capabilities: AgentCapabilities;
 
   private sessionSeq = 0;
+  private readonly turnCounts = new Map<string, number>();
 
   constructor(private readonly opts: FakeAgentAdapterOptions = {}) {
     this.capabilities = { ...DEFAULT_FAKE_CAPABILITIES, ...opts.capabilities };
@@ -626,6 +749,9 @@ export class FakeAgentAdapter implements AgentAdapter {
       this.opts.sessionRef !== undefined
         ? this.opts.sessionRef
         : opts.resumeSessionRef ?? `fake-session-${this.sessionSeq}`;
-    return new FakeAgentSession(opts, this.opts, this.capabilities, sessionRef);
+    const turnNumber =
+      sessionRef === null ? 1 : (this.turnCounts.get(sessionRef) ?? 0) + 1;
+    if (sessionRef !== null) this.turnCounts.set(sessionRef, turnNumber);
+    return new FakeAgentSession(opts, this.opts, this.capabilities, sessionRef, turnNumber);
   }
 }
