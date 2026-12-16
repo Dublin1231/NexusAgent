@@ -21,6 +21,7 @@ import {
   verifyThreadStartSandbox,
 } from '../agents/codex/codexAdapter';
 import { RunEventValidator } from '../agents/runEventValidator';
+import { createLiveEnvInjector } from '../gateway/envInjector';
 import {
   AgentAdapterError,
   type AgentEvent,
@@ -1686,5 +1687,143 @@ test('RA-1A Codex cli 子进程环境：清除 OPENAI_* / MAGPIE_API_KEY，保�
     assert.equal(env.MAGPIE_API_KEY, undefined);
     assert.equal(env.NO_PROXY, '127.0.0.1,localhost');
     assert.equal(env.no_proxy, '127.0.0.1,localhost');
+  });
+});
+
+test('RI-1 fix：Codex cli 模式不依赖网关注入器（网关未运行仍可启动会话）', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-cli-ri1');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    const ctrl = createFakeProcessController({});
+    const adapter = new CodexCliAdapter({
+      authMode: 'cli',
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-cli-ri1'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      envInjector: createLiveEnvInjector(() => null),
+      detectFn: async () => ({ installed: true, loginState: 'detected' }),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: createWin32ProcguardSpawnFn(ctrl) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    const session = await adapter.createSession({
+      task: {
+        taskId: 't-cli-ri1',
+        goalId: 'g1',
+        prompt: 'read',
+        workdir,
+        model: 'm-cli',
+        permission: '只读',
+      },
+      env: {},
+      hooks: noopHooks,
+    });
+
+    assert.ok(ctrl.spawnEnv.CODEX_HOME, 'cli 模式应使用本地 CODEX_HOME 启动');
+    ctrl.closeClean(0);
+    await session.stop('user', 50).catch(() => undefined);
+  });
+});
+
+test('RI-1 fix：Codex 网关模式在注入器返回 null 时仍 fail-closed', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-gw-ri1');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    const adapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-gw-ri1'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      skipModelCheck: true,
+      envInjector: createLiveEnvInjector(() => null),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: (() => {
+        throw new Error('网关未运行时不得拉起子进程');
+      }) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: {
+            taskId: 't-gw-ri1',
+            goalId: 'g1',
+            prompt: 'read',
+            workdir,
+            model: 'gateway/model-a',
+            permission: '只读',
+          },
+          env: {},
+          hooks: noopHooks,
+        }),
+      /网关未运行/
+    );
+  });
+});
+
+test('RI-1 fix：Codex 网关模式注入器有值时沿用注入 env/config', async () => {
+  await withTempWorkspace(async (root) => {
+    const baseEnv = makeTestSandboxEnv(root);
+    const workdir = path.join(root, 'wt-gw-value-ri1');
+    fs.mkdirSync(workdir, { recursive: true });
+    const dummyGuard = path.join(root, 'nexus-procguard.exe');
+    fs.writeFileSync(dummyGuard, 'MZ');
+
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    const adapter = new CodexCliAdapter({
+      baseEnv,
+      platform: 'win32',
+      procguardPath: dummyGuard,
+      runtimeDir: path.join(root, 'jobs-gw-value-ri1'),
+      rawCapabilities: makeAllVerifiedCapabilities(),
+      skipModelCheck: true,
+      envInjector: createLiveEnvInjector(() => ({
+        gatewayBaseUrl: 'http://127.0.0.1:3999',
+        apiKey: 'magpie',
+      })),
+      resolveExecutableFn: () => path.join(root, 'codex.exe'),
+      spawnFn: ((
+        _command: string,
+        _args: readonly string[],
+        options: { env?: NodeJS.ProcessEnv }
+      ) => {
+        capturedEnv = options.env;
+        throw new Error('stop-after-env-build');
+      }) as unknown as typeof import('node:child_process').spawn,
+    });
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: {
+            taskId: 't-gw-value-ri1',
+            goalId: 'g1',
+            prompt: 'read',
+            workdir,
+            model: 'gateway/model-a',
+            permission: '只读',
+          },
+          env: {},
+          hooks: noopHooks,
+        }),
+      /stop-after-env-build/
+    );
+
+    assert.equal(capturedEnv?.MAGPIE_API_KEY, 'magpie');
+    const codexHome = capturedEnv?.CODEX_HOME;
+    assert.ok(codexHome, '注入应提供 CODEX_HOME');
+    const toml = fs.readFileSync(path.join(codexHome as string, 'config.toml'), 'utf8');
+    assert.match(toml, /base_url = "http:\/\/127\.0\.0\.1:3999\/v1"/);
   });
 });

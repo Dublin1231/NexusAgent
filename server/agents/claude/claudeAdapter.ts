@@ -1522,22 +1522,24 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       );
     }
 
-    // S2：settingSources: [] 隔离 + 假 key 注入 + 清除 ANTHROPIC_AUTH_TOKEN
-    const injection = this.envInjector?.forRun({
-      adapterId: 'claude-code',
-      baseEnv: process.env,
-      callerEnv: opts.env ?? {},
-      model: opts.task.model,
-      taskId: opts.task.taskId,
-      platform: this.platform,
-    });
+    const cliMode = this.authMode === 'cli';
+    // S2：cli 模式使用本地登录态，不读取网关；网关模式的注入失败必须 fail closed
+    const injection = cliMode
+      ? undefined
+      : this.envInjector?.forRun({
+          adapterId: 'claude-code',
+          baseEnv: process.env,
+          callerEnv: opts.env ?? {},
+          model: opts.task.model,
+          taskId: opts.task.taskId,
+          platform: this.platform,
+        });
     if (injection && injection.kind !== 'claude-code') {
       throw new AgentAdapterError(
         'AGENT_START_FAILED',
         `Claude envInjector 返回了不匹配的注入类型：${injection.kind}`
       );
     }
-    const cliMode = this.authMode === 'cli';
     const explicitEnv: Record<string, string> =
       injection?.kind === 'claude-code'
         ? { ...injection.env }

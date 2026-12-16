@@ -1844,14 +1844,17 @@ export class CodexCliAdapter implements AgentAdapter {
     const modelProvider = this.opts.modelProvider ?? DEFAULT_MODEL_PROVIDER;
     const gatewayEnvKey = this.opts.gatewayEnvKey ?? DEFAULT_GATEWAY_ENV_KEY;
     const gatewayApiKey = this.opts.gatewayApiKey ?? DEFAULT_GATEWAY_API_KEY;
-    const injection = this.opts.envInjector?.forRun({
-      adapterId: 'codex-cli',
-      baseEnv,
-      callerEnv: opts.env,
-      model: model || undefined,
-      taskId: opts.task.taskId,
-      platform,
-    });
+    // cli 模式使用本地登录态，不读取网关；网关模式的注入失败必须 fail closed
+    const injection = cliMode
+      ? undefined
+      : this.opts.envInjector?.forRun({
+          adapterId: 'codex-cli',
+          baseEnv,
+          callerEnv: opts.env,
+          model: model || undefined,
+          taskId: opts.task.taskId,
+          platform,
+        });
     if (injection) {
       if (injection.kind !== 'codex-cli') {
         throw new AgentAdapterError(

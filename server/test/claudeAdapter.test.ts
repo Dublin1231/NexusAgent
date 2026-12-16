@@ -18,6 +18,7 @@ import {
 import { RunEventValidator } from '../agents/runEventValidator';
 import { AdapterRegistry } from '../agents/registry';
 import { AgentAdapterError, type AgentEvent, type PermissionRequest } from '../agents/types';
+import { createLiveEnvInjector } from '../gateway/envInjector';
 import { isPidAlive, type ProcessSnapshot } from '../process/windowsProcess';
 import { removeTempDirWithRetry } from './helpers';
 
@@ -1073,4 +1074,145 @@ test('RA-1A clearClaudeGatewayEnv：大小写不敏感地清除网关变量', ()
   };
   clearClaudeGatewayEnv(env);
   assert.deepEqual(env, { KEEP_ME: 'yes' });
+});
+
+test('RI-1 fix：Claude cli 模式不依赖网关注入器（网关未运行仍进入子进程拉起）', async () => {
+  await withTempDir(async (dir) => {
+    const guard = path.join(dir, 'nexus-procguard.exe');
+    fs.writeFileSync(guard, 'MZ');
+
+    let spawnAttempted = false;
+    const adapter = new ClaudeCodeAdapter({
+      authMode: 'cli',
+      dataDir: path.join(dir, 'data'),
+      procguardPath: guard,
+      executablePath: process.execPath,
+      envInjector: createLiveEnvInjector(() => null),
+      detectFn: async () => ({ installed: true, loginState: 'detected' }),
+      fetchFn: (async () => {
+        throw new Error('cli 模式不应调用 /v1/models');
+      }) as unknown as typeof fetch,
+      spawnFn: ((..._args: unknown[]) => {
+        spawnAttempted = true;
+        throw new Error('spawn blocked by test');
+      }) as any,
+    });
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: {
+            taskId: 't-claude-cli-ri1',
+            goalId: 'g-1',
+            prompt: 'read',
+            workdir: dir,
+            model: 'claude-sonnet-4-5',
+            permission: '只读',
+          },
+          env: {},
+          hooks: { onPermissionRequest: async () => ({ behavior: 'allow' }) },
+        }),
+      (err: unknown) => {
+        const message = String((err as Error | undefined)?.message ?? err);
+        assert.doesNotMatch(message, /网关未运行/, 'cli 模式不得因网关未运行失败');
+        return true;
+      }
+    );
+    assert.equal(spawnAttempted, true, 'cli 模式应走到子进程拉起');
+  });
+});
+
+test('RI-1 fix：Claude 网关模式在注入器返回 null 时仍 fail-closed', async () => {
+  await withTempDir(async (dir) => {
+    const adapter = new ClaudeCodeAdapter({
+      dataDir: path.join(dir, 'data'),
+      executablePath: process.execPath,
+      envInjector: createLiveEnvInjector(() => null),
+    });
+
+    await assert.rejects(
+      () =>
+        adapter.createSession({
+          task: {
+            taskId: 't-claude-gw-ri1',
+            goalId: 'g-1',
+            prompt: 'read',
+            workdir: dir,
+            model: 'gateway/claude-a',
+            permission: '只读',
+          },
+          env: {},
+          hooks: { onPermissionRequest: async () => ({ behavior: 'allow' }) },
+        }),
+      /网关未运行/
+    );
+  });
+});
+
+test('RI-1 fix：Claude 网关模式注入器有值时沿用注入 env', async () => {
+  await withTempDir(async (dir) => {
+    let capturedEnv: Record<string, string | undefined> | undefined;
+    const adapter = new ClaudeCodeAdapter({
+      dataDir: path.join(dir, 'data'),
+      executablePath: process.execPath,
+      envInjector: createLiveEnvInjector(() => ({
+        gatewayBaseUrl: 'http://127.0.0.1:3999',
+        apiKey: 'magpie',
+      })),
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ data: [{ id: 'gateway/claude-a' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })) as typeof fetch,
+      sdkQueryFn: (({ options }: Parameters<ClaudeSdkQueryFn>[0]) => {
+        capturedEnv = options.env as Record<string, string | undefined>;
+        return {
+          async interrupt() {
+            return {};
+          },
+          async *[Symbol.asyncIterator]() {
+            yield {
+              type: 'system',
+              subtype: 'init',
+              session_id: 'ri1-fix-sdk',
+              model: 'gateway/claude-a',
+            };
+            yield {
+              type: 'result',
+              subtype: 'success',
+              is_error: false,
+              session_id: 'ri1-fix-sdk',
+              modelUsage: {
+                'gateway/claude-a': {
+                  inputTokens: 1,
+                  outputTokens: 1,
+                  cacheReadInputTokens: 0,
+                  cacheCreationInputTokens: 0,
+                },
+              },
+            };
+          },
+        };
+      }) as ClaudeSdkQueryFn,
+    });
+
+    const session = await adapter.createSession({
+      task: {
+        taskId: 't-claude-gw-ri1-value',
+        goalId: 'g-1',
+        prompt: 'hi',
+        workdir: dir,
+        model: 'gateway/claude-a',
+        permission: '只读',
+      },
+      env: {},
+      hooks: { onPermissionRequest: async () => ({ behavior: 'allow' }) },
+    });
+    for await (const _event of session.events()) {
+      // drain
+    }
+
+    assert.equal(capturedEnv?.ANTHROPIC_BASE_URL, 'http://127.0.0.1:3999');
+    assert.equal(capturedEnv?.ANTHROPIC_API_KEY, 'magpie');
+  });
 });
