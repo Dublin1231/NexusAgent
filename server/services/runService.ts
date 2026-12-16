@@ -241,6 +241,8 @@ export function createRunService(deps: {
   assertRunResumeAllowed?: (runId: string) => RunResumeGateResult;
   /** 运行成功且有变更时自动申请合并；未注入时保持原有运行收尾行为 */
   requestMerge?: (taskId: string, actor: Actor) => Promise<unknown>;
+  /** 单角色对话 run 结束时回写会话消息；未注入时不影响普通运行 */
+  onRunFinished?: (input: { runId: string; finalText: string | null }) => void;
 }) {
   const { db, slots, budget, evidence, worktrees, usage } = deps;
   let changeService = deps.changes ?? null;
@@ -768,9 +770,78 @@ export function createRunService(deps: {
     );
   }
 
-  async function execute(runId: string, resume?: { cwd: string; sessionRef: string }) {
+  async function finalizeRun(
+    runId: string,
+    lease: { release(): void } | undefined,
+    finalText: string | null
+  ): Promise<void> {
+    const finalRow = getRow(runId);
+    const chatSession = db
+      .prepare('SELECT goal_id FROM chat_sessions WHERE latest_run_id = ?')
+      .get<{ goal_id: string }>(runId);
+    if (
+      chatSession &&
+      deps.onRunFinished &&
+      (finalRow.status === '已完成' || finalRow.status === '已终止')
+    ) {
+      try {
+        deps.onRunFinished({ runId, finalText });
+      } catch (err) {
+        diagnostic(runId, 'chat.finish_failed', {
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    let snapshot: SnapshotResult | null = null;
+    if (finalRow.outcome === 'succeeded' && finalRow.worktree_id) {
+      try {
+        snapshot = await getChanges().snapshot(runId);
+      } catch (err) {
+        const detail =
+          err instanceof DomainError
+            ? { ...(err.extra ?? {}), message: err.message }
+            : { message: err instanceof Error ? err.message : String(err) };
+        diagnostic(runId, 'change.snapshot_failed', detail);
+      }
+    }
+    if (!chatSession && snapshot && snapshot.totalFiles > 0 && deps.requestMerge) {
+      const project = db
+        .prepare(
+          `SELECT p.is_git
+           FROM tasks t
+           JOIN goals g ON g.id = t.goal_id
+           JOIN projects p ON p.id = g.project_id
+           WHERE t.id = ?`
+        )
+        .get<{ is_git: number }>(finalRow.task_id);
+      if (Number(project?.is_git) === 1) {
+        try {
+          await deps.requestMerge(finalRow.task_id, AUTO_MERGE_ACTOR);
+        } catch (err) {
+          const detail =
+            err instanceof DomainError
+              ? { code: err.code, ...(err.extra ?? {}), message: err.message }
+              : { message: err instanceof Error ? err.message : String(err) };
+          diagnostic(runId, 'merge.auto_request_failed', { taskId: finalRow.task_id, ...detail });
+        }
+      }
+    }
+    activeSessions.delete(runId);
+    budgetStoppedRuns.delete(runId);
+    invalidatePendingApprovals(runId, '运行已结束，挂起审批自动作废');
+    sink.dispose(runId);
+    lease?.release();
+  }
+
+  async function execute(runId: string, resume?: { cwd: string; sessionRef: string }, rawPrompt?: string) {
     const mode = resume ? 'resume' : 'start';
     const r = getRow(runId);
+    const isChat =
+      rawPrompt !== undefined ||
+      Boolean(db.prepare('SELECT 1 FROM chat_sessions WHERE latest_run_id = ?').get(runId));
+    let assistantDeltas = '';
+    let completedAssistant: string | null = null;
     let lease;
     try {
       const timeoutMs =
@@ -778,14 +849,19 @@ export function createRunService(deps: {
       lease = await slots.acquire(runId, { priority: Number(r.priority), timeoutMs });
     } catch (err) {
       if (err instanceof SlotCancelledError) {
-        return finish(runId, 'cancelled', mode === 'resume' ? '续接排队时被取消' : '排队时被取消', null);
+        finish(runId, 'cancelled', mode === 'resume' ? '续接排队时被取消' : '排队时被取消', null);
+        await finalizeRun(runId, undefined, null);
+        return;
       }
       if (err instanceof SlotTimeoutError) {
         if (mode === 'resume') {
           restoreInterrupted(runId, `续接排队超时：${err.message}`);
+          await finalizeRun(runId, undefined, null);
           return;
         }
-        return finish(runId, 'timeout', err.message, null);
+        finish(runId, 'timeout', err.message, null);
+        await finalizeRun(runId, undefined, null);
+        return;
       }
       throw err;
     }
@@ -862,24 +938,30 @@ export function createRunService(deps: {
         r.will_execute_command === null || r.will_execute_command === undefined
           ? undefined
           : Number(r.will_execute_command) === 1;
-      const promptResult = buildPrompt(
-        {
-          worktree: {
-            path: workdir || null,
-            branch: worktreeBranch,
-            baseRef: worktreeBaseRef,
+      let promptText: string;
+      if (rawPrompt !== undefined) {
+        promptText = rawPrompt;
+      } else {
+        const promptResult = buildPrompt(
+          {
+            worktree: {
+              path: workdir || null,
+              branch: worktreeBranch,
+              baseRef: worktreeBaseRef,
+            },
+            task: { title: task.title, spec: task.description, number: task.number, id: task.id },
+            revisionFeedbacks: null,
+            predecessorSummaries: null,
           },
-          task: { title: task.title, spec: task.description, number: task.number, id: task.id },
-          revisionFeedbacks: null,
-          predecessorSummaries: null,
-        },
-        { provider: adapter.id }
-      );
-      if (promptResult.truncated) {
-        diagnostic(runId, 'prompt.truncated', {
-          sections: promptResult.truncatedSections,
-          charCount: promptResult.charCount,
-        });
+          { provider: adapter.id }
+        );
+        if (promptResult.truncated) {
+          diagnostic(runId, 'prompt.truncated', {
+            sections: promptResult.truncatedSections,
+            charCount: promptResult.charCount,
+          });
+        }
+        promptText = promptResult.prompt;
       }
       const resolvedExecutor = resolveExecutor(
         db,
@@ -909,7 +991,7 @@ export function createRunService(deps: {
         task: {
           taskId: task.id,
           goalId: task.goal_id ?? '',
-          prompt: promptResult.prompt,
+          prompt: promptText,
           workdir,
           model: task.goal_model ?? undefined,
           permission,
@@ -1163,6 +1245,34 @@ export function createRunService(deps: {
             finish(runId, 'failed', '事件序列不合法（详见运行诊断）', null);
             break;
           }
+          if (isChat && ev.type === 'item.text.delta') {
+            const payload = ev.payload as { channel?: string; text?: unknown };
+            const channel = typeof payload.channel === 'string' ? payload.channel : '';
+            if (
+              channel.length > 0 &&
+              !channel.toLowerCase().includes('reasoning') &&
+              typeof payload.text === 'string'
+            ) {
+              assistantDeltas += payload.text;
+            }
+          } else if (isChat && ev.type === 'item.completed') {
+            const payload = ev.payload as {
+              kind?: string;
+              summary?: unknown;
+              status?: string;
+              detail?: { rawType?: string };
+            };
+            if (
+              payload.kind === 'message' &&
+              payload.status !== 'failed' &&
+              typeof payload.summary === 'string' &&
+              payload.summary.length > 0 &&
+              payload.detail?.rawType !== 'reasoning' &&
+              payload.detail?.rawType !== 'userMessage'
+            ) {
+              completedAssistant = payload.summary;
+            }
+          }
           if (ev.type === 'turn.status') {
             const status = ev.payload.status;
             if (status === 'started' || status === 'running') tracker.turnStarted();
@@ -1190,46 +1300,8 @@ export function createRunService(deps: {
         finish(runId, 'failed', `适配器异常：${(err as Error).message}`, null);
       }
     } finally {
-      const finalRow = getRow(runId);
-      let snapshot: SnapshotResult | null = null;
-      if (finalRow.outcome === 'succeeded' && finalRow.worktree_id) {
-        try {
-          snapshot = await getChanges().snapshot(runId);
-        } catch (err) {
-          const detail =
-            err instanceof DomainError
-              ? { ...(err.extra ?? {}), message: err.message }
-              : { message: err instanceof Error ? err.message : String(err) };
-          diagnostic(runId, 'change.snapshot_failed', detail);
-        }
-      }
-      if (snapshot && snapshot.totalFiles > 0 && deps.requestMerge) {
-        const project = db
-          .prepare(
-            `SELECT p.is_git
-             FROM tasks t
-             JOIN goals g ON g.id = t.goal_id
-             JOIN projects p ON p.id = g.project_id
-             WHERE t.id = ?`
-          )
-          .get<{ is_git: number }>(finalRow.task_id);
-        if (Number(project?.is_git) === 1) {
-          try {
-            await deps.requestMerge(finalRow.task_id, AUTO_MERGE_ACTOR);
-          } catch (err) {
-            const detail =
-              err instanceof DomainError
-                ? { code: err.code, ...(err.extra ?? {}), message: err.message }
-                : { message: err instanceof Error ? err.message : String(err) };
-            diagnostic(runId, 'merge.auto_request_failed', { taskId: finalRow.task_id, ...detail });
-          }
-        }
-      }
-      activeSessions.delete(runId);
-      budgetStoppedRuns.delete(runId);
-      invalidatePendingApprovals(runId, '运行已结束，挂起审批自动作废');
-      sink.dispose(runId);
-      lease.release();
+      const finalText = completedAssistant ?? (assistantDeltas.length > 0 ? assistantDeltas : null);
+      await finalizeRun(runId, lease, finalText);
     }
   }
 
@@ -1298,7 +1370,14 @@ export function createRunService(deps: {
 
     /** 创建运行并排队（不等待执行结束）；预算拦截点 = 运行指令 */
     start(
-      input: { taskId: string; commit: string; priority?: number; willExecuteCommand?: boolean },
+      input: {
+        taskId: string;
+        commit: string;
+        priority?: number;
+        willExecuteCommand?: boolean;
+        promptMode?: 'raw';
+        rawPrompt?: string;
+      },
       actor: Actor
     ): RunDto {
       const adapterFactory = deps.adapterFactory;
@@ -1342,7 +1421,10 @@ export function createRunService(deps: {
         });
         if (task.goal_id) projectGoal(db, task.goal_id);
       });
-      const p = execute(id).catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message })).finally(() => running.delete(id));
+      const rawPrompt = input.promptMode === 'raw' ? input.rawPrompt : undefined;
+      const p = execute(id, undefined, rawPrompt)
+        .catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message }))
+        .finally(() => running.delete(id));
       running.set(id, p);
       return toDto(getRowForView(id), deps.slots.queuePosition(id));
     },

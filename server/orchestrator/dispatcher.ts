@@ -729,6 +729,178 @@ export function createDispatcher(deps: DispatcherDeps) {
     return result;
   }
 
+  /**
+   * 单角色对话首 turn 的派发预检：不要求任务已存在（首 turn 由对话流程绑定唯一任务），
+   * 但沿用与 dispatcher 相同的项目 Git、执行者、登录态、网关/模型与能力门禁判断。
+   */
+  async function precheckChatGoal(
+    goalId: string,
+    options: { text: string; willExecuteCommand?: boolean; skipBudgetCheck?: boolean } = { text: '' }
+  ): Promise<DispatchPrecheckResult> {
+    const goal = goalRow(goalId);
+    const summary = emptySummary();
+    const issues: DispatchPrecheckIssue[] = [];
+
+    const project =
+      goal.project_id && goal.directory_path !== null
+        ? {
+            id: goal.project_id,
+            name: goal.project_name ?? goal.project_id,
+            directoryPath: goal.directory_path,
+            isGit: Number(goal.is_git) === 1,
+            branch: goal.branch ?? '',
+            commit: goal.commit_ref ?? '',
+          }
+        : null;
+    summary.project = project;
+
+    if (!project) {
+      issues.push({
+        reason: 'not_git',
+        message: `目标绑定的项目不存在或已归档：${goal.project_id}`,
+      });
+    } else if (!project.isGit) {
+      issues.push({
+        reason: 'not_git',
+        message: `项目「${project.name}」不是 Git 仓库，Dispatcher 拒绝派发`,
+        details: { projectId: project.id, directoryPath: project.directoryPath },
+      });
+    }
+
+    const existingTask = deps.db
+      .prepare('SELECT id, owner_id FROM tasks WHERE goal_id = ? ORDER BY created_at, rowid LIMIT 1')
+      .get<{ id: string; owner_id: string }>(goalId);
+    const resolved = resolveExecutor(deps.db, goal, { owner_id: existingTask?.owner_id ?? goal.provider_id });
+    if (resolved.issue) issues.push(resolved.issue);
+    const adapterId = resolveAdapterId();
+    const permission = resolved.executor?.permission ?? '只读';
+    const text = [goal.title, goal.prompt, options.text].filter(Boolean).join('\n');
+    const willExecuteCommand = inferWillExecuteCommand(permission, text, options.willExecuteCommand);
+
+    summary.executor = {
+      adapterId,
+      providerId: resolved.providerId,
+      permission,
+      willExecuteCommand,
+      loginState: null,
+    };
+
+    if (!adapterId) {
+      issues.push({
+        reason: 'agent_unavailable',
+        message: '当前没有可用的 Agent 适配器（NEXUS_ADAPTER=none 或 auto 尚未选择）',
+      });
+    } else if (!deps.registry.has(adapterId)) {
+      issues.push({
+        reason: 'executor_disabled',
+        message: `适配器 ${adapterId} 未启用`,
+        details: { adapterId },
+      });
+    } else if (adapterId !== 'fake') {
+      const detected = await detect(adapterId);
+      summary.executor.loginState = detected.loginState;
+      if (!detected.installed) {
+        issues.push({
+          reason: 'executor_disabled',
+          message: `执行者 ${adapterId} 未安装或不可用${detected.detail ? `：${detected.detail}` : ''}`,
+          details: { adapterId },
+        });
+      } else {
+        const gatewayMode = gatewayUrlFor(adapterId) !== null;
+        if (!gatewayMode && detected.loginState !== 'detected') {
+          issues.push({
+            reason: 'not_logged_in',
+            message: `执行者 ${adapterId} 未登录（当前登录态：${detected.loginState}）`,
+            details: { adapterId, loginState: detected.loginState },
+          });
+        }
+      }
+    }
+
+    if (!options.skipBudgetCheck) {
+      const budget = deps.budget.status();
+      summary.budget = budget;
+      try {
+        deps.budget.assertNotPaused('派发目标');
+      } catch (err) {
+        if (err instanceof DomainError && err.code === ApiStatusCode.BUDGET_PAUSED) {
+          issues.push({
+            reason: 'budget_exceeded',
+            message: err.message,
+            details: { budget },
+          });
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const model = goal.model?.trim() || null;
+    summary.model = model;
+    const gatewayUrl = gatewayUrlFor(adapterId);
+    if (adapterId && adapterId !== 'fake' && isGatewayMode(adapterId)) {
+      if (!gatewayUrl) {
+        if (deps.gatewayRuntime) {
+          issues.push({
+            reason: 'gateway_down',
+            message: '网关未运行，拒绝派发（fail closed）；请先启动网关',
+            details: { adapterId },
+          });
+        }
+      } else if (!model) {
+        issues.push({
+          reason: 'model_unavailable',
+          message: '目标未指定模型，无法做启动前零消耗校验',
+          details: { adapterId },
+        });
+      } else {
+        try {
+          await verifyModelInGateway({
+            gatewayBaseUrl: gatewayUrl,
+            model,
+            fetchFn: deps.fetchFn,
+            timeoutMs: deps.gatewayTimeoutMs ?? DEFAULT_GATEWAY_TIMEOUT_MS,
+          });
+        } catch (err) {
+          const adapterError = err instanceof AgentAdapterError ? err : null;
+          issues.push({
+            reason: adapterError?.code === 'GATEWAY_UNREACHABLE' ? 'gateway_down' : 'model_unavailable',
+            message: (err as Error).message,
+            details: { adapterId, gatewayUrl, model, code: adapterError?.code ?? null },
+          });
+        }
+      }
+    }
+
+    if (issues.length > 0) {
+      throwPrecheckFailure(issues, summary);
+    }
+
+    const gate = deps.registry.checkCapabilityGate({ adapterId: adapterId!, permission, willExecuteCommand });
+    if (!gate.allowed) {
+      throw new DomainError(
+        ApiStatusCode.CAPABILITY_GATE_FAILED,
+        gate.reason ?? `能力门禁未通过（${CAPABILITY_GATE_ERROR_CODE}）`,
+        undefined,
+        {
+          data: {
+            reasons: [
+              {
+                reason: 'capability_gate',
+                message: gate.reason,
+                adapterId: gate.adapterId,
+                missingCapabilities: gate.missingCapabilities,
+              },
+            ],
+            summary,
+          },
+        }
+      );
+    }
+
+    return { goalId: goal.id, taskId: existingTask?.id ?? '', summary, issues };
+  }
+
   function onRunTerminal(event: Pick<StreamEvent, 'aggregateId' | 'eventType'>): void {
     for (const state of states.values()) {
       if (state.status !== 'dispatching' || state.activeRunId !== event.aggregateId) continue;
@@ -796,6 +968,7 @@ export function createDispatcher(deps: DispatcherDeps) {
     precheckTaskById,
     startPrechecked,
     precheckGoal,
+    precheckChatGoal,
     cancelQueued,
     promoteQueued,
     queuePositionOf,

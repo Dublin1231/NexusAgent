@@ -341,12 +341,20 @@ export function createGoalsStore(
       if (!apiBacked) return null;
       try {
         const result = await conversationsApi.sendMessage(convId, content, runId);
+        if (result.delivery === 'chat_run') {
+          await deps.refreshRealSnapshot();
+          return result;
+        }
         if (result.notice) deps.addToast('消息已追加', result.notice);
         await deps.refreshRealSnapshot();
         return result;
       } catch (err) {
         const apiError = err as RealApiError;
-        deps.addToast('消息追加未成功', `${apiError.message}${apiError.code ? `（${apiError.code}）` : ''}`, 'danger');
+        deps.addToast(
+          '消息追加未成功',
+          `${apiError.message}${apiError.code ? `（原因码：${apiError.code}）` : ''}`,
+          'danger'
+        );
         return null;
       }
     },

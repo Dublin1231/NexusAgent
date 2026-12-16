@@ -444,7 +444,7 @@ export const API_CONTRACT_SPECIFICATIONS: EndpointContractSpec[] = [
     moduleName: '对话模块 (ChatModule)',
     method: 'POST',
     path: '/api/v1/conversations/:id/messages',
-    summary: '向指定会话发送用户指令并触发单角色或多智能体协同 SSE 流式推理',
+    summary: '向指定会话发送用户指令；单角色首 turn 返回 chat_run 并拉起运行，运行中可 steer，否则 next_turn 落库',
     slaTargetMs: 120,
     cacheStrategy: 'EventStore 内存序列 + Last-Event-ID 断点续传 (Revision 强一致)',
     validationRules: [
@@ -472,15 +472,9 @@ export const API_CONTRACT_SPECIFICATIONS: EndpointContractSpec[] = [
         timestamp: 1760087300000,
         revision: 1026,
         data: {
-          userMessageId: 'msg-1760087300000',
-          replyMessage: {
-            id: 'msg-reply-1760087300001',
-            senderType: 'agent',
-            agentId: 'agent-arch',
-            agentName: '系统架构师',
-            timestamp: '10-10 14:30',
-            content: '已收到指令并完成分支基线校验...',
-          },
+          delivery: 'chat_run',
+          runId: 'run-1',
+          taskId: 'task-1',
         },
       },
       null,

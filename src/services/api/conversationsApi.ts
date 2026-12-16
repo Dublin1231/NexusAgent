@@ -6,11 +6,17 @@ export interface ConversationMessagePage {
   hasMore: boolean;
 }
 
-export interface SendUserMessageResult {
-  delivery: 'steer' | 'next_turn';
-  runId: string | null;
-  notice: string | null;
-}
+export type SendUserMessageResult =
+  | {
+      delivery: 'steer' | 'next_turn';
+      runId: string | null;
+      notice: string | null;
+    }
+  | {
+      delivery: 'chat_run';
+      runId: string;
+      taskId: string;
+    };
 
 export interface DispatchGoalInput {
   willExecuteCommand?: boolean;

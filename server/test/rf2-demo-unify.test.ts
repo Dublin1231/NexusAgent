@@ -63,7 +63,7 @@ async function openRealGoal(srv: TestServer): Promise<string> {
       json: {
         projectId: opened.body.data.id,
         prompt: 'RF-2 消息结构对照',
-        divisionMode: 'single',
+        divisionMode: 'collab',
         providerId: 'codex',
         model: 'gpt-5.3-codex',
       },
