@@ -16,7 +16,7 @@
 ## 0. 结论速览
 
 1. **形态不变**：本机单用户控制层，Express 只监听 127.0.0.1，SQLite 单文件，React 前端已定稿。后端要补的是真实执行面（Agent 适配器、worktree、进程管理、用量计量、Magpie 网关），以及前端还在用 mock 的那些接口。
-2. **走结构化执行，不走终端**：Orca 调研的结论是，终端 PTY 拿不到实时用量，也拦不住审批（`ORCA_REFERENCE.md` §0）。所以 Codex 首选 `codex app-server`（stdio JSON-RPC），回退到 `codex exec --json`；Claude Code 首选 `@anthropic-ai/claude-agent-sdk`（带 `canUseTool` 回调），回退到 `claude -p --output-format stream-json`。**协议字段都要等 P2 核实**。适配器内部用协议解码器隔离，换协议不会影响上层。
+2. **走结构化执行，不走终端**：Orca 调研的结论是，终端 PTY 拿不到实时用量，也拦不住审批（`ORCA_REFERENCE.md` §0）。所以 Codex 首选 `codex app-server`（stdio JSON-RPC），回退到 `codex exec --json`；Claude Code 首选 `@anthropic-ai/claude-agent-sdk`（带 `canUseTool` 回调），回退到 `claude -p --output-format stream-json`（**已决（2026-12-15）：MVP 不引入 SDK，直接走原生 `claude.exe` stream-json，见 §5.4、R-11**）。**协议字段都要等 P2 核实**。适配器内部用协议解码器隔离，换协议不会影响上层。
 3. **合并由平台执行，不交给 Agent**：策略引擎会拦截 Agent 发起的 `git merge/push/reset --hard`、删除和外网写入，转成审批或直接拒绝。审批通过后由 `MergeService` 执行合并。这一点和 Orca 不同（Orca 走 PR，或者让 Agent 自己合），审批和存证闭环靠的就是它。
 4. **编排核心是单进程调度器**：`Dispatcher`（槽位 + 队列 + 预算闸门）→ `RunSupervisor`（每个运行一个，负责进程、超时、心跳和事件归一化）→ 领域服务（状态机 + 追加事件）→ `EventHub`（SSE）。全程事件驱动，不轮询。
 5. **可恢复**：启动时先做 Reconcile：残留的“运行中”标为“已终止 · 应用关闭时中断”，清理孤儿进程，恢复中断的 worktree 删除，重建队列。
@@ -410,9 +410,9 @@ export type PermissionDecision =
 | 网关 | **只注入 `ANTHROPIC_BASE_URL` 无效**：用户 `~/.claude/settings.json` 优先级更高（VR-207）。SDK 必须传 `settingSources: []`（屏蔽用户/项目全局设置与 hook）+ `ANTHROPIC_BASE_URL` + 假 `ANTHROPIC_API_KEY` + `NO_PROXY`/`no_proxy=127.0.0.1,localhost`（清除 `ANTHROPIC_AUTH_TOKEN`）。**网关模式下无需本地登录态（Q-G 已撤销）** | 隔离 `CLAUDE_CONFIG_DIR` + `--setting-sources ""` |
 | 登录检测 | `claude auth status`：解析 JSON 里的 `loggedIn`，退出码 0/1（VR-206），零消耗（仅订阅模式需要；网关模式免登录） | 同 |
 
-**许可（待产品负责人确认）**：SDK 是 Anthropic 专有许可（All rights reserved），自带 `claude.exe`。工程上的推荐是：SDK 只作控制层依赖，通过 `pathToClaudeCodeExecutable` 指向用户本机已安装的 `claude.exe`，安装包**不打包**这个二进制；本机没有装 `claude` 时，执行者显示“未安装”。集成条款是否允许，需要看原文确认。
+**许可**：已决（2026-12-15）——SDK 是 Anthropic 专有许可（All rights reserved），自带 `claude.exe`。工程上的推荐是：SDK 只作控制层依赖，通过 `pathToClaudeCodeExecutable` 指向用户本机已安装的 `claude.exe`，安装包**不打包**这个二进制；本机没有装 `claude` 时，执行者显示“未安装”。**MVP 不引入 `@anthropic-ai/claude-agent-sdk`，SDK 路径冻结到 MVP 之后；QA 固定一个已验证的 `claude` 版本范围，范围外如实报「未验证」。**
 
-**实现现状（2026-11-28）**：当前默认驱动为原生 `claude.exe` 双向 stream-json 协议（非 Agent SDK `query()`）；SDK 接入点已预留，待 `@anthropic-ai/claude-agent-sdk` 许可与打包方式确认后切换。
+**实现现状（2026-11-28）**：已决（2026-12-15）——当前默认驱动为原生 `claude.exe` 双向 stream-json 协议（非 Agent SDK `query()`），复用用户本机安装的版本、不打包；该路径即 MVP 的实现路径，SDK 接入点继续预留但不排期，MVP 之后再评估。
 
 ### 5.5 策略引擎 PolicyEngine：“高危必审”在这里落地
 
@@ -813,7 +813,7 @@ CI 顺序：tsc → test（两种驱动）→ build → e2e（fake）。真实 A
 | R-2 | SDK 自己拉起子进程，进程树可能有残留 | **已证实**（VR-205：Claude 漏杀 2 个）。Rust `nexus-procguard.exe`（出生即入 Job，禁止 `adopt`，§7.1）为必选；VR-212 Claude 已通过（`CREATE_SUSPENDED`，56ms），**VR-212 Codex 通过前暂停向 Codex 派发所有会执行命令的任务**（Claude 不受影响） |
 | R-9 | Codex 沙箱让 `.git` 只读，worktree 下 Agent 可能无法提交，甚至影响主仓库的 `.git` | 提交改由平台完成（§5.6）；VR-210 已验证 `elevated`（`~/.codex`）下成立；托管目录 + `unelevated` 仍标 `unverified` |
 | R-10 | 用户已有的全局 Agent 配置会覆盖子进程环境变量，网关注入失效 | Codex 托管 `CODEX_HOME` 固定 `%LOCALAPPDATA%` + 显式 `[windows] sandbox = "unelevated"` + `thread/start` 后校验 `sandbox.type`（fail closed）；Claude 用 `settingSources: []`。**网关模式下两边均无需本地登录态（Q-G 已撤销）** |
-| R-11 | Claude Agent SDK 为专有许可 | 不打包 `claude.exe`，复用本机安装（§5.4）；集成条款由产品负责人确认 |
+| R-11 | Claude Agent SDK 为专有许可 | **已决（2026-12-15）**：MVP 不引入 `@anthropic-ai/claude-agent-sdk`，继续用原生 `claude.exe` stream-json、复用本机安装、不打包；SDK 路径冻结，MVP 之后再评估（§5.4）。QA 固定一个已验证的 `claude` 版本范围，范围外如实报「未验证」 |
 | R-12 | **平台级沙箱读与网络边界缺失**：<br>1) Codex `unelevated` 仅**写边界成立（含防 junction 逃逸）**，读+网络边界不成立；`elevated` 借用 `~/.codex` 实测中，**本机未发现针对 `CodexSandboxOffline` 的出站阻断规则，离线账户直连成功**（`1.1.1.1:80`、`example.com`、`127.0.0.1` 均 `exit=0`），子路径 `deny` 阻断了 `.ssh`/`.npmrc` 但 `.codex`/`.claude` 仍可读且会修改宿主目录 NTFS ACL（且 `path deny` 超时中断会造成宿主 ACL 半途写入），独立托管目录返回 `updateRequired`。<br>2) **Claude Code 适配器在 Windows 无 OS 级沙箱，文件读与网络全开**（仅靠 `canUseTool` 审批拦截）。<br>3) **`~/.codex`、`~/.claude` 本机凭据与托管 home 内网关配置文件/假 key 对 `unelevated` 沙箱（及无 OS 沙箱的 Claude）均可读**。 | **已决（2026-11-26）**：默认采用 `unelevated`，**`elevated` 不排期**（原因：`path deny` 超时中断会造成宿主 ACL 半途写入，且伴随宿主 ACL 副作用与上述离线账户直连表现）；产品不得对 `%USERPROFILE%` 及其祖先配置 `deny` 路径（BE-314/BE-405）；对外与前端统一为**“防误写 + 高危审批 + 进程可回收”**，不承诺读/网络隔离 |
 | R-13 | 网络未在 OS 层拦截时，S-02「外网审批」只覆盖策略引擎可识别的外网命令（如 `curl` / `Invoke-WebRequest` / `gh pr create`），无法拦截脚本/运行时内部发起的直连网络请求 | **产品/UI 文案约束（PRD 不改，挂到 `FE-06`）**：前端所有提示、卡片与说明文案**不得表述为“隔离外网”或“沙箱已断网”**；另需在 `FE-08`/`FE-10` 清理 `AgentsModule` 等“彻底禁用外网/Docker沙箱”占位文案；FE-08/FE-10 的“彻底禁用外网 / Docker 沙箱”等占位文案已在 P2 收尾中修改（2026-11-26），剩余口径收敛留待 FE 走查 |
 | R-14 | **同用户进程网关 Key 不可本地保护**：真实网关 key（含环境变量或本地配置文件形式）对同用户进程（尤其 Windows 下无 OS 沙箱的 Claude Code）**不可在 OS 层防读取** | 缓解靠服务端控制：**网关提供给 Agent 的真实 key 必须为带有额度上限、可随时撤销的子 key**（`BE-405` 验收要求）；文档明确注明“不可本地防读，依赖服务端额度上限与撤销兜底” |
