@@ -36,6 +36,7 @@ import {
 } from './services/evidenceAutoRegistrar';
 import { createConversationCards, type ConversationCards } from './services/conversationCards';
 import { createConversationService } from './services/conversationService';
+import { createChatService, type ChatService } from './services/chatService';
 import { createNotificationService } from './services/notificationService';
 import { openDatabase, type SqliteDriverName } from './db/driver';
 import { runMigrations } from './db/migrate';
@@ -270,6 +271,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     ...(config.codexHome ? { codexHome: config.codexHome } : {}),
     ...(envInjector ? { envInjector } : {}),
   });
+  let chatService: ChatService | null = null;
   const runs = createRunService({
     db,
     slots,
@@ -277,6 +279,7 @@ export function createApp(ctx: AppContext): CreatedApp {
     evidence,
     usage,
     requestMerge: (taskId, actor) => merges.requestMerge(taskId, actor),
+    onRunFinished: (input) => chatService?.onRunFinished(input),
     // demo 为内存种子数据（没有真实仓库），不启用 worktree 隔离
     worktrees: config.dataMode === 'real' ? worktrees : null,
     adapterFactory,
@@ -296,6 +299,15 @@ export function createApp(ctx: AppContext): CreatedApp {
   const conversations = createConversationService(db, {
     steerRun: (runId, text) => runs.steer(runId, text),
     assertNotPaused: (action) => budget.assertNotPaused(action),
+    ...(config.dataMode === 'real'
+      ? {
+          canStartChat: (goalId: string) => chatService?.canStartChat(goalId) ?? false,
+          hasChatSession: (goalId: string) => chatService?.hasSession(goalId) ?? false,
+          sendFirstTurn: (goalId: string, rawContent: string, actor: Parameters<ChatService['sendFirstTurn']>[2]) =>
+            chatService!.sendFirstTurn(goalId, rawContent, actor),
+          appendMultiTurnUnavailable: (goalId: string) => chatService?.appendMultiTurnUnavailable(goalId),
+        }
+      : {}),
   });
   const conversationCards = createConversationCards({ db, hub });
   if (config.dataMode === 'real') {
@@ -357,6 +369,14 @@ export function createApp(ctx: AppContext): CreatedApp {
       : {}),
   });
   if (config.dataMode === 'real') {
+    chatService = createChatService({
+      db,
+      budget,
+      domain,
+      worktrees,
+      runs,
+      dispatcher,
+    });
     Object.assign(domainHooks, buildRealDomainHooks({ db, dispatcher, runs }));
   }
 

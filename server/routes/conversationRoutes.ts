@@ -163,7 +163,7 @@ export function createConversationRouter(service: ConversationService): express.
         }
         runId = b.runId.trim();
       }
-      return service.sendUserMessage(req.params.id, content.trim(), { runId });
+      return service.sendUserMessage(req.params.id, content.trim(), { runId, rawContent: content });
     })
   );
 

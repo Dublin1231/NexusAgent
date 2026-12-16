@@ -4,6 +4,7 @@ import { ApiStatusCode } from '../../src/shared/apiContracts';
 import { DomainError, invalidTransition, notFound, validationFailed, versionConflict } from '../errors';
 import { newId, nowIso } from '../ids';
 import type { GoalDto, Page } from './domainService';
+import { LOCAL_USER, type Actor } from './actor';
 
 type MessageSenderType = 'user' | 'agent' | 'system';
 
@@ -55,15 +56,24 @@ export interface AppendUserMessageResult {
 
 export interface SendUserMessageInput {
   runId?: string;
+  /** chat 首 turn 原样 prompt；非 chat 路径不使用 */
+  rawContent?: string;
 }
 
-export interface SendUserMessageResult extends Omit<AppendUserMessageResult, 'delivery'> {
-  /** steer：已实时写入当前运行；next_turn：落库，等本次运行结束后作为新一轮执行 */
-  delivery: 'steer' | 'next_turn';
-  runId: string | null;
-  /** next_turn 时给前端的提示；steer 或没有活跃运行时为 null */
-  notice: string | null;
-}
+export type SendUserMessageResult =
+  | (Omit<AppendUserMessageResult, 'delivery'> & {
+      /** steer：已实时写入当前运行；next_turn：落库，等本次运行结束后作为新一轮执行 */
+      delivery: 'steer' | 'next_turn';
+      runId: string | null;
+      /** next_turn 时给前端的提示；steer 或没有活跃运行时为 null */
+      notice: string | null;
+    })
+  | {
+      /** chat_run：单角色对话首 turn 已拉起运行 */
+      delivery: 'chat_run';
+      runId: string;
+      taskId: string;
+    };
 
 export interface GoalContextProject {
   id: string;
@@ -155,6 +165,18 @@ export interface ConversationServiceDeps {
   steerRun?: (runId: string, text: string) => Promise<unknown>;
   /** 预算拦截；与其它写接口保持一致，paused 时抛 40904 */
   assertNotPaused?: (action: string) => void;
+  /** real 单角色对话：是否符合首 turn chat 判据 */
+  canStartChat?: (goalId: string) => boolean;
+  /** real 单角色对话：是否已建立 chat_sessions 绑定 */
+  hasChatSession?: (goalId: string) => boolean;
+  /** real 单角色对话首 turn 受控流程 */
+  sendFirstTurn?: (
+    goalId: string,
+    rawContent: string,
+    actor: Actor
+  ) => Promise<{ delivery: 'chat_run'; runId: string; taskId: string }>;
+  /** real 单角色对话多 turn 未接入提示 */
+  appendMultiTurnUnavailable?: (goalId: string) => void;
 }
 
 export interface PatchGoalInput {
@@ -921,10 +943,22 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
           .get<{ id: string; status: string }>(goalId);
       }
 
-      const appended = appendUserMessageToGoal(goalId, content);
+      if (!input.runId && !target && deps.canStartChat?.(goalId) && deps.sendFirstTurn) {
+        return deps.sendFirstTurn(goalId, input.rawContent ?? content, LOCAL_USER);
+      }
+
       if (!target) {
+        if (deps.hasChatSession?.(goalId) && deps.appendMultiTurnUnavailable) {
+          return db.transaction(() => {
+            const appended = appendUserMessageToGoal(goalId, content);
+            deps.appendMultiTurnUnavailable!(goalId);
+            return { ...appended, delivery: 'next_turn' as const, runId: null, notice: null };
+          });
+        }
+        const appended = appendUserMessageToGoal(goalId, content);
         return { ...appended, delivery: 'next_turn', runId: null, notice: null };
       }
+      const appended = appendUserMessageToGoal(goalId, content);
       if (target.status !== '运行中') {
         return {
           ...appended,
