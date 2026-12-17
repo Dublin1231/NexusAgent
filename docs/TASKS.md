@@ -358,12 +358,12 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 
 | ID | 任务 | 验收 / 已决要点 |
 |---|---|---|
-| CHAT-1 | 单角色对话（MVP-0a） | **已决（2026-12-15），待调研拆单**：<br>- 一个对话对应一个 Agent 会话，绑定当前目标的 worktree；复用 goal/run 模型，作为长时间存活的 run，每个 turn 写成 `run_steps`，审批、用量、存证沿用现有链路。<br>- 每条消息就是一个 turn，流式文字进现有 agent 气泡；工具调用、命令、审批在同一个对话流里按顺序出现。<br>- UI 不变：新增状态提示用现有系统消息样式。<br>- 权限沿用输入框的「完全访问 / 按需确认」，设置在 turn 上；高危命令照常走审批卡。<br>- 空闲超时用 `server/process/timeouts.ts:11-15` 的 chat 档回收进程，下次发消息走原生 resume（508b）；应用关闭后不保留进程。<br>- 起始页「建目标 → 拆分 → 派发」保留并存。<br>- 每个 turn 计入预算，到 100% 不再发新 turn。<br>- 模型选择器要如实化：`src/stores/settingsStore.ts:206` 写死了 `'gpt-5.3-codex'`；`applySettingsSnapshot`（`src/stores/settingsStore.ts:644-652`）在当前来源还在列表里时不更新模型。没有可用模型时如实显示。<br>- 单角色体验等同直接用 Codex CLI：不改写用户消息，不额外拆分。 |
+| CHAT-1 | 单角色对话（MVP-0a） | **状态（2026-12-17）：fake e2e 验收完成，待用户亲手真实运行**（已拆单，由 RJ-1～RM-1 推进）。<br>- **已决（2026-12-15）**：一个对话对应一个 Agent 会话，绑定当前目标的 worktree；复用 goal/run 模型，作为长时间存活的 run，每个 turn 写成 `run_steps`，审批、用量、存证沿用现有链路。<br>- 每条消息就是一个 turn，流式文字进现有 agent 气泡；工具调用、命令、审批在同一个对话流里按顺序出现。<br>- UI 不变：新增状态提示用现有系统消息样式。<br>- 权限沿用输入框的「完全访问 / 按需确认」，设置在 turn 上；高危命令照常走审批卡。<br>- 空闲超时用 `server/process/timeouts.ts:11-15` 的 chat 档回收进程，下次发消息走原生 resume（508b）；应用关闭后不保留进程。<br>- 起始页「建目标 → 拆分 → 派发」保留并存。<br>- 每个 turn 计入预算，到 100% 不再发新 turn。<br>- 模型选择器要如实化：`src/stores/settingsStore.ts:206` 写死了 `'gpt-5.3-codex'`；`applySettingsSnapshot`（`src/stores/settingsStore.ts:644-652`）在当前来源还在列表里时不更新模型。没有可用模型时如实显示。<br>- 单角色体验等同直接用 Codex CLI：不改写用户消息，不额外拆分。 |
 | CHAT-2 | 多角色自动循环（MVP-0b） | **已决（2026-12-15），待调研拆单**：<br>- 审核方 + 执行方两个角色顺序循环。<br>- 人工闸门：快进 main 与 push、任何删除操作、高危审批、预算到 80% / 100%、审核方判定「需要用户决定」的事项。<br>- 熔断：每个目标最多 10 轮；连续 2 轮审核不通过就停（借鉴 `docs/ORCA_REFERENCE.md` §3 的 circuit breaker）。<br>- 每个角色单独选执行者；审核方会话只读，走已放开的只读任务能力门禁。<br>- 依赖 CHAT-1a / 1b；UI 不变。<br>- 多执行方并行仍放 V1.1。 |
-| RJ-1 | 推进 L1（CHAT-1a 首 turn 原样发出、chat 不自动 requestMerge）+ Fake 扩展 | merge/rj-1 ade82551af0d4e6bccf02fda7f3ac9dca44d9650；遗留：多轮会话（CHAT-1c）、流式气泡（CHAT-1b）、模型选择器如实化（B6） |
-| RK-1 | 推进 L1 流式（CHAT-1b）+ L5 变更与合并（CHAT-1e） | merge/rk-1 11354b29f44b182cb2c8eaa205ba0f7b037e713c；遗留：CHAT-1c 多轮会话、B6 模型选择器如实化、CHAT-1f chat e2e |
-| RL-1 | 推进 L2（CHAT-1c 闭环临时方案待补：每 turn 一个 run、chat_sessions 加 thread/resume 续上下文）+ L3 内联审批卡（CHAT-1d，P-03 突破 FE-06 冻结）+ B6 模型选择器如实化 | merge/rl-1 d09b6c9；遗留：长活 run + run_steps（MVP-0a 之后）、CHAT-1f chat e2e、cli 认证模式未下发前端、ChatModule 多角色选择器写死（CHAT-2）、session_ref 为空的对话恢复入口、对话展示层 goal.model 回退（conversationService，仅 UI） |
-| RM-1 | MVP-0a 验收：CHAT-1f fake e2e 覆盖 L1～L5（e2e/chat-mvp0a.spec.ts） | merge/rm-1 d787c1e；遗留：起始页首条消息不启动 chat turn（OQ-18）、初次 run DTO cwd 为空（e2e 改读 worktrees API）、合并需再批准合并审批卡、流式中间态断言依赖 stepDelayMs=1200 |
+| RJ-1 | 推进 L1（CHAT-1a 首 turn 原样发出、chat 不自动 requestMerge）+ Fake 扩展 | merge/rj-1 ade82551af0d4e6bccf02fda7f3ac9dca44d9650；fake e2e 已覆盖（e2e/chat-mvp0a.spec.ts）；遗留：多轮会话（CHAT-1c）、流式气泡（CHAT-1b）、模型选择器如实化（B6） |
+| RK-1 | 推进 L1 流式（CHAT-1b）+ L5 变更与合并（CHAT-1e） | merge/rk-1 11354b29f44b182cb2c8eaa205ba0f7b037e713c；fake e2e 已覆盖（e2e/chat-mvp0a.spec.ts）；遗留：CHAT-1c 多轮会话、B6 模型选择器如实化、CHAT-1f chat e2e |
+| RL-1 | 推进 L2（CHAT-1c 闭环临时方案待补：每 turn 一个 run、chat_sessions 加 thread/resume 续上下文）+ L3 内联审批卡（CHAT-1d，P-03 突破 FE-06 冻结）+ B6 模型选择器如实化 | merge/rl-1 d09b6c9；fake e2e 已覆盖（e2e/chat-mvp0a.spec.ts）；遗留：长活 run + run_steps（MVP-0a 之后）、CHAT-1f chat e2e、cli 认证模式未下发前端、ChatModule 多角色选择器写死（CHAT-2）、session_ref 为空的对话恢复入口、对话展示层 goal.model 回退（conversationService，仅 UI） |
+| RM-1 | MVP-0a 验收：CHAT-1f fake e2e 覆盖 L1～L5（e2e/chat-mvp0a.spec.ts） | merge/rm-1 c1d7f22（含 AC-07 常驻诊断 fd37d08）；fake e2e 覆盖 L1～L5 通过（e2e/chat-mvp0a.spec.ts），fake e2e 验收完成，待用户亲手真实运行；遗留：起始页首条消息不启动 chat turn（OQ-18）、初次 run DTO cwd 为空（e2e 改读 worktrees API）、合并需再批准合并审批卡、流式中间态断言依赖 stepDelayMs=1200、journey-b AC-07 偶发失败（rm-1-v2-e2e.log:74-77，约 1/24，复跑 13 次不复现，已并入常驻诊断）、`spawn git ENOENT` 观察项（rm-1-merge-e2e.log:133） |
 
 ---
 
@@ -466,3 +466,18 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 
 - RH-1b-L1：派发卡超时档没有真实来源，固定显示「默认超时档」（`src/components/modules/RouterDispatchCard.tsx:56`）；需等后端契约落地后再接。
 - demo 子智能体面板 @demo 正向对照：demo 不可达，仅源码守卫。demo 已走 `apiBacked`（`src/stores/platformStores.ts:39-46`），`ChatModule` 把 `goalsApiBacked` 传给 `buildGoalSubAgents`（`ChatModule.tsx:360-369`），后者在 `isRealMode` 时直接返回空列表（`src/utils/sidebarHelpers.ts:1352-1361`），空态由 `RightPanelTabViews.tsx:400-413` 无条件渲染；`e2e/real-mode-interactions.spec.ts:153-162,343-357` 的 @demo 只覆盖空态。
+
+---
+
+## RM 遗留与待决（2026-12-17，RM 批合并后）
+
+### 遗留
+
+- 起始页首条消息只建目标、不启动 chat turn（OQ-18）：`src/stores/goalsStore.ts:483-496` 只调用 `goalsApi.createGoal`；`server/services/domainService.ts:745-766` 只写 `goal.created`、建任务与派发卡，不建 chat run；首 turn 由线程 composer 触发（已在 RM-1 行登记）。
+- 首启 run 的 `runs.cwd` 为空：`server/services/runService.ts:1441-1453` 的 INSERT 不含 `cwd`，只有 resume 分支 `:1183-1190` 写入；需后端补字段，或维持读 `/worktrees`（已在 RM-1 行登记）。
+- 合并确认只创建审批单，还要再批准合并审批卡（已在 RM-1 行登记）。
+- 流式中间态断言依赖 `stepDelayMs=1200`，有时间敏感性（已在 RM-1 行登记）。
+- journey-b AC-07 偶发失败：`_logs/rm-1-v2-e2e.log:74-77`，约 1/24，rm-1d 复跑 13 次不复现，常驻诊断已并入 `fd37d08` / `c1d7f22`（已在 RM-1 行登记）。
+- `spawn git ENOENT` 观察项：`_logs/rm-1-merge-e2e.log:133`，后续复发时按该次日志取证（已在 RM-1 行登记）。
+- `text-stream` 没有服务端回放：本批新增登记，MVP-0b 前后补。长活 run + `run_steps`（MVP-0a 之后）、cli 认证模式未下发前端、`ChatModule` 多角色选择器写死（CHAT-2）、`session_ref` 为空时没有恢复入口，均已在 RL-1 行登记，不重复展开。
+- 用户亲手做一次真实运行：MVP-0a 验收的剩余部分，尚未执行；在此之前 MVP-0a 不整行标 ✅。

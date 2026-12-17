@@ -795,3 +795,36 @@ e2e 使用 production build、`NEXUS_DATA_MODE=real`、`NEXUS_FS_MODE=real`、`N
 - `server/services/runService.ts` 对所有适配器（包括 cli 认证模式）都写入 `NEXUS_GATEWAY_URL`；当前不影响 cli 启动（适配器不再消费网关注入），但与「cli 模式完全无网关变量」的表述不一致，待后续收口。
 - `runService.recordGatewayUsage` 没有生产触发器：真实 Magpie 用量何时拉取（运行结束 / 定时窗口）需在 402b-2 端点确认后接线。
 - `server/test/helpers.ts` 的 `keepAliveTimeout` / `headersTimeout` 调整（RI-1a 为解决测试服连接池复用导致 ECONNRESET）属于白名单外的偏差，已在 `ri-1a-report.log` 与 `ri-1-fix-report.log` 记录，评估是否收编为正式测试基础设施。
+
+---
+
+## 二十四、2026-12-17 MVP-0a 对话链路（CHAT 批）
+
+### 数据模型与运行归属
+
+- `chat_sessions`（`server/db/migrations/020_chat_sessions.sql:3-14`）绑定 goal / task / adapter / agent / `session_ref` / `latest_run_id` / status，`goal_id` 唯一。
+- `chat_turns`（`server/db/migrations/021_chat_turns.sql:3-11`，旧会话回填 `:13-17`）以 `run_id` 为主键，`(chat_session_id, turn_no)` 唯一；`chat_turns` 取代 `chat_sessions.latest_run_id` 成为「是否 chat run」的唯一判据（`server/services/runService.ts:888`）。
+- 每 turn 一个 run，同 task / worktree / 分支：首 turn 在事务内建 `chat_sessions`、`runs.start`、写 turn 1（`server/services/chatService.ts:209-239`）；后续 turn 计算 `MAX(turn_no)+1`、以 `chatResumeSessionRef` 新建 run、写 `chat_turns`（`server/services/chatService.ts:391-415`）。run 结束后把 `session_ref` 与状态回写到最新 turn 的 chat_session（`server/services/chatService.ts:270-285`）。
+
+### thread / resume 与 fail-closed
+
+- 后续 turn 必须有可续接的 `session_ref`，缺失时返回 409 并拒绝新建 thread（`server/services/chatService.ts:371-377`）。
+- 启动前检查适配器 `capabilities.resume`，不支持则 `CAPABILITY_GATE_FAILED`，不建 run（`server/services/runService.ts:1425-1429`）。
+- resume 引用传入适配器：`resumeSessionRef: resume?.sessionRef ?? chatResumeSessionRef`（`server/services/runService.ts:1023`）。
+- 续接失败 fail-closed：会话未建立时以 `resume_failed` 结束 run（`server/services/runService.ts:1326-1327`），不静默回退为新会话。
+- 覆盖：`server/test/rl1c-chat-multiturn.test.ts`（turn 计数、`session_ref` 回写、缺失拒绝）。
+
+### 空 model 契约（RL-1f）
+
+- `POST /goals` 的 `model` 空串 / 缺省 / 空白统一落库为空串，不回落适配器 `defaultModel`（`server/routes/domainRoutes.ts:83-85`）。
+- cli 认证模式下空 model 合法，不写 `model` / provider 配置，交给 CLI 登录态默认（`server/agents/codex/codexAdapter.ts:1836-1841`、`:460`）。
+- 覆盖：`server/test/rl1f-empty-model.test.ts:46`（空串 / 缺省 / 空白落库为空串，超长 40002，幂等重放一致）。
+
+### fake 脚本 chat-mvp0a
+
+- 脚本名注册于 `server/agents/fakeAgentAdapter.ts:164`；说明与实现 `:421-425`；分发 `:659-660`。turn 1 只流式输出文字；turn 2 先请求审批，批准后继续输出文字并产生 usage。
+- e2e：`e2e/chat-mvp0a.spec.ts:194` 单用例覆盖 L1（`:233`）、L2（`:252`）、L3（`:259`）、L5（`:310`）。
+
+### 已知缺口
+
+- 首启 run 的 `runs.cwd` 为空：`server/services/runService.ts:1441-1453` 的 INSERT 不含 `cwd`；只有 resume 分支 `:1183-1190` 写入 `cwd`。前端 e2e 暂改读 `/worktrees`；后端补字段或维持读 `/worktrees` 待定（见 TASKS「RM 遗留与待决」）。
