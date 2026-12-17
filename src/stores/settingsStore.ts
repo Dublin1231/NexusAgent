@@ -665,7 +665,8 @@ export function createSettingsStore(
             nextActiveProviderId = fallback.id;
             nextSelectedModel = fallback.models[0] ?? '';
           } else {
-            if (providers[0]) nextActiveProviderId = providers[0].id;
+            // 当前来源仍在列表里（哪怕未配置）就不切换来源；只有来源被移除才取列表首项。
+            if (!active && providers[0]) nextActiveProviderId = providers[0].id;
             nextSelectedModel = '';
           }
         }
