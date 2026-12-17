@@ -86,3 +86,32 @@ test('applySettingsSnapshot：real 快照只有未配置来源时不落伪造模
 
   assert.equal(store.getState().selectedModel, '');
 });
+
+test('applySettingsSnapshot：无已配置来源但当前来源仍在时保留当前来源', () => {
+  const store = makeStore();
+  store.setState({ activeProviderId: 'codex', selectedModel: 'model-b' });
+
+  store.getState().applySettingsSnapshot(
+    [
+      provider('claude-code', ['claude-x'], { configured: false, enabled: false }),
+      provider('codex', ['gpt-5.3-codex'], { configured: false, enabled: false }),
+    ],
+    []
+  );
+
+  assert.equal(store.getState().activeProviderId, 'codex');
+  assert.equal(store.getState().selectedModel, '');
+});
+
+test('applySettingsSnapshot：无已配置来源且当前来源被移除时取列表首项', () => {
+  const store = makeStore();
+  store.setState({ activeProviderId: 'codex', selectedModel: 'model-b' });
+
+  store.getState().applySettingsSnapshot(
+    [provider('claude-code', ['claude-x'], { configured: false, enabled: false })],
+    []
+  );
+
+  assert.equal(store.getState().activeProviderId, 'claude-code');
+  assert.equal(store.getState().selectedModel, '');
+});
