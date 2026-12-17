@@ -360,8 +360,9 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 |---|---|---|
 | CHAT-1 | 单角色对话（MVP-0a） | **已决（2026-12-15），待调研拆单**：<br>- 一个对话对应一个 Agent 会话，绑定当前目标的 worktree；复用 goal/run 模型，作为长时间存活的 run，每个 turn 写成 `run_steps`，审批、用量、存证沿用现有链路。<br>- 每条消息就是一个 turn，流式文字进现有 agent 气泡；工具调用、命令、审批在同一个对话流里按顺序出现。<br>- UI 不变：新增状态提示用现有系统消息样式。<br>- 权限沿用输入框的「完全访问 / 按需确认」，设置在 turn 上；高危命令照常走审批卡。<br>- 空闲超时用 `server/process/timeouts.ts:11-15` 的 chat 档回收进程，下次发消息走原生 resume（508b）；应用关闭后不保留进程。<br>- 起始页「建目标 → 拆分 → 派发」保留并存。<br>- 每个 turn 计入预算，到 100% 不再发新 turn。<br>- 模型选择器要如实化：`src/stores/settingsStore.ts:206` 写死了 `'gpt-5.3-codex'`；`applySettingsSnapshot`（`src/stores/settingsStore.ts:644-652`）在当前来源还在列表里时不更新模型。没有可用模型时如实显示。<br>- 单角色体验等同直接用 Codex CLI：不改写用户消息，不额外拆分。 |
 | CHAT-2 | 多角色自动循环（MVP-0b） | **已决（2026-12-15），待调研拆单**：<br>- 审核方 + 执行方两个角色顺序循环。<br>- 人工闸门：快进 main 与 push、任何删除操作、高危审批、预算到 80% / 100%、审核方判定「需要用户决定」的事项。<br>- 熔断：每个目标最多 10 轮；连续 2 轮审核不通过就停（借鉴 `docs/ORCA_REFERENCE.md` §3 的 circuit breaker）。<br>- 每个角色单独选执行者；审核方会话只读，走已放开的只读任务能力门禁。<br>- 依赖 CHAT-1a / 1b；UI 不变。<br>- 多执行方并行仍放 V1.1。 |
-| RJ-1｜推进 L1（CHAT-1a 首 turn 原样发出、chat 不自动 requestMerge）+ Fake 扩展｜merge/rj-1 ade82551af0d4e6bccf02fda7f3ac9dca44d9650｜遗留：多轮会话（CHAT-1c）、流式气泡（CHAT-1b）、模型选择器如实化（B6） |
+| RJ-1 | 推进 L1（CHAT-1a 首 turn 原样发出、chat 不自动 requestMerge）+ Fake 扩展 | merge/rj-1 ade82551af0d4e6bccf02fda7f3ac9dca44d9650；遗留：多轮会话（CHAT-1c）、流式气泡（CHAT-1b）、模型选择器如实化（B6） |
 | RK-1 | 推进 L1 流式（CHAT-1b）+ L5 变更与合并（CHAT-1e） | merge/rk-1 11354b29f44b182cb2c8eaa205ba0f7b037e713c；遗留：CHAT-1c 多轮会话、B6 模型选择器如实化、CHAT-1f chat e2e |
+| RL-1 | 推进 L2（CHAT-1c 闭环临时方案待补：每 turn 一个 run、chat_sessions 加 thread/resume 续上下文）+ L3 内联审批卡（CHAT-1d，P-03 突破 FE-06 冻结）+ B6 模型选择器如实化 | merge/rl-1 d363a17；遗留：长活 run + run_steps（MVP-0a 之后）、CHAT-1f chat e2e、session_ref 为空时的对话恢复入口、cli 认证模式下发与空 model 契约、ChatModule 多角色模型选择器 |
 
 ---
 
