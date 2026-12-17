@@ -626,7 +626,8 @@ function formatDiffAsRawText(diff: FileDiffItem): string {
 function inferProviderIdFromExecutorName(
   name: string,
   executors: ExecutorConfig[],
-  fallbackProviderId: ModelProviderId
+  fallbackProviderId: ModelProviderId,
+  isRealMode: boolean
 ): { providerId: ModelProviderId; model: string; id: string } {
   const exact = executors.find((e) => e.name === name);
   if (exact) {
@@ -643,12 +644,16 @@ function inferProviderIdFromExecutorName(
     return { id: `inferred-cursor-${name}`, providerId: 'cursor', model: 'claude-sonnet-4' };
   }
   if (lower.includes('codex')) {
-    return { id: `inferred-codex-${name}`, providerId: 'codex', model: 'gpt-5.3-codex' };
+    return {
+      id: `inferred-codex-${name}`,
+      providerId: 'codex',
+      model: isRealMode ? '' : 'gpt-5.3-codex',
+    };
   }
   return {
     id: `inferred-${fallbackProviderId}-${name}`,
     providerId: fallbackProviderId,
-    model: 'gpt-5.3-codex',
+    model: isRealMode ? '' : 'gpt-5.3-codex',
   };
 }
 
@@ -847,7 +852,7 @@ export function buildGoalContextData(params: {
   const addExecutorEntry = (name: string) => {
     const clean = name.trim();
     if (!clean) return;
-    const info = inferProviderIdFromExecutorName(clean, executors, activeProviderId);
+    const info = inferProviderIdFromExecutorName(clean, executors, activeProviderId, isRealMode);
     if (!executorMap.has(clean)) {
       executorMap.set(clean, {
         id: info.id,

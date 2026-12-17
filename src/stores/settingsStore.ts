@@ -68,6 +68,8 @@ export interface SettingsStoreState {
   modelProviders: ModelProviderConfig[];
   activeProviderId: ModelProviderId;
   selectedModel: string;
+  /** Codex 认证模式；后端未在设置快照中提供时为 null */
+  codexAuthMode: 'gateway' | 'cli' | null;
   executors: ExecutorConfig[];
   modelOrchestration: ModelOrchestrationConfig;
   agents: AgentConfig[];
@@ -126,7 +128,11 @@ export interface SettingsStoreState {
 
   setActiveSettingsTab: (tab: SettingsTabId) => void;
   setDevSpecsVisible: (v: boolean) => void;
-  applySettingsSnapshot: (providers: ModelProviderConfig[], executors: ExecutorConfig[]) => void;
+  applySettingsSnapshot: (
+    providers: ModelProviderConfig[],
+    executors: ExecutorConfig[],
+    codexAuthMode?: 'gateway' | 'cli'
+  ) => void;
 }
 
 const ADAPTER_BY_PROVIDER: Record<string, string> = {
@@ -203,7 +209,8 @@ export function createSettingsStore(
   const store: Store<SettingsStoreState> = createStore<SettingsStoreState>({
     modelProviders: apiBacked ? REAL_MODEL_PROVIDERS : INITIAL_MODEL_PROVIDERS,
     activeProviderId: 'codex',
-    selectedModel: 'gpt-5.3-codex',
+    selectedModel: isRealMode ? '' : 'gpt-5.3-codex',
+    codexAuthMode: null,
     executors: apiBacked ? [] : INITIAL_EXECUTORS,
     modelOrchestration: INITIAL_MODEL_ORCHESTRATION,
     agents: INITIAL_AGENTS,
@@ -221,7 +228,7 @@ export function createSettingsStore(
         return {
           ...prev,
           activeProviderId: id,
-          selectedModel: found && found.models.length > 0 ? found.models[0] : prev.selectedModel,
+          selectedModel: found ? found.models[0] ?? '' : prev.selectedModel,
         };
       });
     },
@@ -641,14 +648,26 @@ export function createSettingsStore(
     setActiveSettingsTab: (tab) => store.setState({ activeSettingsTab: tab }),
     setDevSpecsVisible: (v) => store.setState({ devSpecsVisible: v }),
 
-    applySettingsSnapshot: (providers, executors) => {
+    applySettingsSnapshot: (providers, executors, codexAuthMode) => {
       store.setState((prev) => {
         let nextActiveProviderId = prev.activeProviderId;
         let nextSelectedModel = prev.selectedModel;
-        if (providers.length > 0 && !providers.some((p) => p.id === prev.activeProviderId)) {
-          const fallback = providers.find((p) => p.configured && p.enabled) ?? providers[0];
-          nextActiveProviderId = fallback.id;
-          if (fallback.models[0]) nextSelectedModel = fallback.models[0];
+        const active = providers.find((p) => p.id === prev.activeProviderId);
+        if (active && active.configured && active.enabled) {
+          if (active.models.length === 0) {
+            nextSelectedModel = '';
+          } else if (!active.models.includes(nextSelectedModel)) {
+            nextSelectedModel = active.models[0];
+          }
+        } else {
+          const fallback = providers.find((p) => p.configured && p.enabled);
+          if (fallback) {
+            nextActiveProviderId = fallback.id;
+            nextSelectedModel = fallback.models[0] ?? '';
+          } else {
+            if (providers[0]) nextActiveProviderId = providers[0].id;
+            nextSelectedModel = '';
+          }
         }
         return {
           ...prev,
@@ -656,6 +675,7 @@ export function createSettingsStore(
           executors,
           activeProviderId: nextActiveProviderId,
           selectedModel: nextSelectedModel,
+          codexAuthMode: codexAuthMode ?? prev.codexAuthMode,
         };
       });
     },

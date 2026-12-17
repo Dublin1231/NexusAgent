@@ -808,6 +808,39 @@ interface CodexComposerProps {
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
+export interface ModelSelectorView {
+  label: string;
+  value: string;
+  options: string[];
+  cliDefault: boolean;
+}
+
+/**
+ * 模型选择器如实呈现：real 模式不得凭空造模型名，cli 模式由 CLI 默认决定。
+ */
+export function resolveModelSelectorView(input: {
+  isRealDataMode: boolean;
+  availableModels: string[];
+  selectedModel: string;
+  codexAuthMode: 'gateway' | 'cli' | null;
+}): ModelSelectorView {
+  if (input.isRealDataMode && input.codexAuthMode === 'cli') {
+    return { label: '由 Codex CLI 默认决定', value: '', options: [], cliDefault: true };
+  }
+  if (input.isRealDataMode && input.availableModels.length === 0) {
+    return { label: '暂无可用模型', value: '', options: [], cliDefault: false };
+  }
+  const value = input.availableModels.includes(input.selectedModel)
+    ? input.selectedModel
+    : input.availableModels[0] ?? '';
+  return {
+    label: value || '暂无可用模型',
+    value,
+    options: input.availableModels,
+    cliDefault: false,
+  };
+}
+
 /**
  * 起始页与线程页共用的极简输入框：
  * 底部从左到右：＋（附件）、供应商图标按钮、模型与推理强度、审批模式（完全访问 / 按需确认）、右侧圆形发送。
@@ -836,11 +869,13 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
     activeProviderId,
     setActiveProviderId,
     isRealDataMode,
+    codexAuthMode,
   } = useSettingsStore((s) => ({
     modelProviders: s.modelProviders,
     activeProviderId: s.activeProviderId,
     setActiveProviderId: s.setActiveProviderId,
     isRealDataMode: s.isRealDataMode,
+    codexAuthMode: s.codexAuthMode,
   }));
   const navigateToEntity = useUiStore((s) => s.navigateToEntity);
 
@@ -868,10 +903,16 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
     configuredProviders.find((p) => p.id === activeProviderId) || configuredProviders[0] || null;
   const availableModels = activeProvider?.models?.length
     ? activeProvider.models
-    : ['gpt-5.3-codex'];
-  const effectiveModel = availableModels.includes(selectedModel)
-    ? selectedModel
-    : availableModels[0];
+    : isRealDataMode
+      ? []
+      : ['gpt-5.3-codex'];
+  const modelView = resolveModelSelectorView({
+    isRealDataMode,
+    availableModels,
+    selectedModel,
+    codexAuthMode,
+  });
+  const effectiveModel = modelView.value;
 
   const canSend = Boolean(value.trim()) && !isGenerating && !isBudgetPaused;
 
@@ -1041,14 +1082,17 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
               className="h-7 px-2 rounded-[7px] flex items-center gap-1.5 text-[12px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] transition-colors cursor-pointer whitespace-nowrap"
             >
               <span className="truncate max-w-[160px]">
-                {effectiveModel} · {reasoningEffort}
+                <span data-testid={`${testIdPrefix}-model-label`}>{modelView.label}</span>
+                {effectiveModel ? ` · ${reasoningEffort}` : ''}
               </span>
-              <span
-                data-testid={`${testIdPrefix}-demo-model-badge`}
-                className="px-1 py-0.2 rounded bg-[var(--color-surface-muted)] text-[10px] text-[var(--color-text-muted)]"
-              >
-                {isRealDataMode ? '未验证模型名' : '演示模型名'}
-              </span>
+              {modelView.options.length > 0 && (
+                <span
+                  data-testid={`${testIdPrefix}-demo-model-badge`}
+                  className="px-1 py-0.2 rounded bg-[var(--color-surface-muted)] text-[10px] text-[var(--color-text-muted)]"
+                >
+                  {isRealDataMode ? '未验证模型名' : '演示模型名'}
+                </span>
+              )}
               <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
             </button>
 
@@ -1059,24 +1103,33 @@ export const CodexComposer: React.FC<CodexComposerProps> = ({
                     <span className="truncate">
                       {activeProvider ? `${activeProvider.name} 模型` : '模型'}
                     </span>
-                    <span className="px-1.5 py-0.2 rounded bg-[var(--color-surface-muted)] text-[10px] shrink-0">
-                      {isRealDataMode ? '未验证模型名' : '演示模型名'}
-                    </span>
+                    {modelView.options.length > 0 && (
+                      <span className="px-1.5 py-0.2 rounded bg-[var(--color-surface-muted)] text-[10px] shrink-0">
+                        {isRealDataMode ? '未验证模型名' : '演示模型名'}
+                      </span>
+                    )}
                   </div>
                   <div className="space-y-0.5">
-                    {availableModels.map((m) => (
+                    {modelView.options.length === 0 ? (
+                      <div
+                        data-testid={`${testIdPrefix}-model-empty`}
+                        className="px-2 py-1 text-[12px] text-[var(--color-text-muted)]"
+                      >
+                        {modelView.label}
+                      </div>
+                    ) : modelView.options.map((m) => (
                       <button
                         key={m}
                         type="button"
                         onClick={() => onModelChange(m)}
                         className={`w-full px-2 py-1 rounded-[6px] flex items-center justify-between text-[12px] cursor-pointer ${
-                          effectiveModel === m
+                          modelView.value === m
                             ? 'bg-[var(--color-surface-muted)] font-medium text-[var(--color-text)]'
                             : 'text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)]'
                         }`}
                       >
                         <span className="truncate">{m}</span>
-                        {effectiveModel === m && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        {modelView.value === m && <Check className="w-3.5 h-3.5 shrink-0" />}
                       </button>
                     ))}
                   </div>
