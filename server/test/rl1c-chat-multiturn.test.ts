@@ -196,14 +196,15 @@ test('RL-1c 两 turn 连续成功：同一 task/worktree/分支、续接 session
 
 test('RL-1c 续接失败：run failed + resume_failed，session failed，追加系统消息', async () => {
   const repo = makeTempDir('rl1c-resume-fail-');
+  const fakeOptions: Record<string, unknown> = {
+    script: 'chat-stream',
+    chatStreamChunks: 1,
+    stepDelayMs: 0,
+    capabilities: CHAT_CAPABILITIES,
+    failResume: true,
+  };
   const srv = await startTestServer(REAL_FAKE, {
-    fakeAdapter: {
-      script: 'chat-stream',
-      chatStreamChunks: 1,
-      stepDelayMs: 0,
-      capabilities: CHAT_CAPABILITIES,
-      failResume: true,
-    } as any,
+    fakeAdapter: fakeOptions as any,
   });
   try {
     initGitRepo(repo);
@@ -232,6 +233,15 @@ test('RL-1c 续接失败：run failed + resume_failed，session failed，追加�
     assert.equal(tail.message.agentId, 'system');
     assert.match(String(tail.message.content), /resume_failed/);
     assert.equal(counts(srv, goalId).runs, before.runs + 1);
+
+    fakeOptions.failResume = false;
+    const retried = await send(srv, goalId, '续接失败后重试');
+    assert.equal(retried.status, 200, JSON.stringify(retried.body));
+    await waitRun(srv, retried.body.data.runId);
+    assert.equal(
+      srv.db!.prepare('SELECT status FROM chat_sessions WHERE goal_id = ?').get<{ status: string }>(goalId)?.status,
+      'idle'
+    );
   } finally {
     await srv.close();
     await removeTempDirWithRetry(repo, 'rl1c-resume-fail');
