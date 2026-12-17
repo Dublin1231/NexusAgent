@@ -175,7 +175,7 @@ export interface ConversationServiceDeps {
     rawContent: string,
     actor: Actor
   ) => Promise<{ delivery: 'chat_run'; runId: string; taskId: string }>;
-  /** real 单角色对话多 turn 未接入提示 */
+  /** 旧装配兼容字段；多 turn 已接入后不再调用 */
   appendMultiTurnUnavailable?: (goalId: string) => void;
 }
 
@@ -903,7 +903,8 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
     /**
      * POST /conversations/:id/messages 的 real 语义：
      * - 目标有运行中的 run 且执行者支持 steer → 实时写入当前运行；
-     * - 否则消息落库，等本次运行结束后作为下一轮执行（FR-CHAT-06）。
+     * - 单角色 chat 则由 chatService 新起一个 turn/run（首 turn 与后续 turn 同一路径）；
+     * - 其它情况消息落库（demo / 非 chat 目标）。
      * 显式传入 runId 但该运行不存在时返回 40400，而不是静默降级。
      */
     async sendUserMessage(
@@ -943,17 +944,19 @@ export function createConversationService(db: SqlDatabase, deps: ConversationSer
           .get<{ id: string; status: string }>(goalId);
       }
 
-      if (!input.runId && !target && deps.canStartChat?.(goalId) && deps.sendFirstTurn) {
-        return deps.sendFirstTurn(goalId, input.rawContent ?? content, LOCAL_USER);
+      if (target && deps.hasChatSession?.(goalId)) {
+        throw new DomainError(
+          ApiStatusCode.CONFLICT,
+          `该对话当前有未结束的运行（${target.status}），请等待本次运行结束后再发送`
+        );
       }
 
       if (!target) {
-        if (deps.hasChatSession?.(goalId) && deps.appendMultiTurnUnavailable) {
-          return db.transaction(() => {
-            const appended = appendUserMessageToGoal(goalId, content);
-            deps.appendMultiTurnUnavailable!(goalId);
-            return { ...appended, delivery: 'next_turn' as const, runId: null, notice: null };
-          });
+        if (!input.runId && deps.sendFirstTurn && deps.canStartChat?.(goalId)) {
+          return deps.sendFirstTurn(goalId, input.rawContent ?? content, LOCAL_USER);
+        }
+        if (!input.runId && deps.sendFirstTurn && deps.hasChatSession?.(goalId)) {
+          return deps.sendFirstTurn(goalId, input.rawContent ?? content, LOCAL_USER);
         }
         const appended = appendUserMessageToGoal(goalId, content);
         return { ...appended, delivery: 'next_turn', runId: null, notice: null };

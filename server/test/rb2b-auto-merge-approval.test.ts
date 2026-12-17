@@ -206,7 +206,7 @@ for (const driver of drivers) {
       );
       insertApproval.run('app-rb2b-old', '待审批', now, now);
 
-      assert.deepEqual(runMigrations(db).applied, [19, 20]);
+      assert.deepEqual(runMigrations(db).applied, [19, 20, 21]);
       assert.equal(db.prepare("SELECT status FROM approvals WHERE id = 'app-rb2b-old'").get<any>().status, '待审批');
       const index = db
         .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'ux_approvals_pending_merge_task'")

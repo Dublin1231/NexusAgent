@@ -904,7 +904,7 @@ test('RJ-1a 起始页拆分与派发回归：不写 chat_sessions，派发仍走
   }
 });
 
-test('RJ-1a 第二句话：run 已结束时按 next_turn 落库并追加固定系统消息', async () => {
+test('RJ-1a 第二句话：适配器不支持 resume 时拒绝后续 turn，不落消息不建 run', async () => {
   const repo = makeTempDir('rj1a-second-');
   const captured: { prompt?: string; workdir?: string } = {};
   const srv = await startTestServer(REAL_FAKE, {
@@ -927,23 +927,10 @@ test('RJ-1a 第二句话：run 已结束时按 next_turn 落库并追加固定�
       method: 'POST',
       json: { content: '第二句话' },
     });
-    assert.equal(second.status, 200, JSON.stringify(second.body));
-    assert.equal(second.body.data.delivery, 'next_turn');
-    assert.equal(second.body.data.runId, null);
-    assert.equal(second.body.data.notice, null);
+    assert.equal(second.status, 422, JSON.stringify(second.body));
+    assert.equal(second.body.code, ApiStatusCode.CAPABILITY_GATE_FAILED);
     assert.equal(rowCounts(srv, goalId).runs, runsBefore, '第二句话不得创建新 run');
-    assert.equal(rowCounts(srv, goalId).messages, messagesBefore + 2);
-
-    const messages = goalMessages(srv, goalId);
-    const secondUser = messages.at(-2)!;
-    assert.equal(secondUser.sender_type, 'user');
-    assert.equal(secondUser.message.content, '第二句话');
-    const notice = messages.at(-1)!;
-    assert.equal(notice.sender_type, 'agent');
-    assert.equal(notice.message.senderType, 'agent');
-    assert.equal(notice.message.agentId, 'system');
-    assert.equal(notice.message.agentName, '系统');
-    assert.equal(notice.message.content, '多轮对话尚未接入，本条消息已保存，未发送给 Agent。');
+    assert.equal(rowCounts(srv, goalId).messages, messagesBefore, '被拒绝时不得落用户消息');
   } finally {
     await srv.close();
     await removeTempDirWithRetry(repo, 'rj1a-second-turn');
