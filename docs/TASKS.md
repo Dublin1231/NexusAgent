@@ -362,7 +362,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 | CHAT-2 | 多角色自动循环（MVP-0b） | **已决（2026-12-15），待调研拆单**：<br>- 审核方 + 执行方两个角色顺序循环。<br>- 人工闸门：快进 main 与 push、任何删除操作、高危审批、预算到 80% / 100%、审核方判定「需要用户决定」的事项。<br>- 熔断：每个目标最多 10 轮；连续 2 轮审核不通过就停（借鉴 `docs/ORCA_REFERENCE.md` §3 的 circuit breaker）。<br>- 每个角色单独选执行者；审核方会话只读，走已放开的只读任务能力门禁。<br>- 依赖 CHAT-1a / 1b；UI 不变。<br>- 多执行方并行仍放 V1.1。 |
 | RJ-1 | 推进 L1（CHAT-1a 首 turn 原样发出、chat 不自动 requestMerge）+ Fake 扩展 | merge/rj-1 ade82551af0d4e6bccf02fda7f3ac9dca44d9650；遗留：多轮会话（CHAT-1c）、流式气泡（CHAT-1b）、模型选择器如实化（B6） |
 | RK-1 | 推进 L1 流式（CHAT-1b）+ L5 变更与合并（CHAT-1e） | merge/rk-1 11354b29f44b182cb2c8eaa205ba0f7b037e713c；遗留：CHAT-1c 多轮会话、B6 模型选择器如实化、CHAT-1f chat e2e |
-| RL-1 | 推进 L2（CHAT-1c 闭环临时方案待补：每 turn 一个 run、chat_sessions 加 thread/resume 续上下文）+ L3 内联审批卡（CHAT-1d，P-03 突破 FE-06 冻结）+ B6 模型选择器如实化 | merge/rl-1 d363a17；遗留：长活 run + run_steps（MVP-0a 之后）、CHAT-1f chat e2e、session_ref 为空时的对话恢复入口、cli 认证模式下发与空 model 契约、ChatModule 多角色模型选择器 |
+| RL-1 | 推进 L2（CHAT-1c 闭环临时方案待补：每 turn 一个 run、chat_sessions 加 thread/resume 续上下文）+ L3 内联审批卡（CHAT-1d，P-03 突破 FE-06 冻结）+ B6 模型选择器如实化 | merge/rl-1 d09b6c9；遗留：长活 run + run_steps（MVP-0a 之后）、CHAT-1f chat e2e、cli 认证模式未下发前端、ChatModule 多角色选择器写死（CHAT-2）、session_ref 为空的对话恢复入口、对话展示层 goal.model 回退（conversationService，仅 UI） |
 
 ---
 
