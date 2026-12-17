@@ -160,7 +160,8 @@ export type FakeScriptPreset =
   | 'long-silence'
   | 'nonzero-exit'
   | 'force-kill'
-  | 'chat-stream';
+  | 'chat-stream'
+  | 'chat-mvp0a';
 
 export interface FakeWorktreeWrite {
   path: string;
@@ -416,6 +417,146 @@ export class FakeAgentSession implements AgentSession {
     }
   }
 
+  /**
+   * chat-mvp0a：MVP-0a 验收脚本。
+   * turn 1 只流式输出文字；turn 2 先请求审批，批准后继续输出文字并产生 usage。
+   * 不在既有预设里复用，避免改变 chat-stream / approval 的既有行为。
+   */
+  private async *chatMvp0aFlow(): AsyncGenerator<AgentEvent> {
+    let seq = 1;
+    const step = async (): Promise<boolean> => {
+      if (this.shouldAbortStream()) return false;
+      if (!(await this.maybeStepDelay())) return false;
+      return !this.shouldAbortStream();
+    };
+
+    yield this.makeEvent(seq++, 'turn.status', { status: 'started' });
+    if (!(await step())) return;
+
+    if (this.turnNumber === 1) {
+      const chunkCount = 3;
+      for (let chunk = 1; chunk <= chunkCount; chunk += 1) {
+        yield this.makeEvent(seq++, 'item.text.delta', {
+          channel: 'assistant',
+          text: `turn 1 · chunk ${chunk}/${chunkCount}`,
+        });
+        if (!(await step())) return;
+      }
+      yield this.makeEvent(seq++, 'item.completed', {
+        itemId: 'item-chat-mvp0a-1',
+        kind: 'message',
+        title: 'turn 1 完成',
+        summary: 'turn 1 完成',
+        status: 'completed',
+      });
+      if (!(await step())) return;
+      yield this.makeEvent(seq++, 'turn.status', { status: 'completed', exitCode: 0 });
+      return;
+    }
+
+    yield this.makeEvent(seq++, 'item.started', {
+      itemId: 'item-chat-mvp0a-approval',
+      kind: 'command',
+      title: '执行需要审批的命令',
+      detail: { command: 'rm -rf dist' },
+    });
+    if (!(await step())) return;
+    const req: PermissionRequest = {
+      callId: 'call-chat-mvp0a-approval',
+      tool: 'Bash',
+      command: 'rm -rf dist',
+      paths: ['dist'],
+      raw: { source: 'chat-mvp0a', taskId: this.task.taskId },
+    };
+    yield this.makeEvent(seq++, 'permission.requested', {
+      callId: req.callId,
+      tool: req.tool,
+      command: req.command,
+      paths: req.paths,
+      raw: req.raw,
+    });
+
+    let decision: PermissionDecision;
+    try {
+      decision = await this.awaitPermission(req);
+    } catch {
+      return;
+    }
+    if (this.shouldAbortStream()) return;
+
+    if (decision.behavior !== 'allow') {
+      yield this.makeEvent(seq++, 'permission.resolved', {
+        callId: req.callId,
+        decision: 'deny',
+        message: decision.message,
+        interrupt: Boolean(decision.interrupt),
+      });
+      yield this.makeEvent(seq++, 'item.completed', {
+        itemId: 'item-chat-mvp0a-approval',
+        kind: 'command',
+        title: '执行需要审批的命令',
+        status: 'failed',
+        detail: { denied: true, message: decision.message },
+      });
+      yield this.makeEvent(seq++, 'turn.status', {
+        status: 'failed',
+        exitCode: 1,
+        message: decision.message,
+      });
+      return;
+    }
+
+    yield this.makeEvent(seq++, 'permission.resolved', {
+      callId: req.callId,
+      decision: 'allow',
+    });
+    if (!(await step())) return;
+    yield this.makeEvent(seq++, 'item.completed', {
+      itemId: 'item-chat-mvp0a-approval',
+      kind: 'command',
+      title: '执行需要审批的命令',
+      status: 'completed',
+      detail: { exitCode: 0 },
+    });
+    if (!(await step())) return;
+    yield this.makeEvent(seq++, 'item.text.delta', {
+      channel: 'assistant',
+      text: 'turn 2 · chunk 1/2',
+    });
+    if (!(await step())) return;
+    yield this.makeEvent(seq++, 'usage.delta', {
+      model: 'gpt-5.3-codex',
+      inputTokens: 1200,
+      cachedInputTokens: 300,
+      outputTokens: 150,
+      source: 'agent_event',
+    });
+    if (!(await step())) return;
+    yield this.makeEvent(seq++, 'item.text.delta', {
+      channel: 'assistant',
+      text: 'turn 2 · chunk 2/2',
+    });
+    if (!(await step())) return;
+    yield this.makeEvent(seq++, 'usage.delta', {
+      model: 'gpt-5.3-codex',
+      inputTokens: 400,
+      cachedInputTokens: 200,
+      outputTokens: 320,
+      source: 'agent_event',
+      isFinalAdjustment: true,
+    });
+    if (!(await step())) return;
+    yield this.makeEvent(seq++, 'item.completed', {
+      itemId: 'item-chat-mvp0a-2',
+      kind: 'message',
+      title: 'turn 2 完成',
+      summary: 'turn 2 完成',
+      status: 'completed',
+    });
+    if (!(await step())) return;
+    yield this.makeEvent(seq++, 'turn.status', { status: 'completed', exitCode: 0 });
+  }
+
   private awaitPermission(req: PermissionRequest): Promise<PermissionDecision> {
     const manualPromise = new Promise<PermissionDecision>((resolve, reject) => {
       this.pendingPermissions.set(req.callId, { resolve, reject });
@@ -512,6 +653,12 @@ export class FakeAgentSession implements AgentSession {
             if (!(await this.maybeStepDelay())) return;
             if (this.shouldAbortStream()) return;
             yield { ...ev, at: this.clock.nowIso() };
+          }
+          return;
+        }
+        case 'chat-mvp0a': {
+          for await (const ev of this.chatMvp0aFlow()) {
+            yield ev;
           }
           return;
         }
