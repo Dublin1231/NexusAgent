@@ -363,6 +363,7 @@ P3 整体验收（总纲 P3）：用真实 Codex 在独立 worktree 完成一个
 | RJ-1 | 推进 L1（CHAT-1a 首 turn 原样发出、chat 不自动 requestMerge）+ Fake 扩展 | merge/rj-1 ade82551af0d4e6bccf02fda7f3ac9dca44d9650；遗留：多轮会话（CHAT-1c）、流式气泡（CHAT-1b）、模型选择器如实化（B6） |
 | RK-1 | 推进 L1 流式（CHAT-1b）+ L5 变更与合并（CHAT-1e） | merge/rk-1 11354b29f44b182cb2c8eaa205ba0f7b037e713c；遗留：CHAT-1c 多轮会话、B6 模型选择器如实化、CHAT-1f chat e2e |
 | RL-1 | 推进 L2（CHAT-1c 闭环临时方案待补：每 turn 一个 run、chat_sessions 加 thread/resume 续上下文）+ L3 内联审批卡（CHAT-1d，P-03 突破 FE-06 冻结）+ B6 模型选择器如实化 | merge/rl-1 d09b6c9；遗留：长活 run + run_steps（MVP-0a 之后）、CHAT-1f chat e2e、cli 认证模式未下发前端、ChatModule 多角色选择器写死（CHAT-2）、session_ref 为空的对话恢复入口、对话展示层 goal.model 回退（conversationService，仅 UI） |
+| RM-1 | MVP-0a 验收：CHAT-1f fake e2e 覆盖 L1～L5（e2e/chat-mvp0a.spec.ts） | merge/rm-1 d787c1e；遗留：起始页首条消息不启动 chat turn（OQ-18）、初次 run DTO cwd 为空（e2e 改读 worktrees API）、合并需再批准合并审批卡、流式中间态断言依赖 stepDelayMs=1200 |
 
 ---
 
