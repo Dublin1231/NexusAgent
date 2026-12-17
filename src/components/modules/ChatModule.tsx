@@ -123,6 +123,10 @@ import {
   DirectWorkLogGroup,
   GoalOverviewPanel,
 } from './DirectThreadComponents';
+import {
+  ChatInlineApprovalCard,
+  selectChatInlineApprovals,
+} from '../chat/ChatInlineApprovalCard';
 
 export const ChatModule: React.FC = () => {
   const {
@@ -190,7 +194,10 @@ export const ChatModule: React.FC = () => {
     dailyUsedRmb: s.dailyUsedRmb,
     dailyBudgetRmb: s.dailyBudgetRmb,
   }));
-  const approvals = useInboxStore((s) => s.approvals);
+  const { approvals, handleApprovalAction } = useInboxStore((s) => ({
+    approvals: s.approvals,
+    handleApprovalAction: s.handleApprovalAction,
+  }));
   const evidenceFiles = useEvidenceStore((s) => s.evidenceFiles);
   const { runs, workflows } = useRunsStore((s) => ({
     runs: s.runs,
@@ -1186,6 +1193,17 @@ export const ChatModule: React.FC = () => {
   const visibleMessages = streamingMessage ? [...filteredMessages, streamingMessage] : filteredMessages;
 
   const showStartPage = spaceMode === 'single' && isStartPage;
+  const chatInlineApprovals = useMemo(
+    () =>
+      selectChatInlineApprovals({
+        isRealDataMode,
+        spaceMode,
+        isStartPage,
+        goal: currentConv,
+        approvals,
+      }),
+    [isRealDataMode, spaceMode, isStartPage, currentConv, approvals]
+  );
 
   // 线程页的选择器展示目标真实权限模式；起始页保留用户当前选择，用于新建目标
   useEffect(() => {
@@ -2456,6 +2474,27 @@ export const ChatModule: React.FC = () => {
                           </div>
                         </motion.div>
                       ))}
+
+                    {chatInlineApprovals.length > 0 && (
+                      <div data-testid="chat-inline-approvals" className="space-y-3">
+                        {chatInlineApprovals.map((approval) => (
+                          <ChatInlineApprovalCard
+                            key={approval.id}
+                            approval={approval}
+                            isRealDataMode={isRealDataMode}
+                            onApprove={(target) =>
+                              handleApprovalAction(target.id, '已批准')
+                            }
+                            onReject={(target) =>
+                              handleApprovalAction(target.id, '已拒绝')
+                            }
+                            onReturn={(target) =>
+                              handleApprovalAction(target.id, '驳回')
+                            }
+                          />
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
