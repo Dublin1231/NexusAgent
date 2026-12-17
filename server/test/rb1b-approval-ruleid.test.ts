@@ -92,7 +92,7 @@ for (const driver of drivers) {
            '待审批', '旧数据', 'abc1234', ?, ?)`
       ).run(now, now);
 
-      assert.deepEqual(runMigrations(db).applied, [18, 19, 20]);
+      assert.deepEqual(runMigrations(db).applied, [18, 19, 20, 21]);
       const row = db
         .prepare('SELECT rule_id FROM approvals WHERE id = ?')
         .get<{ rule_id: string | null }>('app-rb1b-old');

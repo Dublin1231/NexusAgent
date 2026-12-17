@@ -1438,6 +1438,12 @@ export class CodexAgentSession implements AgentSession {
         `Codex ${threadMethod} 未返回合法 thread.id`
       );
     }
+    if (params.resumeSessionRef && threadId !== params.resumeSessionRef) {
+      throw new AgentAdapterError(
+        'AGENT_START_FAILED',
+        `Codex thread/resume 返回的 thread.id 与请求 session_ref 不一致：请求 ${params.resumeSessionRef}，返回 ${threadId}`
+      );
+    }
     this.currentThreadId = threadId;
 
     // S2/S7：thread/start 返回后立即校验 sandbox.type === "workspaceWrite" 且 excludeTmpdirEnvVar === true

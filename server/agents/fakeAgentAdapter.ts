@@ -177,6 +177,12 @@ export interface FakeAgentAdapterOptions {
   onSteer?: (text: string) => void;
   /** 可选的 worktree 写入动作；目标必须是 session workdir 内的相对路径 */
   worktreeWrite?: FakeWorktreeWrite;
+  /** 按 turn 序号循环取用的写入动作；优先于 worktreeWrite */
+  worktreeWrites?: FakeWorktreeWrite[];
+  /** 测试钩子：有 resumeSessionRef 时模拟续接失败 */
+  failResume?: boolean | string;
+  /** 测试钩子：多个适配器实例共享 turn 计数 */
+  turnCounts?: Map<string, number>;
   /** long-silence 脚本的无输出静默时长（ms），默认 240_000（4 分钟） */
   silentDelayMs?: number;
   /** nonzero-exit 脚本的退出码，默认 2 */
@@ -360,7 +366,11 @@ export class FakeAgentSession implements AgentSession {
   }
 
   private writeWorktreeFile(): string | null {
-    const spec = this.opts.worktreeWrite;
+    const writes = this.opts.worktreeWrites;
+    const spec =
+      writes && writes.length > 0
+        ? writes[(this.turnNumber - 1) % writes.length]
+        : this.opts.worktreeWrite;
     if (!spec) return null;
     const relativePath = spec.path;
     if (!relativePath || relativePath.includes('\0')) {
@@ -722,10 +732,11 @@ export class FakeAgentAdapter implements AgentAdapter {
   readonly capabilities: AgentCapabilities;
 
   private sessionSeq = 0;
-  private readonly turnCounts = new Map<string, number>();
+  private readonly turnCounts: Map<string, number>;
 
   constructor(private readonly opts: FakeAgentAdapterOptions = {}) {
     this.capabilities = { ...DEFAULT_FAKE_CAPABILITIES, ...opts.capabilities };
+    this.turnCounts = opts.turnCounts ?? new Map<string, number>();
   }
 
   capabilityStatus(): Record<keyof AgentCapabilities, CapabilityVerificationEntry> {
@@ -743,6 +754,13 @@ export class FakeAgentAdapter implements AgentAdapter {
   }
 
   async createSession(opts: AgentStartOptions & { hooks: SessionHooks }): Promise<FakeAgentSession> {
+    if (opts.resumeSessionRef && this.opts.failResume) {
+      const message =
+        typeof this.opts.failResume === 'string'
+          ? this.opts.failResume
+          : `fake resume failed: ${opts.resumeSessionRef}`;
+      throw new AgentAdapterError('AGENT_START_FAILED', message);
+    }
     this.sessionSeq += 1;
     this.opts.onSessionEnv?.({ ...(opts.env ?? {}) });
     const sessionRef =

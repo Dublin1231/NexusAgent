@@ -782,7 +782,12 @@ export function createRunService(deps: {
   ): Promise<void> {
     const finalRow = getRow(runId);
     const chatSession = db
-      .prepare('SELECT goal_id FROM chat_sessions WHERE latest_run_id = ?')
+      .prepare(
+        `SELECT s.goal_id
+           FROM chat_turns ct
+           JOIN chat_sessions s ON s.id = ct.chat_session_id
+          WHERE ct.run_id = ?`
+      )
       .get<{ goal_id: string }>(runId);
     if (
       chatSession &&
@@ -847,12 +852,14 @@ export function createRunService(deps: {
     lease?.release();
   }
 
-  async function execute(runId: string, resume?: { cwd: string; sessionRef: string }, rawPrompt?: string) {
+  async function execute(
+    runId: string,
+    resume?: { cwd: string; sessionRef: string },
+    rawPrompt?: string,
+    chatResumeSessionRef?: string
+  ) {
     const mode = resume ? 'resume' : 'start';
     const r = getRow(runId);
-    const isChat =
-      rawPrompt !== undefined ||
-      Boolean(db.prepare('SELECT 1 FROM chat_sessions WHERE latest_run_id = ?').get(runId));
     let assistantDeltas = '';
     let completedAssistant: string | null = null;
     let lease;
@@ -878,6 +885,7 @@ export function createRunService(deps: {
       }
       throw err;
     }
+    const isChat = Boolean(db.prepare('SELECT 1 FROM chat_turns WHERE run_id = ?').get(runId));
     let sessionEstablished = false;
     try {
       const current = getRow(runId);
@@ -1012,7 +1020,7 @@ export function createRunService(deps: {
         },
         env: adapterEnv,
         approvalMode,
-        resumeSessionRef: resume?.sessionRef,
+        resumeSessionRef: resume?.sessionRef ?? chatResumeSessionRef,
         hooks: {
           onPermissionRequest: async (req): Promise<PermissionDecision> => {
             const action = toPolicyAction(req, workdir);
@@ -1315,6 +1323,8 @@ export function createRunService(deps: {
       }
       if (mode === 'resume' && !sessionEstablished) {
         restoreInterrupted(runId, `续接失败：${(err as Error).message}`);
+      } else if (!sessionEstablished && chatResumeSessionRef) {
+        finish(runId, 'failed', `resume_failed：${(err as Error).message}`, null);
       } else if (!sessionEstablished && isStartFailure(err)) {
         finish(runId, 'start_failed', (err as Error).message, null);
       } else {
@@ -1398,6 +1408,8 @@ export function createRunService(deps: {
         willExecuteCommand?: boolean;
         promptMode?: 'raw';
         rawPrompt?: string;
+        /** 单角色对话后续 turn：只用于适配器续接上下文，run 仍按 start 模式新建 */
+        chatResumeSessionRef?: string;
       },
       actor: Actor
     ): RunDto {
@@ -1408,7 +1420,14 @@ export function createRunService(deps: {
           '当前没有可用的 Agent 适配器（NEXUS_ADAPTER=none 或 auto 未选择；fake / codex-cli / claude-code 由 adapterFactory 注入）'
         );
       }
-      const adapterId = adapterFactory().id;
+      const adapter = adapterFactory();
+      const adapterId = adapter.id;
+      if (input.chatResumeSessionRef && !adapter.capabilities.resume) {
+        throw new DomainError(
+          ApiStatusCode.CAPABILITY_GATE_FAILED,
+          `执行者 ${adapterId} 不支持会话续接（resume），不能发起后续 turn`
+        );
+      }
       budget.assertNotPaused('启动运行');
       const task = db.prepare('SELECT id, goal_id FROM tasks WHERE id = ?').get<{ id: string; goal_id: string | null }>(input.taskId);
       if (!task) throw notFound('任务', input.taskId);
@@ -1443,7 +1462,7 @@ export function createRunService(deps: {
         if (task.goal_id) projectGoal(db, task.goal_id);
       });
       const rawPrompt = input.promptMode === 'raw' ? input.rawPrompt : undefined;
-      const p = execute(id, undefined, rawPrompt)
+      const p = execute(id, undefined, rawPrompt, input.chatResumeSessionRef)
         .catch((err) => diagnostic(id, 'orchestrator.error', { message: (err as Error).message }))
         .finally(() => running.delete(id));
       running.set(id, p);

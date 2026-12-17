@@ -10,8 +10,6 @@ import { DomainError, invalidTransition, notFound } from '../errors';
 import { newId, nowIso } from '../ids';
 import { appendGoalUserMessage } from './conversationService';
 
-const MULTI_TURN_UNAVAILABLE_TEXT = '多轮对话尚未接入，本条消息已保存，未发送给 Agent。';
-
 export interface ChatRunFinishedInput {
   runId: string;
   finalText: string | null;
@@ -102,6 +100,15 @@ export function createChatService(deps: ChatServiceDeps) {
     return Boolean(db.prepare('SELECT 1 FROM chat_sessions WHERE goal_id = ?').get(goalId));
   }
 
+  function getSession(goalId: string): ChatSessionRow | undefined {
+    return db
+      .prepare(
+        `SELECT id, goal_id, task_id, adapter_id, agent_id, session_ref, latest_run_id, status
+           FROM chat_sessions WHERE goal_id = ?`
+      )
+      .get<ChatSessionRow>(goalId);
+  }
+
   function canStartChat(goalId: string): boolean {
     const goal = db
       .prepare(
@@ -114,7 +121,24 @@ export function createChatService(deps: ChatServiceDeps) {
   }
 
   function isChatRun(runId: string): boolean {
-    return Boolean(db.prepare('SELECT 1 FROM chat_sessions WHERE latest_run_id = ?').get(runId));
+    return Boolean(db.prepare('SELECT 1 FROM chat_turns WHERE run_id = ?').get(runId));
+  }
+
+  function insertChatTurn(runId: string, chatSessionId: string, turnNo: number, createdAt: string): void {
+    db.prepare(
+      `INSERT INTO chat_turns (run_id, chat_session_id, turn_no, created_at)
+       VALUES (?, ?, ?, ?)`
+    ).run(runId, chatSessionId, turnNo, createdAt);
+  }
+
+  function activeTaskRun(taskId: string): { id: string; status: string } | undefined {
+    return db
+      .prepare(
+        `SELECT id, status FROM runs
+          WHERE task_id = ? AND status IN ('等待中', '运行中', '待人工干预')
+          ORDER BY queued_at DESC, id DESC LIMIT 1`
+      )
+      .get<{ id: string; status: string }>(taskId);
   }
 
   return {
@@ -130,7 +154,7 @@ export function createChatService(deps: ChatServiceDeps) {
         throw invalidTransition('目标', `${goal.mode}/${goal.goal_kind}`, '发起单角色对话');
       }
       if (hasSession(goalId)) {
-        throw invalidTransition('对话', '已建立', '重复发起首 turn');
+        return sendNextTurn(goal, rawContent, actor);
       }
 
       const precheck = await deps.dispatcher.precheckChatGoal(goalId, {
@@ -152,19 +176,10 @@ export function createChatService(deps: ChatServiceDeps) {
       if (tasks.length === 1 && tasks[0].status !== '待开始') {
         throw invalidTransition('任务', tasks[0].status, '发起单角色对话');
       }
-      let task = tasks[0];
-      if (!task) {
-        const created = deps.domain.createTask(
-          {
-            goalId,
-            projectId: goal.project_id,
-            title: rawContent.slice(0, 120),
-            ownerId: goal.provider_id,
-          },
-          actor
-        );
-        task = { id: created.id, number: created.number, title: created.title, status: created.status };
+      if (tasks.length !== 1) {
+        throw invalidTransition('目标', '没有绑定任务', '发起单角色对话');
       }
+      const task = tasks[0];
 
       if (deps.worktrees) {
         try {
@@ -213,6 +228,7 @@ export function createChatService(deps: ChatServiceDeps) {
           },
           actor
         );
+        insertChatTurn(run.id, chatId, 1, nowIso());
         db.prepare('UPDATE chat_sessions SET latest_run_id = ?, status = ?, updated_at = ? WHERE id = ?').run(
           run.id,
           'running',
@@ -223,14 +239,8 @@ export function createChatService(deps: ChatServiceDeps) {
       });
     },
 
-    appendMultiTurnUnavailable(goalId: string): void {
-      db.transaction(() => {
-        appendStoredMessage(goalId, MULTI_TURN_UNAVAILABLE_TEXT, {
-          agentId: 'system',
-          agentName: '系统',
-        });
-      });
-    },
+    /** 旧装配兼容：多 turn 已接入，不再写占位系统消息 */
+    appendMultiTurnUnavailable(_goalId: string): void {},
 
     onRunFinished(input: ChatRunFinishedInput): void {
       const run = db
@@ -249,20 +259,30 @@ export function createChatService(deps: ChatServiceDeps) {
       if (!run) return;
       const session = db
         .prepare(
-          `SELECT id, goal_id, task_id, adapter_id, agent_id, session_ref, latest_run_id, status
-             FROM chat_sessions WHERE latest_run_id = ?`
+          `SELECT s.id, s.goal_id, s.task_id, s.adapter_id, s.agent_id, s.session_ref, s.latest_run_id, s.status
+             FROM chat_turns ct
+             JOIN chat_sessions s ON s.id = ct.chat_session_id
+            WHERE ct.run_id = ?`
         )
         .get<ChatSessionRow>(input.runId);
       if (!session) return;
 
       const outcome = run.outcome ?? 'failed';
       const nextStatus = outcome === 'succeeded' ? 'idle' : 'failed';
+      const isLatest = session.latest_run_id === input.runId;
       db.transaction(() => {
         db.prepare(
           `UPDATE chat_sessions
-              SET session_ref = COALESCE(?, session_ref), status = ?, updated_at = ?
+              SET session_ref = CASE WHEN ? = 1 THEN COALESCE(?, session_ref) ELSE session_ref END,
+                  status = ?, updated_at = ?
             WHERE id = ?`
-        ).run(run.session_ref, nextStatus, nowIso(), session.id);
+        ).run(
+          isLatest ? 1 : 0,
+          run.session_ref,
+          isLatest ? nextStatus : session.status,
+          nowIso(),
+          session.id
+        );
 
         if (outcome === 'succeeded') {
           if (input.finalText !== null && input.finalText.trim().length > 0) {
@@ -291,6 +311,112 @@ export function createChatService(deps: ChatServiceDeps) {
       });
     },
   };
+
+  async function sendNextTurn(goal: ChatGoalRow, rawContent: string, actor: Actor) {
+    const precheck = await deps.dispatcher.precheckChatGoal(goal.id, {
+      text: rawContent,
+      skipBudgetCheck: true,
+    });
+    const project = precheck.summary.project!;
+    const adapterId = precheck.summary.executor.adapterId!;
+
+    const result = db.transaction(() => {
+      const session = getSession(goal.id);
+      if (!session) throw invalidTransition('对话', '未建立', '发送后续 turn');
+      if (session.adapter_id !== adapterId) {
+        throw new DomainError(
+          ApiStatusCode.CONFLICT,
+          `对话绑定的执行者 ${session.adapter_id} 与当前执行者 ${adapterId} 不一致，请新建对话`
+        );
+      }
+
+      const active = activeTaskRun(session.task_id);
+      if (active) {
+        throw new DomainError(
+          ApiStatusCode.CONFLICT,
+          `该对话任务已有未结束的运行（${active.status}），请等待本次运行结束后再发送`
+        );
+      }
+
+      const task = db
+        .prepare('SELECT id, number, title, status FROM tasks WHERE id = ? AND goal_id = ?')
+        .get<ChatTaskRow>(session.task_id, goal.id);
+      if (!task) throw invalidTransition('任务', '不存在', '发送后续 turn');
+      if (task.status === '待审批' || task.status === '已完成') {
+        throw new DomainError(
+          ApiStatusCode.CONFLICT,
+          `任务当前为「${task.status}」，该对话不能继续发起后续 turn`
+        );
+      }
+
+      const worktree = db
+        .prepare('SELECT id, status FROM worktrees WHERE task_id = ?')
+        .get<{ id: string; status: string }>(task.id);
+      if (!worktree) {
+        throw new DomainError(ApiStatusCode.CONFLICT, '该对话任务没有可用的 worktree，不能继续发起后续 turn');
+      }
+      if (worktree.status === 'merged' || worktree.status === 'removed') {
+        throw new DomainError(
+          ApiStatusCode.CONFLICT,
+          `worktree 当前为「${worktree.status}」，该对话不能继续发起后续 turn`
+        );
+      }
+      if (worktree.status !== 'ready' && worktree.status !== 'in_use') {
+        throw new DomainError(
+          ApiStatusCode.CONFLICT,
+          `worktree 当前为「${worktree.status}」，需先完成恢复后再发送`
+        );
+      }
+
+      const sessionRef = session.session_ref?.trim();
+      if (!sessionRef) {
+        throw new DomainError(
+          ApiStatusCode.CONFLICT,
+          '对话缺少可续接的 session_ref，不能新开 thread；请检查首 turn 是否成功或新建对话'
+        );
+      }
+
+      const claimed = db
+        .prepare(
+          `UPDATE chat_sessions
+              SET status = 'starting', updated_at = ?
+            WHERE id = ? AND status IN ('idle', 'failed')`
+        )
+        .run(nowIso(), session.id);
+      if (claimed.changes !== 1) {
+        throw new DomainError(ApiStatusCode.CONFLICT, '该对话已有进行中的 turn，请等待当前运行结束后再发送');
+      }
+
+      appendGoalUserMessage(db, goal.id, rawContent);
+      const turnNo =
+        Number(
+          db
+            .prepare('SELECT COALESCE(MAX(turn_no), 0) AS n FROM chat_turns WHERE chat_session_id = ?')
+            .get<{ n: number }>(session.id)?.n ?? 0
+        ) + 1;
+      const run = deps.runs.start(
+        {
+          taskId: task.id,
+          commit: project.commit.trim() || '0000000',
+          priority: 0,
+          willExecuteCommand: precheck.summary.executor.willExecuteCommand,
+          promptMode: 'raw',
+          rawPrompt: rawContent,
+          chatResumeSessionRef: sessionRef,
+        },
+        actor
+      );
+      insertChatTurn(run.id, session.id, turnNo, nowIso());
+      db.prepare('UPDATE chat_sessions SET latest_run_id = ?, status = ?, updated_at = ? WHERE id = ?').run(
+        run.id,
+        'running',
+        nowIso(),
+        session.id
+      );
+      return { delivery: 'chat_run' as const, runId: run.id, taskId: task.id };
+    });
+    return result;
+  }
 }
 
 export type ChatService = ReturnType<typeof createChatService>;
