@@ -242,8 +242,11 @@ test('MVP-0a L1～L5：单角色对话、多 turn、内联审批、变更与合�
   const run1Detail = await api(ctx, 'GET', `/api/v1/runs/${run1.id}`);
   expect(run1Detail.taskId).toBe(taskId);
   expect(run1Detail.branch).toBeTruthy();
-  expect(run1Detail.cwd).toBeTruthy();
-  expect(fs.existsSync(run1Detail.cwd)).toBe(true);
+  const worktrees = await api(ctx, 'GET', '/api/v1/worktrees');
+  const worktree = worktrees.items.find((item: any) => item.taskId === taskId);
+  expect(worktree).toBeTruthy();
+  expect(worktree.branch).toBe(run1Detail.branch);
+  expect(fs.existsSync(worktree.path)).toBe(true);
   await expect(page.getByText(/^turn 1 完成$/)).toHaveCount(1);
 
   // L2：同一对话再发一句，同 task / worktree / 分支，续接首个 run 的 session_ref，turn 计数为 2
@@ -286,10 +289,10 @@ test('MVP-0a L1～L5：单角色对话、多 turn、内联审批、变更与合�
     .prepare('SELECT task_id, worktree_id, session_ref FROM runs WHERE id = ?')
     .get<{ task_id: string; worktree_id: string; session_ref: string }>(run2.id)!;
   expect(run2Detail.taskId).toBe(run1Detail.taskId);
-  expect(run2Detail.cwd).toBe(run1Detail.cwd);
   expect(run2Detail.branch).toBe(run1Detail.branch);
   expect(run2Row.task_id).toBe(run1Row.task_id);
   expect(run2Row.worktree_id).toBe(run1Row.worktree_id);
+  expect(run2Row.worktree_id).toBe(worktree.id);
   expect(run2Row.session_ref).toBe(run1Row.session_ref);
   const turns = srv.db
     .prepare(
