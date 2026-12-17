@@ -273,6 +273,7 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
     );
     expect(uiGoal, '排队用例应能查到界面创建的派发目标').toBeTruthy();
     const fillerGoalIds: string[] = [];
+    const dispatches: any[] = [];
     for (let index = 0; index < 4; index += 1) {
       const goal = await api(ctx, 'POST', '/api/v1/goals', {
         projectId: project.id,
@@ -284,14 +285,53 @@ test.describe('AC-04～07 旅程 B（目标持久化 / 拆分 / 派发 / 排队�
       });
       fillerGoalIds.push(goal.goal.id);
       const queued = await api(ctx, 'POST', `/api/v1/goals/${goal.goal.id}/dispatch`, {});
+      dispatches.push(queued);
       expect(queued.queuePosition).toBe(0);
     }
-    await expect
-      .poll(async () => {
-        const runs = await api(ctx, 'GET', '/api/v1/runs?page=1&pageSize=100');
-        return runs.items.filter((run: any) => run.status === '运行中').length;
-      })
-      .toBe(4);
+    const t0 = Date.now();
+    const samples: Array<{ t: number; byStatus: Record<string, number> }> = [];
+    try {
+      await expect
+        .poll(async () => {
+          const runs = await api(ctx, 'GET', '/api/v1/runs?page=1&pageSize=100');
+          const byStatus: Record<string, number> = {};
+          for (const run of runs.items) byStatus[run.status] = (byStatus[run.status] ?? 0) + 1;
+          samples.push({ t: Date.now() - t0, byStatus });
+          return runs.items.filter((run: any) => run.status === '运行中').length;
+        })
+        .toBe(4);
+    } catch (error) {
+      console.log('[AC-07 diag] samples:', JSON.stringify(samples, null, 2));
+      const runs = await api(ctx, 'GET', '/api/v1/runs?page=1&pageSize=100');
+      console.log(
+        '[AC-07 diag] runs snapshot:',
+        JSON.stringify(
+          runs.items.map((run: any) => ({
+            id: run.id,
+            taskId: run.taskId,
+            goalId: run.goalId,
+            status: run.status,
+            outcome: run.outcome,
+            failureReason: run.failureReason,
+            exitCode: run.exitCode,
+            queuePosition: run.queuePosition,
+          })),
+          null,
+          2
+        )
+      );
+      for (const run of runs.items.filter((item: any) => fillerGoalIds.includes(item.goalId))) {
+        const detail = await api(ctx, 'GET', `/api/v1/runs/${run.id}`);
+        const tail = (detail.events ?? []).slice(-10).map((ev: any) => ({
+          sequence: ev.sequence,
+          type: ev.type,
+          summary: ev.payload?.summary ?? ev.payload?.message ?? null,
+        }));
+        console.log(`[AC-07 diag] run ${run.id} events tail:`, JSON.stringify(tail, null, 2));
+      }
+      console.log('[AC-07 diag] dispatch responses:', JSON.stringify(dispatches, null, 2));
+      throw error;
+    }
     await card.getByRole('button', { name: /确认派发/ }).click();
     await expect(card).toContainText('排队中 · 第 1 位');
 
