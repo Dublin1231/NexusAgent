@@ -80,7 +80,9 @@ export function createDomainRouter(db: SqlDatabase, svc: DomainService, dispatch
         prompt: c.str('prompt', { required: true, min: 1, max: 8000 })!,
         divisionMode: c.oneOf('divisionMode', DIVISION_MODES, { required: true })!,
         providerId: c.str('providerId', { required: true, max: 80 })!,
-        model: c.str('model', { required: true, max: 120 })!,
+        // 空串统一表示「未指定，由 CLI 默认决定」；不能用 null，否则 runService 的 ?? undefined
+        // 会让适配器回退到 defaultModel，等于静默换模型。
+        model: c.str('model', { max: 120 }) ?? '',
         autoDispatch: c.bool('autoDispatch') ?? true,
         approvalMode: c.oneOf('approvalMode', APPROVAL_MODES) ?? 'on_request',
       };
